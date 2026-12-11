@@ -27,6 +27,7 @@ COPY src/__init__.py ./src/__init__.py
 COPY src/broker_session_calendar.py ./src/broker_session_calendar.py
 COPY src/position_exit_level_contract.py ./src/position_exit_level_contract.py
 COPY src/copilot_notifications.py ./src/copilot_notifications.py
+COPY src/copilot_entry_protection.py ./src/copilot_entry_protection.py
 COPY src/config.py ./src/config.py
 COPY src/native_strategy_owners.py ./src/native_strategy_owners.py
 COPY src/risk_service ./src/risk_service

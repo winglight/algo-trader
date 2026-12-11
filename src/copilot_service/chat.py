@@ -19,7 +19,7 @@ from .hold_rationale import LOOKBACK as CHART_LOOKBACK, closed_bar_explanation, 
 from .market_research import EASTERN, is_market_explanation, safe_news_url
 from .repository import CopilotError
 from .trade_plans import PlanProposal, resolve_plans
-from src.copilot_entry_protection import STOP_TOUCHED, TARGET_TOUCHED
+from src.copilot_entry_protection import STOP_TOUCHED, TARGET_TOUCHED, TOUCH_REVIEW
 
 
 logger = logging.getLogger(__name__)
@@ -238,7 +238,8 @@ def response_schema(context, *, user=""):
                     }}}}}
 
 
-def validate_answer(result, context, *, user='', now=None, minimum_reward_risk=MINIMUM_RECOMMENDATION_REWARD_RISK):
+def validate_answer(result, context, *, user='', now=None, minimum_reward_risk=MINIMUM_RECOMMENDATION_REWARD_RISK,
+                    automated=False):
     if not isinstance(result, dict) or not isinstance(result.get('answer'), str) or not result['answer'].strip():
         raise CopilotError('COPILOT_OUTPUT_INVALID', 502)
     recommendation = result.get('recommendation')
@@ -292,6 +293,7 @@ def validate_answer(result, context, *, user='', now=None, minimum_reward_risk=M
     proposals = result.get('tradePlans', [])
     if not isinstance(proposals, list) or len(proposals) != 1:
         raise CopilotError('COPILOT_OUTPUT_PLAN_INVALID', 502)
+    release = {}
     if recommendation == 'CONDITIONAL':
         market, reason = conditional_market(context, now)
         if reason:
@@ -321,29 +323,39 @@ def validate_answer(result, context, *, user='', now=None, minimum_reward_risk=M
         plan['entryPriceBoundary'] = format(window.boundary.normalize(), 'f')
         plan['adviceValidUntil'] = deadline
         cn = any('\u4e00' <= char <= '\u9fff' for char in user)
-        direction = ('上方' if plan['side'] == 'buy' else '下方') if cn else ('above' if plan['side'] == 'buy' else 'below')
-        result['answer'] = (
-            f'**CONDITIONAL：尚未触发。** 可以现在核对计划。确认启用后，系统会监测合格完结K线是否收在触发位{direction}。'
-            if cn else f'**CONDITIONAL: Not triggered.** Review the plan now. Once enabled, the monitor waits for a qualifying closed bar to finish {direction} the trigger.'
-        )
-        if plan['trigger'] == 'close_break_retest':
-            result['answer'] += (
-                '收盘确认后，还需要独立的后一根完结K线回踩并收在突破一侧。'
-                if cn else ' A separate later bar must then retest the level and close on the breakout side.'
+        if automated and plan['side'] == 'sell':
+            release['automaticRelease'] = TOUCH_REVIEW
+            result['answer'] = (
+                '实际成交触及入场位后保留信号，重复触价不延长有效期。下一次定时复核时，若成交价已回到入场位上方且保护价未被触及，市价开空。成交后按实际成交价设置 '
+                f'{STOP_ATR_MULTIPLE} 倍五分钟 ATR({ATR_PERIOD})（{market.atr:.2f} 点）止损，并按 {minimum_reward_risk:f}:1 推算止盈。'
+                if cn else 'A trade at or below the entry records one signal. Further touches do not extend it. '
+                'At the next scheduled review, a trade back above entry with protection intact allows a market short. '
+                f'After filling, the stop uses {STOP_ATR_MULTIPLE} × five-minute ATR({ATR_PERIOD}) of {market.atr:.2f} points from the fill, '
+                f'and the target uses the configured {minimum_reward_risk:f}:1 ratio.')
+        else:
+            direction = ('上方' if plan['side'] == 'buy' else '下方') if cn else ('above' if plan['side'] == 'buy' else 'below')
+            result['answer'] = (
+                f'**CONDITIONAL：尚未触发。** 可以现在核对计划。确认启用后，系统会监测合格完结K线是否收在触发位{direction}。'
+                if cn else f'**CONDITIONAL: Not triggered.** Review the plan now. Once enabled, the monitor waits for a qualifying closed bar to finish {direction} the trigger.'
             )
-        result['answer'] += (f'\n\n以允许的最不利入场价为基准，止损距离为五分钟 ATR({ATR_PERIOD}) {market.atr:.2f} '
-                             f'× {STOP_ATR_MULTIPLE}，向外对齐合约跳动单位。止盈距离按止损距离和毛收益风险比推算。' if cn else
-                             f'\n\nAt the worst permitted entry, stop distance is {STOP_ATR_MULTIPLE} × five-minute ATR({ATR_PERIOD}) '
-                             f'of {market.atr:.2f}, rounded outward to the contract tick. The target distance uses the '
-                             'stop distance and the gross reward/risk ratio.')
-        limit_label = ('最高买价' if plan['side'] == 'buy' else '最低卖价') if cn else (
-            'Maximum buy price' if plan['side'] == 'buy' else 'Minimum sell price')
-        room_unit = 'point' if window.available == 1 else 'points'
-        result['answer'] += (f'\n\n**{limit_label} {plan["entryPriceBoundary"]}**，从触发位到入场限价有 '
-                             f'{window.available.normalize():f} 点。按该限价计算，毛收益风险比至少为 {minimum_reward_risk:f}:1。' if cn else
-                             f'\n\n**{limit_label} {plan["entryPriceBoundary"]}**. The entry limit is {window.available.normalize():f} {room_unit} '
-                             f'beyond the trigger. Gross reward/risk at that limit is at least '
-                             f'{minimum_reward_risk:f}:1.')
+            if plan['trigger'] == 'close_break_retest':
+                result['answer'] += (
+                    '收盘确认后，还需要独立的后一根完结K线回踩并收在突破一侧。'
+                    if cn else ' A separate later bar must then retest the level and close on the breakout side.'
+                )
+            result['answer'] += (f'\n\n以允许的最不利入场价为基准，止损距离为五分钟 ATR({ATR_PERIOD}) {market.atr:.2f} '
+                                 f'× {STOP_ATR_MULTIPLE}，向外对齐合约跳动单位。止盈距离按止损距离和毛收益风险比推算。' if cn else
+                                 f'\n\nAt the worst permitted entry, stop distance is {STOP_ATR_MULTIPLE} × five-minute ATR({ATR_PERIOD}) '
+                                 f'of {market.atr:.2f}, rounded outward to the contract tick. The target distance uses the '
+                                 'stop distance and the gross reward/risk ratio.')
+            limit_label = ('最高买价' if plan['side'] == 'buy' else '最低卖价') if cn else (
+                'Maximum buy price' if plan['side'] == 'buy' else 'Minimum sell price')
+            room_unit = 'point' if window.available == 1 else 'points'
+            result['answer'] += (f'\n\n**{limit_label} {plan["entryPriceBoundary"]}**，从触发位到入场限价有 '
+                                 f'{window.available.normalize():f} 点。按该限价计算，毛收益风险比至少为 {minimum_reward_risk:f}:1。' if cn else
+                                 f'\n\n**{limit_label} {plan["entryPriceBoundary"]}**. The entry limit is {window.available.normalize():f} {room_unit} '
+                                 f'beyond the trigger. Gross reward/risk at that limit is at least '
+                                 f'{minimum_reward_risk:f}:1.')
     else:
         plans = resolve_plans(proposals, result.get('facts', []), context, minimum_reward_risk=minimum_reward_risk)
         if plans[0]['trigger'] != 'immediate':
@@ -351,7 +363,7 @@ def validate_answer(result, context, *, user='', now=None, minimum_reward_risk=M
     return dict(answer=result['answer'], facts=result.get('facts', []), evidenceRefs=refs,
                 tradePlans=plans, contingencyPlans=[], recommendation=recommendation, advicePolicy=POLICY,
                 missingInputs=sorted(set(missing + (context or {}).get('missingInputs', ['NATIVE_CONTEXT_UNAVAILABLE']))),
-                limitations=list(dict.fromkeys(limitations)), executionAuthority=False)
+                limitations=list(dict.fromkeys(limitations)), executionAuthority=False, **release)
 
 
 def _screened_hold(user, context, market, candidates, rejections, minimum_reward_risk):

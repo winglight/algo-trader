@@ -18,7 +18,7 @@ class OrderProtection:
     trailing_points: dict[str, float] = field(default_factory=dict)
 
 
-def build(plan, operation, provenance, *, ee_mode='fixed', target_index=0):
+def build(plan, operation, provenance, *, ee_mode='fixed', target_index=0, fill_policy=None):
     rules = [dict(ruleId='copilot-stop', layer='risk', semantic='hard_stop.reference_price', enabled=True,
                   triggerParams=dict(mode='reference_price', reference='copilotStop')),
              dict(ruleId='copilot-target', layer='profit', semantic='take_profit.reference_price', enabled=True,
@@ -45,6 +45,8 @@ def build(plan, operation, provenance, *, ee_mode='fixed', target_index=0):
         value['metadata']['trailingPoints'] = {
             name: float(abs(entry - Decimal(price))) for name, price in prices.items()
         }
+    if fill_policy is not None:
+        value['metadata']['fillProtection'] = fill_policy
     value['specHash'] = hashlib.sha256(canonical(value).encode()).hexdigest()
     return value
 

@@ -2,9 +2,45 @@
 from collections.abc import Mapping
 from ati_shared_sdk.common.ee_engine import bind_ee_entry_references
 from ati_shared_sdk.common.risk_ee_spec import resolve_ee_rule_semantic
+from src.copilot_entry_protection import fill_protection
 from .position_protection import ee_state, is_copilot_protection, trailing_points
 from .copilot_trail_mode import mode_override
 from .spec_exit_scope import verified_detail
+
+FILL_ANCHOR = "copilotFillAnchor"
+
+
+def restore_fill_protection(state, position, policy):
+    # The owner-scoped Orders projection supplies actual execution cost and links.
+    if not position.position_lifecycle_id or not position.position_entry_links or not position.quantity:
+        return
+    quantity = abs(position.quantity)
+    previous = state.orders.get(FILL_ANCHOR)
+    if previous is not None and quantity < previous["quantity"]:
+        # A reduction cannot change the remaining position's protection.
+        state.orders[FILL_ANCHOR] = {**previous, "quantity": quantity, "cost": position.avg_cost}
+        return
+    if previous == {"quantity": quantity, "cost": position.avg_cost}:
+        return
+    side = 'long' if position.quantity > 0 else 'short'
+    try:
+        stop, target = fill_protection(side, position.avg_cost, policy["riskDistance"], policy["rewardRisk"],
+                                       policy["tickSize"])
+    except (ArithmeticError, ValueError):
+        return  # Missing initial references fall through to the EE fail-safe.
+    stop, target = float(stop), float(target)
+    risk = state.risk
+    if risk.current_stop_price in (None, risk.initial_stop_price):
+        risk.current_stop_price = stop
+    if risk.effective_stop_price in (None, risk.initial_stop_price):
+        risk.effective_stop_price = stop
+    if risk.manual_take_profit_price is None:
+        risk.current_take_profit_price = target
+    risk.initial_stop_price = stop
+    risk.initial_risk_points = abs(position.avg_cost - stop)
+    risk.initial_atr = float(policy["atr"]) if "atr" in policy else None
+    state.risk = risk.model_copy(update={"initial_take_profit_price": target})
+    state.orders[FILL_ANCHOR] = {"quantity": quantity, "cost": position.avg_cost}
 
 
 async def restore(service, record, position):
@@ -15,6 +51,9 @@ async def restore(service, record, position):
         state = ee_state(service, record, position)
         if mode_override(state) is not None:
             return  # An explicit lifecycle mode must survive every later restore.
+        if (fill_policy := record.metadata.get("fillProtection")) is not None:
+            restore_fill_protection(state, position, fill_policy)
+            return
     points = trailing_points(record)
     if points:
         state = ee_state(service, record, position)

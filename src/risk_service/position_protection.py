@@ -460,6 +460,9 @@ class PositionProtection:
             if record is None:
                 continue
             async with service._lock if is_copilot_protection(record) else nullcontext():
+                if is_copilot_protection(record) and record.metadata.get("fillProtection"):
+                    await service._restore_spec_ee_state(record=record, context=context)
+                    await restore(service, record, context)
                 target = await desired_stop(service, record, context)
                 if target is None and record.exit_engine_spec and service._spec_ee_state_store is not None:
                     await service._restore_spec_ee_state(record=record, context=context)

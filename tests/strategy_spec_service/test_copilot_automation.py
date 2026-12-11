@@ -12,7 +12,7 @@ import pytest
 from src.copilot_service.automatic_analysis import analyze
 from src.copilot_service.conditional_advice import POLICY, atr_protection
 from src.copilot_service.repository import CopilotError
-from src.copilot_entry_protection import STOP_TOUCHED
+from src.copilot_entry_protection import STOP_TOUCHED, TOUCH_REVIEW
 from src.strategy_spec_service.copilot_automation import Automation, crossed
 from src.strategy_spec_service.copilot_automation_contract import TaskConfig, first_review, schedule, windows
 from src.strategy_spec_service.copilot_conditional_state import LiveTrade, live_release_price
@@ -454,6 +454,7 @@ def test_mnq_dec_11_review_derives_protection_from_closed_bars(last, monkeypatch
 
     plan, = result['tradePlans']
     assert result['advicePolicy'] == POLICY
+    assert result['automaticRelease'] == TOUCH_REVIEW
     assert Decimal(plan['atr']).quantize(Decimal('.01')) == Decimal('51.10')
     assert plan['entryPrice'] == '26054.75' and plan['entryPriceBoundary'] == '26053.75'
     assert plan['stopLossPrice'] == '26156' and plan['takeProfitPrices'] == ['25849.25']

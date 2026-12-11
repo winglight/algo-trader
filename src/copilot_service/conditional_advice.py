@@ -1,7 +1,7 @@
 """Market-only plausibility filter for a short-lived Copilot recommendation."""
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
+from decimal import Decimal, ROUND_CEILING
 import re
 from statistics import median
 from typing import Literal
@@ -15,7 +15,7 @@ from ati_shared_sdk.common.strategy_semantics.indicators import atr_series
 from ati_shared_sdk.common.workflow_timeframes import require_fixed_bar_timeframe_seconds
 from pydantic import BaseModel, ConfigDict, Field
 
-from src.copilot_entry_protection import STOP_TOUCHED, TARGET_TOUCHED, touched_protection
+from src.copilot_entry_protection import STOP_TOUCHED, TARGET_TOUCHED, fill_protection, touched_protection
 
 LEGACY_POLICY = "near_term_confirmed_bars.v1"
 POLICY = "near_term_atr_protection.v2"
@@ -89,6 +89,10 @@ def conditional_entry_window(side, trigger, stop, targets, tick, minimum):
     return ConditionalEntryWindow(boundary, available, minimum_entry_room(tick))
 
 
+def atr_risk_distance(atr, tick):
+    return (atr * STOP_ATR_MULTIPLE / tick).to_integral_value(rounding=ROUND_CEILING) * tick
+
+
 def atr_protection(side, trigger, atr, tick, minimum):
     """Set both protection prices from the worst permitted fill, starting with risk."""
     if tick is None or not minimum.is_finite() or minimum <= 0:
@@ -98,13 +102,11 @@ def atr_protection(side, trigger, atr, tick, minimum):
         return None
     direction = 1 if side == 'buy' else -1
     limit = trigger + direction * minimum_entry_room(tick)
-    stop_ticks = (atr * STOP_ATR_MULTIPLE / tick).to_integral_value(rounding=ROUND_CEILING)
-    risk = stop_ticks * tick
-    stop = limit - direction * risk
-    target = limit + direction * risk * minimum
-    rounding = ROUND_CEILING if direction == 1 else ROUND_FLOOR
-    target = (target / tick).to_integral_value(rounding=rounding) * tick
-    if min(stop, limit, target) <= 0 or direction * (trigger - stop) <= 0:
+    try:
+        stop, target = fill_protection(side, limit, atr_risk_distance(atr, tick), minimum, tick)
+    except ValueError:
+        return None
+    if direction * (trigger - stop) <= 0:
         return None
     return stop, target
 

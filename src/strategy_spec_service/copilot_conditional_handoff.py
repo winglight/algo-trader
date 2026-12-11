@@ -3,8 +3,9 @@ from datetime import timedelta
 from types import SimpleNamespace
 
 from ati_shared_sdk.common.copilot.contracts import canonical
+from src.copilot_entry_protection import TOUCH_REVIEW, fill_protection
 
-from .copilot_conditional_state import LiveTrade, amount, live_release_price, release_price
+from .copilot_conditional_state import LiveTrade, amount, live_release_price, release_price, touch_review_release_price
 from .copilot_direct import evaluate, order_snapshot, prepare_native_intent, submit_native_intent
 from .copilot_order_protection import build, restore
 
@@ -15,8 +16,11 @@ async def attempt(service, confirmed, observation, clock, persist, rollout_enabl
     plan = confirmed["conditionalPlan"]
     live = isinstance(observation, LiveTrade)
     price = observation.price if live else observation.close
+    market = live and plan.get("priceEvidence") == TOUCH_REVIEW
 
     def recheck():
+        if market:
+            return touch_review_release_price(confirmed, observation, clock())
         if live:
             return live_release_price(confirmed, observation, clock())
         return release_price(plan, observation, clock())
@@ -26,16 +30,19 @@ async def attempt(service, confirmed, observation, clock, persist, rollout_enabl
         await persist(repo, result)
         return result
 
-    entry_verified = (confirmed["status"] == "waiting_entry" and plan.get("priceEvidence") == "live_trade_after_close"
-                      if live else confirmed["lastBarEnd"] == observation.end.isoformat()
-                      and plan.get("priceEvidence") != "live_trade_after_close")
+    if live:
+        entry_verified = confirmed["status"] == "waiting_review" if market else (
+            confirmed["status"] == "waiting_entry" and plan.get("priceEvidence") == "live_trade_after_close")
+    else:
+        entry_verified = (plan.get("priceEvidence") not in {TOUCH_REVIEW, "live_trade_after_close"}
+                          and confirmed["lastBarEnd"] == observation.end.isoformat())
     if not (confirmed.get("setupConfirmed") is True and confirmed.get("dispatchMode") == "standard" and entry_verified):
         return await invalidated("COPILOT_CONDITIONAL_RELEASE_UNAVAILABLE")
     if not rollout_enabled(service):
         return await invalidated("COPILOT_CONDITIONAL_ROLLOUT_DISABLED")
     if confirmed["expiresAt"] <= clock().timestamp():
         return await invalidated("COPILOT_CONDITIONAL_EXPIRED", status="expired")
-    reason, limit = recheck()
+    reason, entry = recheck()
     if reason:
         return await invalidated(reason)
 
@@ -44,13 +51,21 @@ async def attempt(service, confirmed, observation, clock, persist, rollout_enabl
         command = "copilot-plan:" + operation
         provenance = confirmed["_provenance"]
         frozen = plan.get("protection")
-        credited = {**plan, "entryPrice":str(limit), "takeProfitPrices":[plan["takeProfitPrice"]]}
+        credited = {**plan, "entryPrice":str(entry), "takeProfitPrices":[plan["takeProfitPrice"]]}
+        fill_policy = None
         target_index, mode = 0, "fixed"
-        if frozen is not None:
+        if market:
+            fill_policy = {"riskDistance":plan["fillRiskDistance"], "rewardRisk":plan["minimumGrossRewardRisk"],
+                           "tickSize":plan["tickSize"], "atr":plan["fillAtr"]}
+            stop, target = fill_protection(plan["side"], entry, fill_policy["riskDistance"],
+                                           fill_policy["rewardRisk"], fill_policy["tickSize"])
+            credited.update(stopLossPrice=str(stop), takeProfitPrices=[str(target)])
+        elif frozen is not None:
             credited.update(takeProfitPrices=frozen["takeProfitPrices"],
                             partialCloseQuantity=frozen["firstTakeProfitQuantity"])
             target_index, mode = plan["targetIndex"], frozen["eeMode"]
-        value = build(credited, operation, provenance, ee_mode=mode, target_index=target_index)
+        value = build(credited, operation, provenance, ee_mode=mode, target_index=target_index,
+                      fill_policy=fill_policy)
         protection = restore(value)
         owner = dict(package_key="copilot", package_name="copilot", metrics_owner_id=command)
         # Same existing OrderIntent and Risk headers, with only the qualified
@@ -59,7 +74,8 @@ async def attempt(service, confirmed, observation, clock, persist, rollout_enabl
                     "local_symbol":plan["contract"]["localSymbol"]}
         prepared = prepare_native_intent(
             credited, SimpleNamespace(quantity=plan["quantity"], target_index=target_index), owner, protection,
-            operation, provenance, price=float(price), entry=float(limit), kind="limit", contract=contract,
+            operation, provenance, price=float(price), entry=float(entry), kind="market" if market else "limit",
+            contract=contract,
         )
         if prepared["intent"]["intentId"] != command:
             return await invalidated("COPILOT_CONDITIONAL_IDENTITY_CHANGED")
@@ -90,7 +106,8 @@ async def attempt(service, confirmed, observation, clock, persist, rollout_enabl
 
     # Existing Risk reads 'pending' and 'started' owners. Store the exact
     # protection first, before the ordinary Orders intent can be delivered.
-    evidence = ({"observedTradePrice":str(price), "releasePriceSource":"realtime_trade"} if live else
+    evidence = ({"observedTradePrice":str(price), "releasePriceSource":
+                 "scheduled_review_trade" if market else "realtime_trade"} if live else
                 {"observedClosePrice":str(price), "releasePriceSource":"finalized_trade_bar_close"})
     pending = {**confirmed, "status":"outcome_unknown", "reason":"COPILOT_CONDITIONAL_OUTCOME_UNKNOWN",
                "orderProtection":value, "_preparedNative":prepared, "brokerSubmitted":False,
@@ -142,13 +159,14 @@ def matches_order(receipt, order):
         command = "copilot-plan:" + receipt["operationId"]
         plan = receipt["conditionalPlan"]
         intent = receipt["_preparedNative"]["intent"]
+        order_type = {"market":"MKT", "limit":"LMT"}.get(intent.get("orderType", "limit"))
         identity = (
             type(raw.get("id")) is int and raw["id"] > 0
             and raw.get("command_id") == raw.get("metrics_owner_id") == intent["intentId"] == command
             and raw.get("contract_fingerprint") == f"conid:{plan['contract']['id']}"
             and raw.get("symbol") == intent["symbol"] == plan["symbol"]
             and raw.get("side", "").lower() == intent["side"] == plan["side"]
-            and raw.get("order_type") == "LMT" and raw.get("position_effect") == "OPEN"
+            and order_type is not None and raw.get("order_type") == order_type and raw.get("position_effect") == "OPEN"
             and amount(raw.get("quantity")) == amount(intent["quantity"])
         )
         return identity
@@ -176,9 +194,21 @@ async def promote_retained_order(repo, pending, order, expected_payload):
               },
               "orderOutcome":raw["status"], "orderType":prepared["orderType"],
               "marketPrice":prepared["marketPrice"], "entryPrice":prepared["entryPrice"],
-              "confirmedStopLossPrice":str(levels["copilotStop"]),
-              "confirmedTakeProfitPrices":[str(target) for target in targets],
               "firstTakeProfitQuantity":frozen.get("firstTakeProfitQuantity")}
+    fill_policy = pending["orderProtection"].get("metadata", {}).get("fillProtection")
+    if fill_policy:
+        try:
+            amount(raw.get("filled_quantity"))
+            fill = amount(raw.get("avg_fill_price"))
+            stop, target = fill_protection(pending["conditionalPlan"]["side"], fill, fill_policy["riskDistance"],
+                                           fill_policy["rewardRisk"], fill_policy["tickSize"])
+        except (ArithmeticError, ValueError):
+            pass  # The admitted order is still authoritative; Risk owns its protection.
+        else:
+            result.update(entryPrice=str(fill), confirmedStopLossPrice=str(stop), confirmedTakeProfitPrices=[str(target)])
+    else:
+        result.update(confirmedStopLossPrice=str(levels["copilotStop"]),
+                      confirmedTakeProfitPrices=[str(target) for target in targets])
     protection = restore(pending["orderProtection"])
     if protection.trailing_points:
         result.update(eeMode="trail_stop", trailingPoints=protection.trailing_points)

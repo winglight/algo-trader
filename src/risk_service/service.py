@@ -6728,7 +6728,8 @@ class RiskService:
                 # Receipts protect the whole opening lifecycle, including delayed
                 # replay after restart. Flat-position cleanup owns their deletion.
                 ex=None if ee_context.orders.get("strategySignalReceipts") or trailing_points(record)
-                or (is_copilot_protection(record) and ee_context.orders.get("copilotTrailMode")) else 60 * 60,
+                or (is_copilot_protection(record) and (ee_context.orders.get("copilotTrailMode")
+                    or ee_context.orders.get("copilotFillAnchor"))) else 60 * 60,
             )
             if strict and acknowledged is not True:
                 raise RuntimeError("EE state write was not acknowledged")

@@ -140,6 +140,8 @@ async def analyze(turn, payload, context, complete):
             "trigger (immediate, close_break or close_break_retest) and numeric entryPrice. "
             "For immediate entry, use the latest actual trade and supply stopLossPrice and takeProfitPrices. "
             "For conditional entry, use a completed primary bar level and leave protection to the server. "
+            "An automatic short records the first intrabar touch and enters at market on the next review "
+            "only if price has rebounded above that level with the protection intact. "
             f"At the worst permitted entry, the stop distance is {STOP_ATR_MULTIPLE} × five-minute ATR({ATR_PERIOD}), "
             "and the target distance uses the configured reward/risk ratio. "
             "Leave the proposal empty if there is no suitable setup. "
@@ -186,7 +188,7 @@ async def analyze(turn, payload, context, complete):
                 result = validate_answer(
                     dict(answer="Trade plan", recommendation=recommendation, evidenceRefs=[],
                          facts=candidate["facts"], tradePlans=[candidate["proposal"]], contingencyPlans=[]),
-                    context, user=payload["text"], now=datetime.now(UTC), minimum_reward_risk=minimum,
+                    context, user=payload["text"], now=datetime.now(UTC), minimum_reward_risk=minimum, automated=True,
                 )
             except ValidationError:
                 notes.append("COPILOT_OUTPUT_PLAN_INVALID")
@@ -194,7 +196,8 @@ async def analyze(turn, payload, context, complete):
                 notes.append(error.code)
             else:
                 if result.get("tradePlans"):
-                    if raw.get("release") == "last" and result["tradePlans"][0]["trigger"] == "close_break":
+                    if (not result.get('automaticRelease') and raw.get("release") == "last"
+                            and result["tradePlans"][0]["trigger"] == "close_break"):
                         result["automaticRelease"] = "last"
                     result["answer"] = "\n\n".join(filter(None, (answer, result["answer"])))
                     return dict(result, watches=[], analysisNotes=notes)

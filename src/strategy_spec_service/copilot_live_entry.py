@@ -5,7 +5,8 @@ from contextlib import aclosing
 from dataclasses import dataclass, field
 from datetime import timedelta
 
-from .copilot_conditional_state import MAX_LIVE_TRADE_AGE, LiveTrade, amount, live_release_price
+from src.copilot_entry_protection import TOUCH_REVIEW
+from .copilot_conditional_state import LIVE_STATES, MAX_LIVE_TRADE_AGE, TOUCH_STATES, LiveTrade, amount, live_release_price, observe_touch_review
 
 LOGGER = logging.getLogger(__name__)
 ADMISSION_TRADE_WAIT_SECONDS = 3
@@ -75,13 +76,13 @@ class LiveEntryMonitor:
 
     def update(self, receipt):
         plan = receipt.get("conditionalPlan", {})
-        if self.closing or plan.get("priceEvidence") != "live_trade_after_close":
+        if self.closing or plan.get("priceEvidence") not in {"live_trade_after_close", TOUCH_REVIEW}:
             return
         contract = plan["contract"]
         identity = plan["symbol"], contract["id"], contract["localSymbol"]
         operation = receipt["operationId"]
         watch = self.watches.get(identity)
-        if receipt["status"] == "waiting_entry":
+        if receipt["status"] in LIVE_STATES:
             self.ensure_stream(identity).operations[operation] = receipt
         elif watch is not None:
             watch.operations.pop(operation, None)
@@ -117,6 +118,13 @@ class LiveEntryMonitor:
                         now = self.clock()
                         if now.timestamp() >= receipt["expiresAt"]:
                             continue  # The persisted expiry sweep owns the terminal receipt.
+                        if receipt["status"] in TOUCH_STATES:
+                            if observe_touch_review(receipt, trade, now) is not receipt:
+                                if await self.on_trade(operation, identity, trade) is False:
+                                    # A lost touch or protection update cannot authorize a later release.
+                                    watch.operations.pop(operation, None)
+                                    await self.on_unavailable(operation)
+                            continue
                         if receipt.get("_requireCross"):
                             plan = receipt["conditionalPlan"]
                             from .copilot_automation import crossed

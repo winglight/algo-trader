@@ -19,10 +19,10 @@ from ati_shared_sdk.common.pricing_defaults import resolve_min_price_increment
 from ati_shared_sdk.redis_client.pubsub import PubSubChannel
 
 from src.copilot_conditional_events import CLOSE_CHANNEL, STATUS_TOPIC
-from src.copilot_entry_protection import STOP_TOUCHED, TARGET_TOUCHED, touched_protection
+from src.copilot_entry_protection import STOP_TOUCHED, TARGET_TOUCHED, TOUCH_REVIEW, touched_protection
 from .copilot_conditional_state import (
-    ACTIVE, BAR, MAX_FINAL_EVENT_AGE, MAX_LIVE_TRADE_AGE, MAX_RETEST_BARS, UTC,
-    FinalBar, amount, cap_allows_trigger, entry_cap, expire, first_target, live_release_price, step, terminal,
+    ACTIVE, BAR, LIVE_STATES, MAX_FINAL_EVENT_AGE, MAX_LIVE_TRADE_AGE, MAX_RETEST_BARS, TOUCH_STATES, UTC,
+    FinalBar, amount, cap_allows_trigger, entry_cap, expire, first_target, live_release_price, observe_touch_review, step, terminal,
 )
 from .copilot_plans import (
     ProtectionChoices, SCHEMA, apply_confirmed_choices, authority,
@@ -429,8 +429,8 @@ async def arm_conditional(
 
 
 async def persist(repository, receipt):
-    await repository.execute(f"UPDATE {JOURNAL} SET receipt_json=? WHERE operation_id=? AND state='conditional'",
-                             (canonical(receipt), receipt["operationId"]))
+    await repository.execute(f"UPDATE {JOURNAL} SET receipt_json=?,expires_at=? WHERE operation_id=? AND state='conditional'",
+                             (canonical(receipt), receipt["expiresAt"], receipt["operationId"]))
 
 
 @router.delete("/spec/copilot/plans/{turn_id}/{plan_id}/conditional")
@@ -528,13 +528,15 @@ async def consume_live_trade(service, operation, identity, trade):
     repository = service.repository
     async with locked(repository, operation, require=False) as acquired:
         if not acquired:
-            return
+            return False
         row = await read_row(repository, operation)
         if row is None or row["state"] != "conditional":
             return
         current = _receipt(row)
         plan = current["conditionalPlan"]
-        if (current["status"] != "waiting_entry" or plan.get("priceEvidence") != "live_trade_after_close"
+        touch_review = plan.get("priceEvidence") == TOUCH_REVIEW and current["status"] in TOUCH_STATES
+        live_entry = plan.get("priceEvidence") == "live_trade_after_close" and current["status"] == "waiting_entry"
+        if (not (touch_review or live_entry)
                 or (plan["symbol"], plan["contract"]["id"], plan["contract"]["localSymbol"]) != identity):
             return
         now = _now()
@@ -543,6 +545,15 @@ async def consume_live_trade(service, operation, identity, trade):
             update = terminal(current, "invalidated", "COPILOT_CONDITIONAL_ROLLOUT_DISABLED")
         if update is not current:
             await persist(repository, update)
+        elif touch_review:
+            update = observe_touch_review(current, trade, now)
+            if update is current:
+                return
+            if update.get("setupConfirmed"):
+                from .copilot_conditional_handoff import attempt
+                update = await attempt(service, update, trade, _now, persist, conditional_rollout_enabled)
+            else:
+                await persist(repository, update)
         else:
             reason, _ = live_release_price(current, trade, now)
             if reason in {"COPILOT_CONDITIONAL_TRADE_STALE", "COPILOT_CONDITIONAL_PRICE_OUTSIDE_BOUNDARY"}:
@@ -567,7 +578,7 @@ async def abandon_live_entry(service, operation):
         if row is None or row["state"] != "conditional":
             return
         receipt = _receipt(row)
-        if receipt["status"] != "waiting_entry":
+        if receipt["status"] not in LIVE_STATES:
             return
         update = expire(receipt, _now())
         if update is receipt:
@@ -605,7 +616,8 @@ async def expire_waiting_operations(service, now):
     while True:
         rows = await repository.fetch_all(f"""SELECT operation_id FROM {JOURNAL}
             WHERE state='conditional' AND operation_id > ? AND expires_at <= ?
-              AND JSON_UNQUOTE(JSON_EXTRACT(receipt_json,'$.status')) IN ('waiting_breakout','waiting_retest','waiting_entry')
+              AND JSON_UNQUOTE(JSON_EXTRACT(receipt_json,'$.status')) IN
+                  ('waiting_breakout','waiting_retest','waiting_entry','waiting_touch','waiting_review')
             ORDER BY operation_id LIMIT {SCAN_PAGE_SIZE}""", (cursor, now.timestamp()))
         for row in rows:
             operation = row["operation_id"]
@@ -643,7 +655,8 @@ async def listen_confirmed_bars(service, redis_manager, ready):
     # Trades during downtime cannot be recovered as fresh entry observations.
     if getattr(service, "copilot_live_entry", None) is not None:
         rows = await service.repository.fetch_all(f"""SELECT operation_id FROM {JOURNAL}
-            WHERE state='conditional' AND JSON_UNQUOTE(JSON_EXTRACT(receipt_json,'$.status')) = 'waiting_entry'""")
+            WHERE state='conditional' AND JSON_UNQUOTE(JSON_EXTRACT(receipt_json,'$.status')) IN
+                  ('waiting_entry','waiting_touch','waiting_review')""")
         for row in rows:
             await abandon_live_entry(service, row["operation_id"])
     channel = PubSubChannel(redis_manager)
