@@ -8,6 +8,41 @@ import pytest
 from src.strategy_spec_service.copilot_live_entry import LiveEntryMonitor
 
 
+def test_mnq_admission_reads_shared_native_last_without_creating_an_operation():
+    async def run():
+        now = datetime(2026, 12, 10, 20, 0, 5, tzinfo=timezone.utc)
+        queue = asyncio.Queue()
+        closed = asyncio.Event()
+
+        async def ticks():
+            try:
+                while True:
+                    yield await queue.get()
+            finally:
+                closed.set()
+
+        identity = ('MNQ', 42, 'MNQZ6')
+        contract = dict(symbol='MNQ', secType='FUT', conId=42, localSymbol='MNQZ6')
+        broker = SimpleNamespace(qualify_contract=AsyncMock(return_value=contract),
+                                 stream_tick_by_tick_data=AsyncMock(return_value=ticks()))
+        on_trade = AsyncMock()
+        monitor = LiveEntryMonitor(broker, lambda: now, on_trade, AsyncMock())
+        try:
+            stale = now - timedelta(seconds=6)
+            await queue.put(dict(time=stale.isoformat(), price=26070, size=1))
+            await queue.put(dict(time=now.isoformat(), price=26103.75, size=1))
+            first, second = await asyncio.gather(monitor.trade_for_admission(identity), monitor.trade_for_admission(identity))
+            assert first == second and str(first.price) == '26103.75'
+            broker.stream_tick_by_tick_data.assert_awaited_once_with(contract, tick_type='Last', number_of_ticks=0)
+            await asyncio.wait_for(closed.wait(), 1)
+            assert identity not in monitor.watches
+            on_trade.assert_not_awaited()
+        finally:
+            await monitor.close()
+
+    asyncio.run(run())
+
+
 @pytest.mark.asyncio
 async def test_confirmed_plans_share_native_last_and_release_the_stream():
     now = datetime(2026, 11, 26, 5, 45, 5, tzinfo=timezone.utc)

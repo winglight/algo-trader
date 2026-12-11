@@ -11,6 +11,7 @@ RUN python -m pip install --no-build-isolation ./packages/broker-sdk ./packages/
 COPY src/__init__.py ./src/__init__.py
 COPY src/copilot_notifications.py ./src/copilot_notifications.py
 COPY src/copilot_conditional_events.py ./src/copilot_conditional_events.py
+COPY src/copilot_entry_protection.py ./src/copilot_entry_protection.py
 COPY src/copilot_repository.py ./src/copilot_repository.py
 COPY src/copilot_service ./src/copilot_service
 ENV PYTHONPATH=/app:/app/packages/ati-shared-sdk/src:/app/packages/broker-sdk/src

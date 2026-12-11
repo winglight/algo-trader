@@ -1,6 +1,7 @@
 """Owned ASGI endpoint and serialized receipt tests with SQLite/fake sources."""
 from contextlib import asynccontextmanager
 from datetime import timedelta
+from decimal import Decimal
 import json
 import sqlite3
 from types import SimpleNamespace
@@ -17,6 +18,7 @@ from src.strategy_spec_service.copilot_conditional_state import LiveTrade
 NOW = api.datetime(2026, 11, 23, 14, 31, tzinfo=api.UTC)
 PATH = "/spec/copilot/plans/" + "1" * 32 + "/long/conditional"
 OWNER = {"owner": "owner"}
+verify_arming_price = api.verify_arming_price
 
 
 class Repository:
@@ -114,6 +116,7 @@ class ConditionalApiTests(IsolatedAsyncioTestCase):
             return self.evidence, self.provenance
 
         for target, name, value in [(api, "owned_plan", owned), (legacy, "owned_plan", owned),
+                                    (api, "verify_arming_price", AsyncMock()),
                                     (api, "_now", lambda: self.now)]:
             patcher = patch.object(target, name, value)
             patcher.start()
@@ -125,6 +128,30 @@ class ConditionalApiTests(IsolatedAsyncioTestCase):
     async def review(self, **overrides):
         choices = {k:v for k,v in self.body.items() if k not in {"expiresAt", "previewBinding"}}
         return (await self.client.post(PATH + "/preview", json={**choices, **overrides})).json()
+
+    async def test_mnq_dec_11_arming_rechecks_native_trade_before_creating_monitor(self):
+        self.now = api.datetime(2026, 12, 10, 20, 0, 5, tzinfo=api.UTC)
+        self.evidence.update(side='sell', entryPrice='26054.75', stopLossPrice='26079.25',
+                             takeProfitPrices=['25996.75'], entryPriceBoundary='26051.75',
+                             minimumRewardRisk='2', adviceValidUntil=(self.now + timedelta(minutes=15)).timestamp())
+        read_trade = AsyncMock()
+        self.service.copilot_live_entry = SimpleNamespace(trade_for_admission=read_trade)
+        preview = (await self.client.get(PATH)).json()
+        body = dict(quantity=1, monitoringMinutes=30, previewBinding=preview['previewBinding'])
+        with patch.object(api, 'verify_arming_price', verify_arming_price):
+            for trade, reason in (
+                (LiveTrade(self.now, Decimal('26103.75')), 'COPILOT_CONDITIONAL_PRE_ARM_STOP_TOUCHED'),
+                (LiveTrade(self.now, Decimal('25996.75')), 'COPILOT_CONDITIONAL_PRE_ARM_TARGET_TOUCHED'),
+                (LiveTrade(self.now - timedelta(seconds=6), Decimal('26070')), 'COPILOT_CONDITIONAL_PRE_ARM_TRADE_UNAVAILABLE'),
+            ):
+                read_trade.return_value = trade
+                response = await self.client.post(PATH, json=body)
+                self.assertEqual(response.status_code, 409, response.text)
+                self.assertEqual(response.json()['detail']['code'], reason)
+                self.assertIsNone(await api.read_row(self.repo, preview['operationId']))
+        read_trade.assert_awaited_with(('MNQ', 42, 'MNQZ6'))
+        self.publish.assert_not_called()
+        self.orders.submit_order_intent.assert_not_awaited()
 
     async def test_auto_prepared_sell_floor_requires_no_price_review_and_rechecks_edits(self):
         self.evidence.update(side="sell", trigger="close_break", entryPrice="25805.50", stopLossPrice="25818.75",

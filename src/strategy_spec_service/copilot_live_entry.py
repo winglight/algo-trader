@@ -8,11 +8,14 @@ from datetime import timedelta
 from .copilot_conditional_state import MAX_LIVE_TRADE_AGE, LiveTrade, amount, live_release_price
 
 LOGGER = logging.getLogger(__name__)
+ADMISSION_TRADE_WAIT_SECONDS = 3
 
 
 @dataclass
 class ContractWatch:
     operations: dict = field(default_factory=dict)
+    latest: LiveTrade | None = None
+    admission_waiters: set[asyncio.Future[LiveTrade | None]] = field(default_factory=set)
     task: asyncio.Task | None = None
 
 
@@ -46,10 +49,29 @@ class LiveEntryMonitor:
 
     def release_idle(self, identity):
         watch = self.watches.get(identity)
-        if watch is not None and not watch.operations and identity not in self.observations:
+        if (watch is not None and not watch.operations and not watch.admission_waiters
+                and identity not in self.observations):
             self.watches.pop(identity)
             if watch.task is not asyncio.current_task():
                 watch.task.cancel()
+
+    async def trade_for_admission(self, identity):
+        """Read a fresh, exact-contract Last even before a plan has an operation."""
+        if self.closing:
+            return None
+        watch = self.ensure_stream(identity)
+        latest = watch.latest
+        if latest is not None and timedelta(0) <= self.clock() - latest.time <= MAX_LIVE_TRADE_AGE:
+            return latest
+        waiter = asyncio.get_running_loop().create_future()
+        watch.admission_waiters.add(waiter)
+        try:
+            return await asyncio.wait_for(waiter, ADMISSION_TRADE_WAIT_SECONDS)
+        except TimeoutError:
+            return None
+        finally:
+            watch.admission_waiters.discard(waiter)
+            self.release_idle(identity)
 
     def update(self, receipt):
         plan = receipt.get("conditionalPlan", {})
@@ -85,6 +107,10 @@ class LiveEntryMonitor:
                     if (not timedelta(0) <= self.clock() - trade.time <= MAX_LIVE_TRADE_AGE
                             or previous is not None and trade.time < previous.time):
                         continue
+                    watch.latest = trade
+                    for waiter in watch.admission_waiters:
+                        if not waiter.done():
+                            waiter.set_result(trade)
                     if identity in self.observations and self.on_observation is not None:
                         self.on_observation(identity, previous, trade)
                     for operation, receipt in tuple(watch.operations.items()):
@@ -104,13 +130,16 @@ class LiveEntryMonitor:
                         if reason not in {"COPILOT_CONDITIONAL_TRADE_STALE", "COPILOT_CONDITIONAL_PRICE_OUTSIDE_BOUNDARY"}:
                             await self.on_trade(operation, identity, trade)
                     previous = trade
-                    if not watch.operations and identity not in self.observations:
+                    if not watch.operations and not watch.admission_waiters and identity not in self.observations:
                         break
         except asyncio.CancelledError:
             raise
         except Exception as error:
             LOGGER.warning("Copilot native Last stream unavailable (%s)", type(error).__name__)
         finally:
+            for waiter in watch.admission_waiters:
+                if not waiter.done():
+                    waiter.set_result(None)
             if self.watches.get(identity) is watch:
                 self.watches.pop(identity)
                 if not self.closing:

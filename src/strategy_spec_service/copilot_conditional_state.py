@@ -3,6 +3,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
+from src.copilot_entry_protection import touched_protection
+
 UTC = timezone.utc
 BAR = timedelta(minutes=5)
 MAX_FINAL_EVENT_AGE = timedelta(seconds=60)
@@ -131,8 +133,7 @@ def live_release_price(receipt, trade, now):
         return "COPILOT_CONDITIONAL_PRICE_BOUNDARY_UNAVAILABLE", None
     price = trade.price
     long = plan["side"] == "buy"
-    exit_touched = (price <= stop or price >= target) if long else (price >= stop or price <= target)
-    if exit_touched:
+    if touched_protection(plan["side"], price, price, stop, target):
         return "COPILOT_CONDITIONAL_EXIT_LEVEL_ALREADY_TOUCHED", None
     if plan.get("trigger") == "immediate":
         allowed = price <= cap if long else price >= cap
@@ -191,8 +192,7 @@ def step(receipt, bar, now):
         "lastBarClosePrice": format(bar.close, "f"),
         "revision": receipt["revision"] + 1,
     }
-    exit_touched = (bar.low <= stop or bar.high >= target) if long else (bar.high >= stop or bar.low <= target)
-    if exit_touched:
+    if touched_protection(plan["side"], bar.low, bar.high, stop, target):
         return {**advanced, "status": "invalidated", "reason": "COPILOT_CONDITIONAL_EXIT_LEVEL_ALREADY_TOUCHED"}
     if receipt["status"] == "waiting_entry":
         return advanced

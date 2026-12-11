@@ -10,7 +10,9 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from src.copilot_service.automatic_analysis import analyze
+from src.copilot_service.conditional_advice import STOP_TOO_CLOSE
 from src.copilot_service.repository import CopilotError
+from src.copilot_entry_protection import STOP_TOUCHED
 from src.strategy_spec_service.copilot_automation import Automation, crossed
 from src.strategy_spec_service.copilot_automation_contract import TaskConfig, first_review, schedule, windows
 from src.strategy_spec_service.copilot_conditional_state import LiveTrade, live_release_price
@@ -233,7 +235,8 @@ def test_monitor_blocks_scheduled_and_event_reviews_until_terminal(state, monkey
         receipt = dict(status=state, expiresAt=(now + timedelta(minutes=5)).timestamp(),
                        armedAt=(now - timedelta(minutes=20)).timestamp(),
                        conditionalPlan={"trigger": "close_break_retest", "contract": {"id": 42},
-                                        "side": "buy", "breakoutPrice": "100"})
+                                        "side": "buy", "breakoutPrice": "100",
+                                        "stopLossPrice": "98", "takeProfitPrice": "106"})
         repo = SimpleNamespace(session_factory=None, fetch_one=AsyncMock(return_value={
             "receipt_json": json.dumps(receipt), "state": "conditional",
         }))
@@ -273,6 +276,7 @@ def test_monitor_blocks_scheduled_and_event_reviews_until_terminal(state, monkey
         resumed = json.loads(row["runtime_json"])
         assert resumed["turn"] is None and "ignoreTurn" not in resumed
         assert resumed["decision"] == "CONDITIONAL" and resumed["planState"] == "expired"
+        assert resumed['setups'] == [[42, 'buy', '1E+2', '98', '106']]
 
     asyncio.run(run())
 
@@ -305,6 +309,70 @@ def test_immediate_requires_fresh_last_inside_protection_and_entry_limit():
     assert live_release_price(receipt, LiveTrade(now-timedelta(seconds=9), Decimal("100")), now)[0] == "COPILOT_CONDITIONAL_TRADE_STALE"
 
 
+def test_confirmed_short_accepts_the_better_price_while_it_is_still_below_the_trigger():
+    now = datetime(2026, 12, 10, 21, 0, 5, tzinfo=UTC)
+    receipt = dict(liveEntrySince=(now - timedelta(seconds=2)).isoformat(), conditionalPlan=dict(
+        trigger='close_break_retest', side='sell', breakoutPrice='26054.75', entryPriceBoundary='26051.75',
+        tickSize='0.25', stopLossPrice='26079.25', takeProfitPrice='25996.75',
+    ))
+    assert live_release_price(receipt, LiveTrade(now, Decimal('26054.50')), now) == (None, Decimal('26051.75'))
+    assert live_release_price(receipt, LiveTrade(now, Decimal('26055')), now)[0] == 'COPILOT_CONDITIONAL_PRICE_OUTSIDE_BOUNDARY'
+
+
+def test_automation_blocks_the_mnq_stop_before_insert_and_allows_updated_protection(monkeypatch):
+    from fastapi import HTTPException
+    from src.strategy_spec_service import copilot_automation, copilot_conditional
+
+    now = datetime(2026, 12, 10, 20, 10, 5, tzinfo=UTC)
+    monkeypatch.setattr(copilot_automation, 'datetime', SimpleNamespace(now=lambda _: now))
+    monkeypatch.setattr(copilot_conditional, '_now', lambda: now)
+    identity = {'owner': 'owner'}
+    binding = {'accountId': 'paper'}
+    contract = {'conId': 42, 'localSymbol': 'MNQZ6'}
+    original = dict(symbol='MNQ', side='sell', trigger='close_break_retest', breakoutPrice='26054.75',
+                    stopLossPrice='26079.25', takeProfitPrice='25996.75', entryPriceBoundary='26051.75',
+                    tickSize='0.25', contract=dict(id=42, localSymbol='MNQZ6'))
+    # Hypothetical revised bracket exercising retry identity at the same trigger.
+    revised = dict(original, stopLossPrice='26182.75', takeProfitPrice='25780.00')
+    make_plan = AsyncMock(side_effect=[dict(original), dict(revised), dict(original)])
+    monkeypatch.setattr(copilot_automation, 'make_plan', make_plan)
+    monkeypatch.setattr(copilot_automation, 'owned_plan', AsyncMock(return_value=(dict(symbol='MNQ', timeframe='5m',
+                                                                                       trigger='close_break_retest'), {})))
+    insert = AsyncMock()
+    trade = AsyncMock(return_value=LiveTrade(now, Decimal('26097.75')))
+    service = SimpleNamespace(repository=SimpleNamespace(session_factory=None, fetch_one=AsyncMock(return_value=None), execute=insert),
+        _copilot_conditional_rollout=True, copilot_live_entry=SimpleNamespace(trade_for_admission=trade, update=Mock()))
+    ready = asyncio.Event()
+    ready.set()
+    engine = Automation(service, None, ready)
+    row = dict(id='task', owner='owner', revision=5, principal='fixture', enabled=True, binding_json=json.dumps(binding))
+    engine.row = AsyncMock(return_value=row)
+    engine.account = AsyncMock(return_value=binding)
+    engine.turns.context = AsyncMock(return_value={})
+    result = {'tradePlans': [{'id': 'short'}]}
+    turn = dict(id='review', input_json=json.dumps({'_automation': {'deadline': (now + timedelta(minutes=2)).timestamp()}}))
+
+    async def run():
+        end = now + timedelta(hours=1)
+        with pytest.raises(HTTPException) as failure:
+            await engine.arm(row, identity, config(autoExecute=True), contract, turn, result, now, end, {})
+        assert failure.value.detail == {'code': STOP_TOUCHED}
+        insert.assert_not_awaited()
+
+        runtime = {'setups': [copilot_automation.setup_key(original, include_protection=True)]}
+        await engine.arm(row, identity, config(autoExecute=True), contract, turn, result, now, end, runtime)
+        receipt = json.loads(insert.await_args.args[1][-2])
+        assert receipt['status'] == 'waiting_breakout' and not receipt['brokerSubmitted']
+        assert receipt['conditionalPlan']['stopLossPrice'] == revised['stopLossPrice']
+
+        with pytest.raises(HTTPException) as duplicate:
+            await engine.arm(row, identity, config(autoExecute=True), contract, turn, result, now, end, runtime)
+        assert duplicate.value.detail['code'] == 'COPILOT_AUTOMATION_SETUP_ALREADY_MONITORED'
+        insert.assert_awaited_once()
+
+    asyncio.run(run())
+
+
 def test_one_compact_inference_returns_typed_watches():
     now = datetime.now(UTC)
     context = dict(scope={"instrument": "MNQ", "timeframe": "1m"}, capturedAt=now.isoformat(),
@@ -319,6 +387,58 @@ def test_one_compact_inference_returns_typed_watches():
     prompt = complete.await_args.kwargs["prompt"]
     assert json.loads(prompt)["market"][0]["data"]["items"] == [{"close": i} for i in range(36, 60)]
     assert "factPrefix" not in prompt and "full-hash" not in prompt
+
+
+@pytest.mark.parametrize(('last', 'reason', 'detail'), [
+    (26103.75, STOP_TOUCHED, '26103.75'),
+    (26078.75, STOP_TOO_CLOSE, '46.00'),
+])
+def test_mnq_dec_11_review_withholds_the_original_conditional_plan(last, reason, detail, monkeypatch):
+    from src.copilot_service import automatic_analysis
+
+    # 04:00 Beijing review. The lower quote in the second case isolates the
+    # volatility guard with the original stop and the same real closed bars.
+    now = datetime(2026, 12, 10, 20, 0, 5, tzinfo=UTC)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz):
+            return now.astimezone(tz)
+
+    monkeypatch.setattr(automatic_analysis, 'datetime', Clock)
+    candles = [
+        ('18:40', 26082.50, 26125.00, 26054.75, 26102.50),
+        ('19:25', 26128.00, 26176.25, 26123.25, 26135.00),
+        ('19:30', 26135.25, 26182.75, 26117.00, 26169.50),
+        ('19:35', 26169.50, 26174.50, 26130.00, 26152.25),
+        ('19:40', 26152.25, 26155.00, 26107.50, 26111.00),
+        ('19:45', 26110.50, 26149.25, 26110.00, 26128.00),
+        ('19:50', 26127.75, 26156.00, 26123.00, 26130.00),
+        ('19:55', 26129.50, 26129.75, 26079.00, 26090.00),
+    ]
+    rows = []
+    for clock, opened, high, low, close in candles:
+        start = datetime.fromisoformat(f'2026-12-10T{clock}:00+00:00')
+        rows.append(dict(timestamp=start.isoformat(), end=(start + timedelta(minutes=5)).isoformat(),
+                         is_closed=True, open=opened, high=high, low=low, close=close))
+    context = dict(scope=dict(instrument='MNQ', timeframe='5m'), capturedAt=now.isoformat(),
+        evidenceRefs=['bars', 'risk', 'daily', 'last'], missingInputs=[], parts=[
+            dict(id='bars', kind='market.bars', source='market-data', nativePath='/market/historical',
+                 data=dict(symbol='MNQ', timeframe='5m', windowEnd=rows[-1]['end'], items=rows)),
+            dict(id='risk', kind='market.bars.extra', source='market-data', nativePath='/market/historical',
+                 data=dict(items=[dict(open=26079.25)])),
+            dict(id='daily', kind='market.bars.daily', source='market-data', nativePath='/market/historical',
+                 data=dict(items=[dict(low=25996.75)])),
+            dict(id='last', kind='market.price', source='market-data', nativePath='/market/price/latest',
+                 data=dict(symbol='MNQ', timestamp=now.isoformat(), price_source='last', price=last)),
+        ])
+    complete = AsyncMock(return_value=dict(reason='MNQ review', proposal=dict(side='sell',
+        trigger='close_break_retest', entryPrice=26054.75, stopLossPrice=26079.25, takeProfitPrices=[25996.75])))
+    result = asyncio.run(analyze({'request_id': 'mnq-dec-11'},
+        dict(text='核对 MNQ 条件计划', _minimumRewardRisk='2', _automation={}), context, complete))
+    assert result['tradePlans'] == [] and result['recommendation'] == 'OBSERVATION'
+    assert result['analysisNotes'] == [reason]
+    assert '26079.25' in result['answer'] and detail in result['answer']
 
 
 def test_market_analysis_survives_a_suggestion_without_executable_snapshot_prices():

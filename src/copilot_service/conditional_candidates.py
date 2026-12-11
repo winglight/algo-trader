@@ -5,7 +5,7 @@ from ati_shared_sdk.common.copilot.trade_plans import MINIMUM_RECOMMENDATION_REW
 from ati_shared_sdk.common.pricing_defaults import resolve_min_price_increment
 
 from .chart_live import current_chart_bar
-from .conditional_advice import conditional_entry_window, stamp
+from .conditional_advice import STOP_TOO_CLOSE, conditional_entry_window, stamp
 from .hold_rationale import LOOKBACK, closed_bars, swing_points
 
 
@@ -93,6 +93,10 @@ def nearby_candidates(context, market, *, rejected=None, minimum_reward_risk=MIN
                 continue
             reward = sign * target_level - threshold
             risk = threshold - stop_price
+            if risk < market.median_true_range:
+                failures.setdefault(STOP_TOO_CLOSE, dict(level=level, stop=stop_level,
+                                                          risk=risk, required=market.median_true_range))
+                continue
             if reward < risk * minimum_reward_risk:
                 previous = failures.get('COPILOT_OUTPUT_PLAN_QUALITY')
                 if previous is None or reward * previous['risk'] > previous['reward'] * risk:

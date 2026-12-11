@@ -23,6 +23,7 @@ COPY src/config.py ./src/config.py
 COPY src/performance_cache.py ./src/performance_cache.py
 COPY src/broker_session_calendar.py ./src/broker_session_calendar.py
 COPY src/copilot_conditional_events.py ./src/copilot_conditional_events.py
+COPY src/copilot_entry_protection.py ./src/copilot_entry_protection.py
 COPY src/copilot_repository.py ./src/copilot_repository.py
 COPY src/ai_provider ./src/ai_provider
 COPY src/strategy_spec_service ./src/strategy_spec_service

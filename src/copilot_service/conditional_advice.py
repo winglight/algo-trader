@@ -10,6 +10,8 @@ from ati_shared_sdk.common.copilot.facts import numeric
 from ati_shared_sdk.common.copilot.trade_plans import conditional_entry_boundary
 from ati_shared_sdk.common.workflow_timeframes import require_fixed_bar_timeframe_seconds
 
+from src.copilot_entry_protection import STOP_TOUCHED, TARGET_TOUCHED, touched_protection
+
 POLICY = "near_term_confirmed_bars.v1"
 BAR = timedelta(minutes=5)
 LOOKBACK = 6
@@ -23,6 +25,7 @@ COMPLETED_BAR_PATHS = {HISTORICAL_BAR_PATH, VERIFIED_BAR_PATH}
 PLAN_REQUEST = re.compile(r'(交易|条件|入场|突破|跌破)\s*(计划|方案)|\b(trade|trading|entry|conditional|breakout)\s+plans?\b', re.I)
 CLOSED_BARS_UNAVAILABLE = 'COPILOT_ADVICE_CLOSED_BARS_UNAVAILABLE'
 FRESH_TRADE_UNAVAILABLE = 'COPILOT_ADVICE_FRESH_TRADE_UNAVAILABLE'
+STOP_TOO_CLOSE = 'COPILOT_ADVICE_STOP_TOO_CLOSE_FOR_VOLATILITY'
 
 
 def stamp(value):
@@ -37,9 +40,13 @@ class ConditionalMarket:
     primary: dict
     latest_close: Decimal
     price: Decimal
-    budget: Decimal
+    median_true_range: Decimal
     cutoff: datetime
     deadline: datetime
+
+    @property
+    def budget(self):
+        return self.median_true_range * HORIZON
 
 
 @dataclass(frozen=True)
@@ -146,12 +153,12 @@ def conditional_market(context, now=None):
         normal_range = median(ranges)
         if normal_range <= 0:
             return None, "COPILOT_ADVICE_MARKET_EVIDENCE_UNAVAILABLE"
-        return ConditionalMarket(primary[0], previous_close, current, normal_range * HORIZON, window_end, deadline), None
+        return ConditionalMarket(primary[0], previous_close, current, normal_range, window_end, deadline), None
     except (ArithmeticError, AttributeError, IndexError, KeyError, TypeError, ValueError):
         return None, "COPILOT_ADVICE_MARKET_EVIDENCE_UNAVAILABLE"
 
 
-def near_term(plans, context, now=None, *, facts=None, diagnostics=None):
+def near_term(plans, context, now=None, *, facts=None, diagnostics=None, forming_bar=None):
     """Return a server-authored deadline or the reason to withhold the plan."""
     market, reason = conditional_market(context, now)
     if reason is not None:
@@ -174,6 +181,29 @@ def near_term(plans, context, now=None, *, facts=None, diagnostics=None):
                 return "COPILOT_ADVICE_MARKET_EVIDENCE_UNAVAILABLE", None
             level = numeric(plan["entryPrice"])
             direction = 1 if plan["side"] == "buy" else -1
+            stop = numeric(plan['stopLossPrice'])
+            target = min(map(numeric, plan['takeProfitPrices']), key=lambda price: direction * price)
+            low = high = market.price
+            bar_start = None
+            if forming_bar is not None:
+                started = stamp(forming_bar['timestamp'])
+                if started <= (now or stamp(context['capturedAt'])) < started + BAR:
+                    low, high = numeric(forming_bar['low']), numeric(forming_bar['high'])
+                    bar_start = started
+            touched = touched_protection(plan['side'], market.price, market.price, stop, target)
+            if touched is None:
+                touched = touched_protection(plan['side'], low, high, stop, target)
+            else:
+                bar_start = None
+                low = high = market.price
+            if touched:
+                use_high = (touched == 'target') == (direction == 1)
+                if diagnostics is not None:
+                    diagnostics.update(side=plan['side'], level=level, invalidated=touched,
+                                       threshold=stop if touched == 'stop' else target,
+                                       observed=high if use_high else low, bar_start=bar_start,
+                                       source='forming' if bar_start else 'trade', field='high' if use_high else 'low')
+                return (STOP_TOUCHED if touched == 'stop' else TARGET_TOUCHED), None
             distance = abs(level - market.price)
             # A live print beyond the threshold is not a closed-bar break.
             if (level - market.latest_close) * direction < 0:
@@ -185,6 +215,12 @@ def near_term(plans, context, now=None, *, facts=None, diagnostics=None):
                     diagnostics.update(side=plan['side'], level=level, price=market.price,
                                        distance=distance, budget=market.budget)
                 return "COPILOT_ADVICE_TRIGGER_TOO_FAR", None
+            risk = abs(level - stop)
+            if risk < market.median_true_range:
+                if diagnostics is not None:
+                    diagnostics.update(side=plan['side'], level=level, stop=stop,
+                                       risk=risk, required=market.median_true_range)
+                return STOP_TOO_CLOSE, None
         return None, market.deadline.timestamp()
     except (ArithmeticError, AttributeError, IndexError, KeyError, TypeError, ValueError):
         return "COPILOT_ADVICE_MARKET_EVIDENCE_UNAVAILABLE", None

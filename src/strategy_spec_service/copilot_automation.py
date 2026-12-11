@@ -20,18 +20,22 @@ from src.copilot_repository import CopilotRepository
 from .copilot_automation_contract import REVIEW_GRACE, TASKS, TaskConfig, first_review, schedule, windows
 from .copilot_conditional import (
     JOURNAL, MAX_FINAL_EVENT_AGE, first_eligible_bar, locked, make_plan, notify,
-    read_row, read_source, reject,
+    read_row, read_source, reject, verify_arming_price,
 )
-from .copilot_conditional_state import ACTIVE, BAR, MAX_LIVE_TRADE_AGE, cap_allows_trigger, entry_cap
+from .copilot_conditional_state import ACTIVE, BAR, MAX_LIVE_TRADE_AGE, cap_allows_trigger, entry_cap, first_target
 from .copilot_plans import SCHEMA, conditional_rollout_enabled, operation_id, owned_plan
 
 LOGGER = logging.getLogger(__name__)
 TASK_STATUS_FIELDS = ("status", "nextAt", "decision", "planState", "planExpiresAt")
 MONITOR_BLOCKS_ANALYSIS = ACTIVE | {"outcome_unknown"}
+SETUP_ENDED_WITHOUT_ENTRY = {"expired", "invalidated", "cancelled"}
 
 
-def setup_key(plan):
-    return [plan["contract"]["id"], plan["side"], str(Decimal(plan["breakoutPrice"]).normalize())]
+def setup_key(plan, *, include_protection=False):
+    prices = [plan["breakoutPrice"]]
+    if include_protection:
+        prices.extend((plan["stopLossPrice"], first_target(plan)))
+    return [plan["contract"]["id"], plan["side"], *(str(Decimal(price).normalize()) for price in prices)]
 
 
 def crossed(watch, previous, current):
@@ -233,11 +237,19 @@ class Automation:
         receipt = json.loads(native["receipt_json"]) if native and native.get("receipt_json") else {}
         state = receipt.get("status")
         plan = receipt.get("conditionalPlan")
-        if plan:
-            key = setup_key(plan)
-            if key not in runtime.get("setups", []):
-                runtime.setdefault("setups", []).append(key)
         blocking = not state or state in MONITOR_BLOCKS_ANALYSIS
+        if plan and not blocking:
+            setups = runtime.setdefault("setups", [])
+            key = setup_key(plan)
+            if (plan["trigger"] != "immediate" and state in SETUP_ENDED_WITHOUT_ENTRY
+                    and not receipt.get("brokerSubmitted")):
+                # Older runs marked the trigger while monitoring. A later review
+                # can revisit a setup that ended before submission using different protection.
+                if key in setups:
+                    setups.remove(key)
+                key = setup_key(plan, include_protection=True)
+            if key not in setups:
+                setups.append(key)
         if runtime.get("turn") and (blocking or (
             runtime.get("planState") in MONITOR_BLOCKS_ANALYSIS and runtime.get("lastStart", 0) >= receipt["armedAt"]
         )):
@@ -562,9 +574,12 @@ class Automation:
                 raise reject("COPILOT_CONDITIONAL_ENTRY_CAP_REQUIRES_REVIEW")
         if (plan["contract"]["id"], plan["contract"]["localSymbol"]) != (contract["conId"], contract["localSymbol"]):
             raise reject("COPILOT_CONTRACT_CHANGED")
-        # Keep the same setup occupied over scheduled and event-driven analyses.
-        if setup_key(plan) in runtime.get("setups", []):
+        # A submitted trigger or the same failed protection is already accounted for.
+        previous = runtime.get("setups", [])
+        if setup_key(plan) in previous or setup_key(plan, include_protection=True) in previous:
             raise reject("COPILOT_AUTOMATION_SETUP_ALREADY_MONITORED")
+        if not immediate:
+            await verify_arming_price(self.trader, plan)
         armed = datetime.now(UTC)
         if armed.timestamp() >= min(origin["deadline"], end.timestamp()):
             raise reject("COPILOT_AUTOMATION_PLAN_TOO_LATE")

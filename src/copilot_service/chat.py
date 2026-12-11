@@ -9,9 +9,9 @@ from ati_shared_sdk.common.copilot.trade_plans import (
 )
 from ati_shared_sdk.common.pricing_defaults import resolve_min_price_increment
 
-from .chart_live import append_live_observations
+from .chart_live import append_live_observations, current_chart_bar
 from .conditional_advice import (CLOSED_BARS_UNAVAILABLE, ENTRY_ROOM_TICKS, FRESH_TRADE_UNAVAILABLE, HORIZON,
-                                 LOOKBACK as RANGE_LOOKBACK, PLAN_REQUEST, POLICY, QUOTE_AGE,
+                                 LOOKBACK as RANGE_LOOKBACK, PLAN_REQUEST, POLICY, QUOTE_AGE, STOP_TOO_CLOSE,
                                  conditional_entry_window, conditional_market, minimum_entry_room, near_term, stamp)
 from .conditional_candidates import nearby_candidates
 from .facts import resolve_facts
@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 _NEWS_CITATION = re.compile(r'\{\{source:(news_[a-z])\}\}')
 _RECHECK_PLAN = {'COPILOT_ADVICE_NO_TRADE', 'COPILOT_ADVICE_TRIGGER_TOO_FAR',
                  'COPILOT_ADVICE_TRIGGER_ALREADY_PASSED', 'COPILOT_OUTPUT_PLAN_QUALITY', 'COPILOT_ADVICE_NO_ENTRY_ROOM'}
-_SCREEN_REASONS = ('COPILOT_OUTPUT_PLAN_QUALITY', 'COPILOT_ADVICE_NO_ENTRY_ROOM', 'COPILOT_ADVICE_INVALIDATED_STRUCTURE',
+_SCREEN_REASONS = ('COPILOT_OUTPUT_PLAN_QUALITY', 'COPILOT_ADVICE_NO_ENTRY_ROOM', 'COPILOT_ADVICE_INVALIDATED_STRUCTURE', STOP_TOO_CLOSE,
                    'COPILOT_ADVICE_NO_STRUCTURAL_TARGET', 'COPILOT_ADVICE_NO_STRUCTURAL_STOP',
                    'COPILOT_ADVICE_TRIGGER_TOO_FAR', 'COPILOT_ADVICE_TRIGGER_ALREADY_PASSED')
 _RECOMMENDATION_HEADING = re.compile(r'^\s*[#*>-]*\s*(?:HOLD|IMMEDIATE|CONDITIONAL)\b|^\s*[#*>-]*\s*不交易', re.I)
@@ -298,7 +298,9 @@ def validate_answer(result, context, *, user='', now=None, minimum_reward_risk=M
         raise CopilotError('COPILOT_OUTPUT_PLAN_INVALID', 502)
     if recommendation == 'CONDITIONAL':
         diagnostics = {}
-        reason, deadline = near_term(plans, context, now, facts=result.get('facts'), diagnostics=diagnostics)
+        forming = current_chart_bar(context)
+        reason, deadline = near_term(plans, context, now, facts=result.get('facts'), diagnostics=diagnostics,
+                                     forming_bar=forming['data'] if forming else None)
         if reason is not None:
             return _observation_only_hold(user, context, reason, diagnostics=diagnostics,
                                           minimum_reward_risk=minimum_reward_risk)

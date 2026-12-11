@@ -80,6 +80,11 @@ def describe_rejection(reason, side, values, chinese, minimum_reward_risk):
     """Describe a failed test using only prices and clocks resolved by the server."""
     buy = side == 'buy'
     level = values['level']
+    if reason == 'COPILOT_ADVICE_STOP_TOO_CLOSE_FOR_VOLATILITY':
+        stop, risk, required = (values[key] for key in ('stop', 'risk', 'required'))
+        return (f'候选水平 {level:.2f} 到止损 {stop:.2f} 只有 {risk:.2f} 点，低于近期完结五分钟 K 线的真实波幅中位数 {required:.2f} 点。'
+                if chinese else f'The stop at {stop:.2f} is {risk:.2f} points from {level:.2f}, '
+                f'less than the recent median five-minute true range of {required:.2f} points.')
     if reason == 'COPILOT_ADVICE_NO_ENTRY_ROOM':
         required, available = values['required'], values['available']
         if required is None:

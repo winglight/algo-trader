@@ -19,9 +19,10 @@ from ati_shared_sdk.common.pricing_defaults import resolve_min_price_increment
 from ati_shared_sdk.redis_client.pubsub import PubSubChannel
 
 from src.copilot_conditional_events import CLOSE_CHANNEL, STATUS_TOPIC
+from src.copilot_entry_protection import STOP_TOUCHED, TARGET_TOUCHED, touched_protection
 from .copilot_conditional_state import (
-    ACTIVE, BAR, MAX_FINAL_EVENT_AGE, MAX_RETEST_BARS, UTC,
-    FinalBar, cap_allows_trigger, entry_cap, expire, live_release_price, step, terminal,
+    ACTIVE, BAR, MAX_FINAL_EVENT_AGE, MAX_LIVE_TRADE_AGE, MAX_RETEST_BARS, UTC,
+    FinalBar, amount, cap_allows_trigger, entry_cap, expire, first_target, live_release_price, step, terminal,
 )
 from .copilot_plans import (
     ProtectionChoices, SCHEMA, apply_confirmed_choices, authority,
@@ -263,6 +264,19 @@ def _now():
     return datetime.now(UTC)
 
 
+async def verify_arming_price(service, plan):
+    monitor = getattr(service, 'copilot_live_entry', None)
+    contract = plan['contract']
+    identity = plan['symbol'], contract['id'], contract['localSymbol']
+    trade = await monitor.trade_for_admission(identity) if monitor is not None else None
+    if trade is None or not timedelta(0) <= _now() - trade.time <= MAX_LIVE_TRADE_AGE:
+        raise reject('COPILOT_CONDITIONAL_PRE_ARM_TRADE_UNAVAILABLE')
+    touched = touched_protection(plan['side'], trade.price, trade.price,
+                                 amount(plan['stopLossPrice']), amount(first_target(plan)))
+    if touched:
+        raise reject(STOP_TOUCHED if touched == 'stop' else TARGET_TOUCHED)
+
+
 def first_eligible_bar(now):
     interval = int(BAR.total_seconds())
     return datetime.fromtimestamp(ceil(now.timestamp() / interval) * interval, UTC)
@@ -376,6 +390,7 @@ async def arm_conditional(
         expected = preview_binding(identity, turn_id, plan_id, evidence, provenance, plan)
         if not hmac.compare_digest(payload.preview_binding, expected):
             raise reject("COPILOT_CONDITIONAL_PREVIEW_CHANGED")
+        await verify_arming_price(service, plan)
         if not listener_ready(request):
             raise reject("COPILOT_CONDITIONAL_FINAL_BAR_SOURCE_UNAVAILABLE", 503)
         armed = _now()
