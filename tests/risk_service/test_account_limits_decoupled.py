@@ -26,6 +26,7 @@ NOW = datetime(2026, 10, 28, 11, tzinfo=timezone.utc)
 class MemoryDB:
     def __init__(self):
         self.budgets, self.limits, self.receipts, self.events = {}, {}, {}, []
+        self.checkpoints, self.openings, self.inventory = {}, {}, {}
         self.lock = asyncio.Lock()
         self.signals = []
         self._change_signals = SimpleNamespace(notify=lambda *args: self.signals.append(args))
@@ -69,6 +70,13 @@ class MemoryDB:
                 receipt=p['receipt'],receipt_hash=p['receipt_hash'])
         elif sql.startswith('INSERT INTO risk_exposure_outbox'):
             self.events.append(dict(p))
+        elif 'FROM option_account_cursor c' in sql:
+            row = self.checkpoints.get(key)
+        elif 'FROM option_order_group g' in sql:
+            openings = [opening | quantity for opening in self.openings.get(key, [])
+                for quantity in ([leg for leg in self.inventory.get(key, []) if leg['group_id'] == opening['group_id']]
+                                 or [{'leg_id': None, 'quantity': None}])]
+            return SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: openings))
         elif 'SUM(remaining_bp_cash)' in sql:
             row = dict(bp=D(2),risk=D(3))
         else:
@@ -126,9 +134,10 @@ async def test_old_generation_and_policy_ceiling_do_not_block_or_clip_settings()
 
 
 @pytest.mark.asyncio
-async def test_matching_budget_is_diagnostic_only_and_missing_settings_are_not_policy_defaults():
+async def test_current_account_checkpoint_is_independent_of_old_admission_and_missing_settings():
     db, repo = setup()
-    seed(db)
+    key = seed(db, generation=2)
+    db.checkpoints[key] = dict(profile_id=TARGET.profile_id, generation=TARGET.expected_generation, complete=True)
     empty=await repo.account_limits(TARGET)
     assert empty.budget_available and not empty.configured
     assert empty.max_open_risk_cash is empty.bp_limit_cash is None

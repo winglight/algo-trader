@@ -11,6 +11,7 @@ from ati_shared_sdk.common.options.models import OptionOrderGroupCommand
 from ati_shared_sdk.common.options.option_dispatch import OptionDispatchNoEffect
 from .options_dispatch import OptionGroupDispatchRepository
 from .options_cancel import OptionCancelRepository
+from .options_lease_service import current_execution_target
 from .options_store import row
 from ati_shared_sdk.common.change_workers import run_change_worker
 
@@ -65,13 +66,13 @@ class OptionGroupService:
         require(issuer == "risk" and group["action"] in {"CLOSE", "REDUCE_RESIDUAL"}, "REPRICE_AUTHORITY_UNAVAILABLE",
                 "This route can reprice only a confirmed opening or an existing close.")
         require(self.risk is not None, "PROTECTION_UNAVAILABLE", "Close repricing needs the current Guardian.")
-        await self.guard.guard(request.context)
+        await current_execution_target(self.guard, request.context)
         details = await self.risk.get(group["protection_session_id"], request.context)
         return await reprices.request(group_id, request, issuer=issuer, details=details)
 
     async def cancel(self, group_id, request, *, issuer):
         require(self.guard is not None, "ORDERS_CONTEXT_UNAVAILABLE", "Cancellation needs current context.")
-        await self.guard.guard(request.context)
+        await current_execution_target(self.guard, request.context)
         current = await self.repository.details(request.context, group_id)
         group = current["order_group"]
         details = None
@@ -108,9 +109,9 @@ class OptionGroupService:
 
     async def authorize_cancel(self, command):
         require(self.guard is not None, "ORDERS_CONTEXT_UNAVAILABLE", "A current Runner guard is required.")
-        await self.guard.guard(command.request.context)
+        await current_execution_target(self.guard, command.request.context)
         approval = await self.cancels.authorize(command)
-        await self.guard.guard(command.request.context)
+        await current_execution_target(self.guard, command.request.context)
         return approval
 
     async def dispatch_cancel(self, command, *, recover=False):
@@ -166,9 +167,9 @@ class OptionGroupService:
             # Only the authenticated Runner calls this route. Its adapter gate
             # verifies the same account before and after this DB authorization.
             return await self.dispatches.authorize_confirmed_open(command)
-        _, (details, permit, _) = await _read_close_checks(self.guard.guard(target), self._authority(command))
+        _, (details, permit, _) = await _read_close_checks(current_execution_target(self.guard, target), self._authority(command))
         approval = await self.dispatches.authorize(command, details, permit)
-        await self.guard.guard(target)
+        await current_execution_target(self.guard, target)
         return approval
 
     async def dispatch(self, command):
@@ -218,7 +219,7 @@ class OptionGroupService:
             require(datetime.now(timezone.utc) < utc_datetime(command.expires_at),
                     'QUOTE_EXPIRED' if group.action == 'OPEN' else 'CLOSE_PERMIT_EXPIRED',
                     'The queued order command expired before dispatch.')
-            await self.guard.guard(group.execution_target)
+            await current_execution_target(self.guard, group.execution_target)
         if not recover:
             owner = None
             if group.action != "OPEN":
@@ -255,6 +256,8 @@ class OptionGroupService:
             if not recover:
                 if (group.action == 'OPEN' and group.reservation_id is None
                         and getattr(exc, 'code', None) in {'BROKER_OPTIONS_CONTRACT_INVALID', 'ACCOUNT_HALTED',
+                            'ACCOUNT_RISK_EXCEEDED', 'ACCOUNT_RISK_USAGE_UNAVAILABLE',
+                            'ACCOUNT_RISK_NOT_CONFIGURED', 'ACCOUNT_RECOVERY_REQUIRED',
                             'ENTRY_QUOTE_UNAVAILABLE', 'ENTRY_PROTECTION_ALREADY_TRIGGERED', 'ENTRY_LIMIT_AWAY_FROM_BOOK',
                             'ENTRY_SESSION_CLOSED', 'ENTRY_SESSION_UNAVAILABLE'}):
                     from ati_shared_sdk.common.options.cancel import OptionCancelRequest
@@ -342,10 +345,11 @@ class OptionGroupService:
         from datetime import datetime, timezone
         runner = self.runner or getattr(self.guard, "client", None)
         require(runner is not None, "ORDERS_CONTEXT_UNAVAILABLE", "Current adapter identity requires authenticated Runner capabilities.")
-        capabilities = await runner.option_capabilities(market_scope(target))
+        current = await current_execution_target(self.guard, target)
+        capabilities = await runner.option_capabilities(market_scope(current))
         require(utc_datetime(capabilities.observed_at) <= datetime.now(timezone.utc) < utc_datetime(capabilities.expires_at),
                 "CAPABILITY_EXPIRED", "Current adapter capabilities expired.")
-        await self.guard.guard(target)
+        await current_execution_target(self.guard, target)
         return capabilities
 
     async def _adapter_identity(self, target):
@@ -381,7 +385,7 @@ class OptionGroupService:
         require(self.guard is not None, "ORDERS_CONTEXT_UNAVAILABLE", "A current Runner guard is required.")
         target = group.execution_target
         _, (details, permit, issuer), adapter_id = await _read_close_checks(
-            self.guard.guard(target), self._authority(command), self._adapter_identity(target))
+            current_execution_target(self.guard, target), self._authority(command), self._adapter_identity(target))
         replacement = await self._closing_replacement(group, details)
         receipt = await self.repository.accept(command, details.spec, issuer=issuer,
             guardian_instance_id=details.close_authorization.guardian_instance_id, adapter_id=adapter_id,
@@ -398,7 +402,7 @@ class OptionGroupService:
                     group.order_group_id, getattr(exc, 'code', type(exc).__name__))
         # Every new send checks the current scope inside dispatch's account
         # lock. Check the binding again when returning the admission receipt.
-        await self.guard.guard(target)
+        await current_execution_target(self.guard, target)
         return receipt
 
     async def _closing_replacement(self, group, details):

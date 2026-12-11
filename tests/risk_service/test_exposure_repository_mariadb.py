@@ -37,12 +37,14 @@ async def database():
     now = [datetime(2026, 10, 5, 14, 0, 0, tzinfo=timezone.utc)]
     repository = ExposureRepository(sessions, clock=lambda: now[0])
     sql = (Path(__file__).resolve().parents[2] / "data/algo_trader.sql").read_text()
-    block = sql.split("-- ATI_OPTIONS_V9_EXPOSURE_BEGIN", 1)[1].split("-- ATI_OPTIONS_V9_EXPOSURE_END", 1)[0]
     try:
         async with sessions() as session:
-            for statement in block.split(";"):
-                if statement.strip():
-                    await session.execute(statement)
+            for suffix in ("ACCOUNT", "EXPOSURE"):
+                block = sql.split(f"-- ATI_OPTIONS_V9_{suffix}_BEGIN", 1)[1].split(f"-- ATI_OPTIONS_V9_{suffix}_END", 1)[0]
+                block = "\n".join(line for line in block.splitlines() if not line.lstrip().startswith("--"))
+                for statement in block.split(";"):
+                    if statement.strip():
+                        await session.execute(statement)
         await repository.install_snapshot(snapshot(scope, now[0]))
         yield repository, scope, now, sessions
     finally:

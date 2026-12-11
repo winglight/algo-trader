@@ -90,3 +90,15 @@ async def test_ib_native_recovery_requires_retained_history_and_never_reopens_ol
     with pytest.raises(OptionDomainError,match='RECOVERY_REDUCE_ONLY'):
         await actor.guarded_option_order(actor.scope(old),N(legs=[N(position_effect='OPEN')]),
             authorize=AsyncMock(),check_authority=lambda:None)
+@pytest.mark.asyncio
+async def test_execution_resolves_the_current_transport_without_rejecting_the_old_generation():
+    from src.broker_runner.options_context import RunnerOptionContext
+
+    original = ExecutionTarget(broker='IBKR', environment='PAPER', account_id='account',
+                               profile_id='profile', expected_generation=15)
+    current = original.model_copy(update={'expected_generation': 18})
+    runtime = N(current_target=AsyncMock(return_value=current), scope=RunnerOptionContext.scope)
+    scope = await RunnerOptionContext.execution_scope(runtime, original)
+    assert scope.expected_generation == 18
+    with pytest.raises(OptionDomainError, match='EXECUTION_TARGET_CHANGED'):
+        await RunnerOptionContext.execution_scope(runtime, original.model_copy(update={'profile_id': 'other'}))

@@ -5,7 +5,7 @@ from copy import copy
 from datetime import timezone
 from urllib.parse import quote
 
-from ati_shared_sdk.common.options.account_evidence import account_key
+from ati_shared_sdk.common.options.account_evidence import account_key, execution_account_key
 from ati_shared_sdk.common.options.cancel import OptionCancelRequest
 from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, utc_datetime
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
@@ -59,7 +59,8 @@ class OptionRepriceRepository:
             else:
                 require(group.action in {"CLOSE", "REDUCE_RESIDUAL"}, "RESERVED_ENTRY_RETIRED", "Reserved option openings cannot be repriced.")
             if not confirmed:
-                require(details.session.protection_session_id == group.protection_session_id and details.session.execution_target == target
+                require(details.session.protection_session_id == group.protection_session_id
+                        and execution_account_key(details.session.execution_target) == execution_account_key(target)
                         and details.session.status != "CLOSED",
                         "PROTECTION_SCOPE_CONFLICT", "Price changes belong to the current normal exit intent.")
                 require(details.session.active_close_group_id == group_id and not details.close_cancel_group_id
@@ -136,7 +137,8 @@ async def finish_confirmed_open(repository, ownership, group_id, request, *, ada
         state = await row(session, "SELECT * FROM option_order_group WHERE account_key=:key AND group_id=:group", args)
         original = OptionOrderGroupCommand.model_validate(payload(state["request"]))
         g = original.order_group
-        require(g.action == "OPEN" and g.reservation_id is None and g.execution_target == target,
+        require(g.action == "OPEN" and g.reservation_id is None
+                and execution_account_key(g.execution_target) == execution_account_key(target),
             "REPRICE_SCOPE_CHANGED", "This instruction does not belong to a confirmed opening.")
         return instruction, state, original
 

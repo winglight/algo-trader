@@ -32,6 +32,7 @@ COPY src/config.py ./src/config.py
 COPY src/native_strategy_owners.py ./src/native_strategy_owners.py
 COPY src/risk_service ./src/risk_service
 COPY src/account ./src/account
+COPY src/orders/confirmed_option_exposure.py ./src/orders/confirmed_option_exposure.py
 
 RUN mkdir -p ./config
 COPY .env.example ./.env.example

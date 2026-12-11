@@ -1,5 +1,6 @@
 """One guarded native cancellation per durable Orders command."""
 
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 from algo_trader_broker_sdk import dataclass_to_payload
@@ -75,9 +76,11 @@ class GuardedOptionCancel:
             return previous
         dispatch, group = self.dispatch, command.original.order_group
         require(dispatch.orders is not None, "DISPATCH_AUTHORITY_UNAVAILABLE", "Cancellation requires current Orders authority.")
-        scope = RunnerOptionContext.scope(command.request.context)
+        scope = (await dispatch.context.execution_scope(command.request.context)
+                 if isinstance(dispatch.context, RunnerOptionContext) else RunnerOptionContext.scope(command.request.context))
         original = await dispatch.repository.native_request(scope, client_order_reference(command.request.context, group.order_group_id))
-        require(original is not None and original.command_id == group.command_id and original.plan_hash == group.plan_hash,
+        require(original is not None and original.command_id == group.command_id and original.plan_hash == group.plan_hash
+                and original.profile_id == scope.profile_id,
                 "CANCEL_NATIVE_ORDER_UNRESOLVED", "The original native command must be retained before cancellation.")
         native = OptionCancelRequest(**dataclass_to_payload(scope), command_id=command.request.command_id,
             parent_order_ref=command.parent_order_ref, authorization_ref=command.command_hash,
@@ -108,8 +111,13 @@ class GuardedOptionCancel:
                 require(result.rowcount == 1, "OPTION_CANCEL_UNKNOWN", "A previous native cancellation already owns this command.")
             started = True
         try:
+            # Alpaca takes a current-scope copy for its adapter API. The
+            # persisted original request remains the authority for order ID,
+            # terms and reconciliation.
+            adapter_original = (replace(original, expected_generation=scope.expected_generation)
+                                if group.execution_target.broker == 'ALPACA' else original)
             result = await dispatch.context.guarded_option_order(scope, native, authorize=authorize, check_authority=check,
-                                                                 cancel_original=original, **native_options)
+                                                                 cancel_original=adapter_original, **native_options)
             receipt = OptionCancelReceipt(command_hash=command.command_hash, native=dataclass_to_payload(result))
             receipt.check(command)
             await self.finish(command, receipt)

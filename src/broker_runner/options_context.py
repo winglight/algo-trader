@@ -255,6 +255,14 @@ class RunnerOptionContext:
         active, native = await self.guard(scope)
         return active, OptionVerifiedAccount(scope, self._bound[1].broker, native)
 
+    async def execution_scope(self, target):
+        from ati_shared_sdk.common.options.account_evidence import execution_account_key
+
+        current = await self.current_target()
+        require(execution_account_key(target) == execution_account_key(current),
+                'EXECUTION_TARGET_CHANGED', 'The selected option account or profile changed.')
+        return self.scope(current)
+
     async def current_target(self):
         """Use the already selected, connected broker account without a setup step."""
         selected = await self.selected_profile()

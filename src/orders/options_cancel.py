@@ -3,7 +3,7 @@
 from datetime import timedelta, timezone
 from urllib.parse import quote
 
-from ati_shared_sdk.common.options.account_evidence import account_key
+from ati_shared_sdk.common.options.account_evidence import account_key, execution_account_key
 from ati_shared_sdk.common.options.cancel import OptionCancelRequest, OptionCancelCommand, OptionCancelApproval, OptionCancelReceipt
 from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, utc_string
 from ati_shared_sdk.common.options.errors import require
@@ -38,7 +38,8 @@ class OptionCancelRepository:
             manual = issuer == "options" and group.action == "OPEN" and group.reservation_id is None
             if not manual:
                 require(details is not None and details.session.protection_session_id == group.protection_session_id
-                        and details.session.execution_target == target and details.session.plan_hash == group.plan_hash
+                        and execution_account_key(details.session.execution_target) == execution_account_key(target)
+                        and details.session.plan_hash == group.plan_hash
                         and details.session.status != "CLOSED",
                         "PROTECTION_SCOPE_CONFLICT", "Cancellation needs the group's current Guardian.")
             if issuer == "EMERGENCY":

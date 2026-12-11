@@ -56,12 +56,32 @@ async def database(target_override=None, *, keep_account=False):
             for table in ("orders", "order_fills"):
                 await session.execute(re.search(r"CREATE TABLE IF NOT EXISTS " + table + r" \([\s\S]*?\n\);", sql).group())
             await session.execute(re.search(r'CREATE TABLE IF NOT EXISTS order_delivery_close \([\s\S]*?\n\) ENGINE=[^;]+;',sql).group())
-            for suffix in ("ORDERS_FILLS", "WRITER_LEASES", "ORDER_GROUPS", "ORDER_INBOX", "EXECUTION_ALIASES", "ORDERS_CONSUMER", "OPTION_DISPATCH"):
+            for suffix in ("ORDERS_FILLS", "WRITER_LEASES", "ORDER_GROUPS", "ORDER_INBOX", "EXECUTION_ALIASES",
+                           "ORDERS_CONSUMER", "OPTION_DISPATCH", "ACCOUNT", "EXPOSURE"):
                 block = sql.split(f"-- ATI_OPTIONS_V9_{suffix}_BEGIN", 1)[1].split(f"-- ATI_OPTIONS_V9_{suffix}_END", 1)[0]
                 block = "\n".join(line for line in block.splitlines() if not line.lstrip().startswith("--"))
                 for statement in block.split(";"):
                     if statement.strip(): await session.execute(statement)
         installed = True
+        async with sessions() as session:
+            scope = dict(key=account_key(target), broker=target.broker, environment=target.environment,
+                         account=target.account_id, profile=target.profile_id, generation=target.expected_generation)
+            await session.execute("""INSERT INTO account_exposure_budget (account_key,broker,environment,account_id)
+                VALUES (:key,:broker,:environment,:account) ON DUPLICATE KEY UPDATE account_key=account_key""", scope)
+            await session.execute("""INSERT INTO account_exposure_limits
+                (account_key,max_open_risk_cash,bp_limit_cash,resource_version,updated_by,updated_at)
+                VALUES (:key,100000000,100000000,1,'fixture',UTC_TIMESTAMP(6))
+                ON DUPLICATE KEY UPDATE account_key=account_key""", scope)
+            await session.execute("""INSERT INTO option_account_cursor
+                (account_key,broker,environment,account_id,profile_id,generation,account_sequence)
+                VALUES (:key,:broker,:environment,:account,:profile,:generation,1)
+                ON DUPLICATE KEY UPDATE account_key=account_key""", scope)
+            await session.execute("""INSERT INTO option_account_snapshot
+                (account_key,snapshot_id,account_sequence,request_hash,profile_id,generation,as_of,checkpoint,
+                 equity_cash,cash_available,option_buying_power,payload,created_at)
+                VALUES (:key,'fixture',1,:key,:profile,:generation,UTC_TIMESTAMP(6),:key,
+                        100000000,100000000,100000000,'{"complete":true}',UTC_TIMESTAMP(6))
+                ON DUPLICATE KEY UPDATE account_key=account_key""", scope)
         yield OptionOrderGroupRepository(sessions), OptionFillRepository(sessions), sessions, target
     finally:
         try:
@@ -86,6 +106,8 @@ async def database(target_override=None, *, keep_account=False):
                     for table in ("option_emergency_event", "option_emergency_exit", "option_writer_command", "option_writer_outbox", "option_writer_lease", "option_order_account"):
                         if table == 'option_order_account' and keep_account:
                             continue
+                        await session.execute(f"DELETE FROM {table} WHERE account_key=:key", params)
+                    for table in ("option_account_snapshot", "option_account_cursor", "account_exposure_limits", "account_exposure_budget"):
                         await session.execute(f"DELETE FROM {table} WHERE account_key=:key", params)
         finally:
             await engine.dispose()
@@ -428,6 +450,39 @@ def test_committed_intake_wakes_background_dispatch_once_without_timer_or_manual
             finally:
                 worker.cancel()
                 await asyncio.gather(worker, return_exceptions=True)
+    asyncio.run(scenario())
+
+
+def test_confirmed_open_admission_serializes_account_risk_and_rechecks_before_native_send():
+    from src.orders.confirmed_option_exposure import bounded_risk
+    from src.orders.options_dispatch import OptionGroupDispatchRepository
+
+    async def scenario():
+        async with database() as (repo, _, sessions, target):
+            pairs = [(spec, confirmed_open(command)) for spec, command in
+                     (inputs(target, suffix) for suffix in ('first', 'second'))]
+            spec, command = pairs[0]
+            maximum = bounded_risk(spec, command.order_group)
+            assert maximum > 0
+            key = account_key(target)
+            async with sessions() as session:
+                await session.execute("""UPDATE account_exposure_limits SET max_open_risk_cash=:risk
+                    WHERE account_key=:key""", {'key': key, 'risk': maximum})
+
+            outcomes = await asyncio.gather(*(prepare(repo, sessions, plan, opening, confirmed=True)
+                for plan, opening in pairs), return_exceptions=True)
+            refused = [item for item in outcomes if isinstance(item, OptionDomainError)]
+            assert [item.code for item in refused] == ['ACCOUNT_RISK_EXCEEDED']
+            accepted = next(opening for (_, opening), outcome in zip(pairs, outcomes)
+                            if not isinstance(outcome, BaseException))
+            dispatch = OptionGroupDispatchRepository(sessions)
+            assert await dispatch.begin(accepted, None)
+            async with sessions() as session:
+                await session.execute("""UPDATE account_exposure_limits SET max_open_risk_cash=0
+                    WHERE account_key=:key""", {'key': key})
+            with pytest.raises(OptionDomainError, match='ACCOUNT_RISK_EXCEEDED'):
+                await dispatch.authorize_confirmed_open(accepted)
+
     asyncio.run(scenario())
 
 

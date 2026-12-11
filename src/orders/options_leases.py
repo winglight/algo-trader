@@ -57,8 +57,8 @@ class OptionWriterLeaseRepository:
 
     @staticmethod
     def _context(state, target):
-        _conflict((state["profile_id"], state["context_generation"]) == (target.profile_id, target.expected_generation),
-                  "WRITER_CONTEXT_FENCED", "Writer lease belongs to another profile or connection generation.")
+        _conflict(state["profile_id"] == target.profile_id,
+                  "WRITER_CONTEXT_FENCED", "Writer lease belongs to another broker profile.")
 
     async def _state(self, session, session_id):
         return await row(session, "SELECT * FROM option_writer_lease WHERE session_id=:id FOR UPDATE", {"id": session_id})
@@ -121,11 +121,8 @@ class OptionWriterLeaseRepository:
                     epoch, version, changed = 1, 1, True
                 else:
                     _conflict(request.expected_epoch in (None, state["epoch"]), "WRITER_EPOCH_CONFLICT", "Writer epoch changed.")
-                    _conflict(target.expected_generation >= state["context_generation"], "WRITER_CONTEXT_FENCED", "Connection generation cannot move backwards.")
-                    if target.expected_generation == state["context_generation"]:
-                        self._context(state, target)
+                    self._context(state, target)
                     if now < state["expires_at"]:
-                        self._context(state, target)
                         _conflict(state["owner"] == request.guardian_instance_id, "WRITER_LEASE_BUSY", "An unexpired lease has another owner.")
                         # Claim is not heartbeat. A fresh command from the same
                         # live owner also does not extend the deadline.

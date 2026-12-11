@@ -16,6 +16,7 @@ from ati_shared_sdk.common.options.canonical import canonical_bytes, decimal_val
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.models import ClosePermit, CommandAccepted, OptionExecutionSpec, OptionOrderGroupCommand
 from ati_shared_sdk.common.options.semantics import SUPPORTED_STRUCTURES, structure_family, validate_command_for_spec
+from src.orders.confirmed_option_exposure import bounded_risk, check_confirmed_open_capacity
 
 from .options_leases import OptionWriterLeaseRepository
 from .options_ownership import group_event, payload, project_ownership, rows
@@ -90,11 +91,13 @@ class OptionOrderGroupRepository:
         key, identity = account_key(target), group.order_group_id
         async with self.sessions() as session:
             account = await lock_account(session, target)
-            prior = await row(session, "SELECT * FROM option_order_group WHERE account_key=:key AND command_id=:command",
+            prior = await row(session, "SELECT * FROM option_order_group WHERE account_key=:key AND command_id=:command FOR UPDATE",
                 {"key": key, "command": group.command_id})
             if prior:
                 require(prior["payload_hash"] == command.payload_hash, "IDEMPOTENCY_CONFLICT", "Command ID has different group contents.")
                 return CommandAccepted.model_validate(payload(prior["accepted_receipt"]))
+            if confirmed_open:
+                await check_confirmed_open_capacity(session, target, additional_risk=bounded_risk(spec, group))
             if issuer == "EMERGENCY":
                 from .options_emergency import active
                 emergency = await active(session, target, group.protection_session_id)

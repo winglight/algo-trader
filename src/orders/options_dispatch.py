@@ -9,6 +9,7 @@ from ati_shared_sdk.common.options.errors import require
 from ati_shared_sdk.common.options.models import OptionExecutionSpec, OptionOrderGroupCommand
 from ati_shared_sdk.common.options.option_dispatch import OptionDispatchApproval, native_no_effect_snapshot_hash
 from ati_shared_sdk.common.options.order_events import BrokerCorrelation, BrokerOrderStatusFact, client_order_reference
+from src.orders.confirmed_option_exposure import check_confirmed_open_capacity
 
 from .options_inbox import OptionEventInbox
 from .options_leases import OptionWriterLeaseRepository
@@ -140,6 +141,9 @@ class OptionGroupDispatchRepository:
                 "ORDER_AUTHORITY_INVALID", "Only a directly confirmed opening uses Orders dispatch authority.")
         async with self.sessions() as session:
             account = await lock_account(session, group.execution_target)
+            # This group already occupies the journal. Check the current
+            # account cap without charging the same opening a second time.
+            await check_confirmed_open_capacity(session, group.execution_target, additional_risk=0)
             state, now = await self._current(session, command, None, account)
             require(state["status"] == "SENDING" and state["admission_phase"] == "AUTHORIZED",
                     "DISPATCH_NOT_STARTED", "Opening send has not started.")

@@ -5,8 +5,8 @@ from typing import Protocol
 
 from algo_trader_broker_sdk.options import OptionScope
 from ati_shared_sdk.common.broker import BrokerRunnerClient
-from ati_shared_sdk.common.options.account_evidence import account_key
-from ati_shared_sdk.common.options.errors import OptionDomainError
+from ati_shared_sdk.common.options.account_evidence import account_key, execution_account_key
+from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.models import ExecutionTarget
 from ati_shared_sdk.common.options.orders_control import WriterLeaseClaim, WriterLeaseRenew
 
@@ -24,6 +24,17 @@ class RunnerOptionContextGuard:
     def __init__(self, client: BrokerRunnerClient):
         self.client = client
 
+    async def execution_target(self, target: ExecutionTarget) -> ExecutionTarget:
+        try:
+            async with asyncio.timeout(CONTEXT_GUARD_TIMEOUT_SECONDS):
+                current = await self.client.current_option_context()
+        except TimeoutError as error:
+            raise OptionDomainError("BROKER_OPTIONS_TRANSPORT_UNAVAILABLE",
+                "Broker Runner did not verify the option account within the guard deadline.", status=503) from error
+        require(execution_account_key(current) == execution_account_key(target),
+                'EXECUTION_TARGET_CHANGED', 'The selected option account or profile changed.')
+        return current
+
     async def guard(self, target: ExecutionTarget) -> None:
         scope = OptionScope(protocol_version="options/1.0", execution_target=account_key(target),
             profile_id=target.profile_id, account=target.account_id,
@@ -39,6 +50,14 @@ class RunnerOptionContextGuard:
                 "Broker Runner did not verify the execution context within the guard deadline.", status=503) from error
 
 
+async def current_execution_target(guard, target):
+    resolve = getattr(guard, 'execution_target', None)
+    if resolve is not None:
+        return await resolve(target)
+    await guard.guard(target)
+    return target
+
+
 class OptionWriterLeaseService:
     def __init__(self, repository: OptionWriterLeaseRepository, guard: OptionContextGuard | None):
         self.repository, self.guard = repository, guard
@@ -46,7 +65,7 @@ class OptionWriterLeaseService:
     async def _guard(self, target):
         if self.guard is None:
             raise OptionDomainError("ORDERS_CONTEXT_UNAVAILABLE", "A scoped Runner context guard is required.", status=503)
-        await self.guard.guard(target)
+        await current_execution_target(self.guard, target)
 
     async def claim(self, session_id: str, request: WriterLeaseClaim):
         await self._guard(request.context)

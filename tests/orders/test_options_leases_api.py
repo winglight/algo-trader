@@ -167,17 +167,17 @@ async def test_overdue_runner_guard_refuses_before_persisting_a_writer_claim(mon
     monkeypatch.setattr(options_lease_service, 'CONTEXT_GUARD_TIMEOUT_SECONDS', .02)
     canceled = asyncio.Event()
 
-    async def stalled(scope):
+    async def stalled():
         try:
             await asyncio.Future()
         finally:
             canceled.set()
 
-    client = SimpleNamespace(guard_option_context=AsyncMock(side_effect=stalled))
+    client = SimpleNamespace(current_option_context=AsyncMock(side_effect=stalled))
     repository = SimpleNamespace(claim=AsyncMock())
     service = OptionWriterLeaseService(repository, RunnerOptionContextGuard(client))
     with pytest.raises(OptionDomainError, match='BROKER_OPTIONS_TRANSPORT_UNAVAILABLE') as failure:
         await asyncio.wait_for(service.claim('session', CLAIM), .25)
     assert failure.value.status == 503 and canceled.is_set()
-    client.guard_option_context.assert_awaited_once()
+    client.current_option_context.assert_awaited_once()
     repository.claim.assert_not_awaited()

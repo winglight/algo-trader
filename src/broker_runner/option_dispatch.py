@@ -243,15 +243,12 @@ class GuardedOptionDispatch:
         original = command.order_group.execution_target
         current = await self.context.current_target()
         require(saved is not None and current.broker == original.broker and current.environment == original.environment
-            and (current.account_id,current.profile_id) == (original.account_id,original.profile_id)
-            and current.expected_generation >= original.expected_generation,
+            and (current.account_id,current.profile_id) == (original.account_id,original.profile_id),
             'OPTION_DISPATCH_UNKNOWN', 'Native recovery requires the same verified broker account.')
         retired = current.expected_generation > original.expected_generation
         can_prove_absence = original.environment == 'PAPER' and retired
-        require(can_prove_absence or (original.broker == 'IBKR' and (retired or saved['phase'] == 'UNKNOWN')),
-                'OPTION_DISPATCH_UNKNOWN', 'Wait for the original send or its verified native outcome.')
         group_id = command.order_group.order_group_id
-        query = (group_id,current.expected_generation)
+        query = group_id
         now = asyncio.get_running_loop().time()
         previous = self._recovery_observations.get(query)
         require(previous is None or now - previous >= 5, 'OPTION_DISPATCH_UNKNOWN',
@@ -280,8 +277,10 @@ class GuardedOptionDispatch:
             order = observed['order'] if observed is not None else None
         require(order is not None or observed is not None, 'OPTION_DISPATCH_UNKNOWN', 'The provider has no exact native recovery observation.')
         checked, after = await self.context.current_account(scope)
-        require(checked is active and after == verified and await self.context.current_target() == current,
-            'EXECUTION_TARGET_CHANGED', 'The native connection changed during receipt recovery.')
+        from ati_shared_sdk.common.options.account_evidence import execution_account_key
+        require(checked is active and after.native_account_ref == verified.native_account_ref
+                and execution_account_key(await self.context.current_target()) == execution_account_key(current),
+            'EXECUTION_TARGET_CHANGED', 'The selected option account changed during receipt recovery.')
         if order is not None:
             receipt = OptionDispatchReceipt(command_hash=command.payload_hash, native=dataclass_to_payload(order))
             return await self.repository.recovered(command, receipt)
@@ -304,7 +303,8 @@ class GuardedOptionDispatch:
             return old
         require(self.orders is not None, "DISPATCH_AUTHORITY_UNAVAILABLE", "Runner needs authenticated Orders authority.")
         group = command.order_group
-        scope = RunnerOptionContext.scope(group.execution_target)
+        scope = (await self.context.execution_scope(group.execution_target) if isinstance(self.context, RunnerOptionContext)
+                 else RunnerOptionContext.scope(group.execution_target))
         approval = None
         active, verified = await self.context.current_account(scope)
         active.bind_option_account(verified)
@@ -313,9 +313,10 @@ class GuardedOptionDispatch:
         require(normalizer is not None, 'QUALIFICATION_PENDING',
                 'Native preparation requires retained exact contract qualification.')
         economic_legs, results = [], []
+        qualification_target = group.execution_target.model_copy(update={'expected_generation': scope.expected_generation})
         for leg in group.legs:
             frozen = next(binding for binding in command.bindings if binding.contract_id == leg.contract_id)
-            item = await normalizer._resolve(group.execution_target, active.adapter_id,
+            item = await normalizer._resolve(qualification_target, active.adapter_id,
                 frozen.provider_contract_id, frozen.local_symbol)
             require(item.status == 'EXACT' and item.contract is not None and item.canonical_id == leg.contract_id,
                     'CONTRACT_BINDING_CHANGED', 'Preparation requires the exact retained economic contract.')

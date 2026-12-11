@@ -5,7 +5,8 @@ from datetime import timezone
 from ati_shared_sdk.common.change_workers import notify_committed
 from ati_shared_sdk.common.options.account_limits import AccountLimitsUpdate, AccountLimitsView
 from ati_shared_sdk.common.options.canonical import decimal_string, utc_string
-from ati_shared_sdk.common.options.errors import require
+from ati_shared_sdk.common.options.errors import OptionDomainError, require
+from src.orders.confirmed_option_exposure import read_usage
 from .exposure_repository import AccountScope
 
 
@@ -17,12 +18,11 @@ async def view(repository, session, target):
     key = scope_for(target).key
     limits = await repository._row(session,
         'SELECT * FROM account_exposure_limits WHERE account_key=:key', {'key': key})
-    budget = await repository._row(session,
-        'SELECT * FROM account_exposure_budget WHERE account_key=:key', {'key': key})
-    # User configuration belongs to the stable account, not a connection. Never
-    # present old-generation funding facts as observations of the current target.
-    available = bool(budget and (budget['profile_id'], budget['generation']) ==
-        (target.profile_id, target.expected_generation))
+    try:
+        open_risk = await read_usage(session, target)
+    except OptionDomainError:
+        open_risk = None
+    available = open_risk is not None
     totals = None
     if available:
         totals = await repository._row(session, """SELECT COALESCE(SUM(remaining_bp_cash),0) AS bp,
@@ -36,9 +36,7 @@ async def view(repository, session, target):
         bp_limit_cash=cash(limits['bp_limit_cash']) if limits else None,
         # Deprecated policy ceilings are not user settings or editing bounds.
         server_max_open_risk_cash=None, server_bp_limit_cash=None,
-        # Owned option positions retain their risk in OPTIONS claims; an old
-        # ordinary-product baseline is not option exposure.
-        open_risk_cash='0' if available else None,
+        open_risk_cash=cash(open_risk) if available else None,
         claimed_risk_cash=cash(totals['risk']) if totals else None,
         claimed_bp_cash=cash(totals['bp']) if totals else None,
         updated_by=limits['updated_by'] if limits else None,

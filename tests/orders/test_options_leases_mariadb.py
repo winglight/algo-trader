@@ -176,26 +176,24 @@ def test_renewal_is_durable_idempotent_and_does_not_change_epoch():
     asyncio.run(scenario())
 
 
-def test_generation_and_profile_changes_fence_old_context_without_reusing_epoch():
+def test_reconnect_preserves_writer_ownership_and_a_different_profile_remains_fenced():
     async def scenario():
         async with database() as (repo, sessions, targets, identity):
             first = targets[0]
-            second = ExecutionTarget.model_validate({**first.model_dump(), "profile_id": "replacement", "expected_generation": 2})
+            second = first.model_copy(update={"expected_generation": 2})
+            wrong = second.model_copy(update={"profile_id": "different-profile"})
             await repo.claim(identity, claim(first))
             with pytest.raises(OptionDomainError, match="WRITER_CONTEXT_FENCED"):
-                await repo.claim(identity, claim(second, command_id="premature-context-change"))
+                await repo.claim(identity, claim(wrong, command_id="different-active-profile"))
+            current = await repo.claim(identity, claim(second, command_id="same-account"))
+            assert current.guardian_epoch == 1
             await expire(sessions, identity)
             new = await repo.claim(identity, claim(second, command_id="reconnect", expected_epoch=1))
             assert new.guardian_epoch == 2 and new.execution_target == second
-            assert await counts(sessions, first) == [1, 2, 2]
-            with pytest.raises(OptionDomainError, match="WRITER_CONTEXT_FENCED"):
-                await repo.renew(identity, renew(first, guardian_epoch=2))
-            with pytest.raises(OptionDomainError, match="WRITER_CONTEXT_FENCED"):
-                await repo.get(first, identity)
+            assert await counts(sessions, first) == [1, 3, 2]
+            assert (await repo.renew(identity, renew(first, guardian_epoch=2))).guardian_epoch == 2
+            assert (await repo.get(first, identity)).guardian_epoch == 2
             await expire(sessions, identity)
-            with pytest.raises(OptionDomainError, match="WRITER_CONTEXT_FENCED"):
-                await repo.claim(identity, claim(first, command_id="stale-reclaim"))
-            wrong = ExecutionTarget.model_validate({**second.model_dump(), "profile_id": "different-same-generation"})
             with pytest.raises(OptionDomainError, match="WRITER_CONTEXT_FENCED"):
                 await repo.claim(identity, claim(wrong, command_id="same-generation-profile"))
     asyncio.run(scenario())
