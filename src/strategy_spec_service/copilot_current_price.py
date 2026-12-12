@@ -19,10 +19,14 @@ def plan_identity(plan):
     return plan["symbol"], plan["contract"]["id"], plan["contract"]["localSymbol"]
 
 
-def entry_reached(plan, price):
-    entry = amount(plan["breakoutPrice"])
-    above = (plan["side"] == "buy") != (plan["trigger"] == "immediate")
-    return price >= entry if above else price <= entry
+def favorable_entry_price(side, price, entry):
+    return price <= entry if side == "buy" else price >= entry
+
+
+def accepts_current_price(plan, price):
+    return plan["trigger"] != "immediate" or favorable_entry_price(
+        plan["side"], price, amount(plan["breakoutPrice"]),
+    )
 
 
 @dataclass(frozen=True)
@@ -90,7 +94,7 @@ class CurrentPriceMonitor:
         operation = receipt["operationId"]
         if (operation not in self.inflight and self.is_current(price)
                 and self.clock().timestamp() < receipt["expiresAt"]
-                and entry_reached(receipt["conditionalPlan"], price.price)):
+                and accepts_current_price(receipt["conditionalPlan"], price.price)):
             self.inflight[operation] = asyncio.create_task(self.dispatch(operation, identity, price))
 
     async def dispatch(self, operation, identity, price):

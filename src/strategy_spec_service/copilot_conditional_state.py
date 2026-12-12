@@ -153,10 +153,13 @@ def terminal(receipt, status, reason):
 
 def expire(receipt, now):
     if receipt["status"] in ACTIVE and now.timestamp() >= receipt["expiresAt"]:
-        reason = {"waiting_review": "COPILOT_CONDITIONAL_TOUCH_REVIEW_EXPIRED", "waiting_data_review": TRADE_GAP,
-                  "waiting_touch": "COPILOT_CONDITIONAL_ENTRY_NOT_TOUCHED",
-                  "waiting_price": "COPILOT_AUTOMATION_ENTRY_PRICE_NOT_REACHED"}.get(
-                      receipt["status"], "COPILOT_CONDITIONAL_EXPIRED")
+        if receipt["status"] == "waiting_price":
+            reason = ("COPILOT_AUTOMATION_ENTRY_PRICE_NOT_REACHED" if receipt["conditionalPlan"]["trigger"] == "immediate"
+                      else "COPILOT_AUTOMATION_ENTRY_QUOTE_EXPIRED")
+        else:
+            reason = {"waiting_review": "COPILOT_CONDITIONAL_TOUCH_REVIEW_EXPIRED", "waiting_data_review": TRADE_GAP,
+                      "waiting_touch": "COPILOT_CONDITIONAL_ENTRY_NOT_TOUCHED"}.get(
+                          receipt["status"], "COPILOT_CONDITIONAL_EXPIRED")
         return terminal(receipt, "expired", reason)
     return receipt
 

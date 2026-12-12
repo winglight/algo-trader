@@ -559,7 +559,7 @@ async def restore_automated_entries(service):
 
 
 async def consume_current_price(service, operation, identity, quote):
-    from .copilot_current_price import entry_reached, plan_identity
+    from .copilot_current_price import accepts_current_price, plan_identity
 
     repository = service.repository
     async with locked(repository, operation, require=False) as acquired:
@@ -571,7 +571,7 @@ async def consume_current_price(service, operation, identity, quote):
         current = _receipt(row)
         plan = current["conditionalPlan"]
         if (current["status"] != "waiting_price" or not current.get("_provenance", {}).get("automation")
-                or plan_identity(plan) != identity or not entry_reached(plan, quote.price)):
+                or plan_identity(plan) != identity or not accepts_current_price(plan, quote.price)):
             return
         update = expire(current, _now())
         if update is not current:

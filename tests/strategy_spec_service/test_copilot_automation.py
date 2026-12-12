@@ -440,7 +440,8 @@ def test_mnq_dec_11_review_derives_protection_from_closed_bars(last, monkeypatch
     assert Decimal(plan['atr']).quantize(Decimal('.01')) == Decimal('51.10')
     assert plan['entryPrice'] == '26054.75' and plan['entryPriceBoundary'] == '26053.75'
     assert plan['stopLossPrice'] == '26156' and plan['takeProfitPrices'] == ['25849.25']
-    assert '订阅最新价达到或低于入场价 26054.75' in result['answer']
+    assert '订阅最新价不低于入场价 26054.75' in result['answer']
+    assert '否则在 26054.75 挂限价卖出单' in result['answer']
 
     row = dict(session_id='fixture', feature='chat', input_json='{"_minimumRewardRisk":"2"}',
                result_json=json.dumps(dict(result, contextHash='frozen')), payload_json=json.dumps(context))

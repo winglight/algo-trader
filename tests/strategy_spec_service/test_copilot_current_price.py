@@ -15,12 +15,15 @@ from tests.strategy_spec_service.test_copilot_conditional_api import Repository
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("side", "wrong", "trigger", "stop", "target"), [
-    ("buy", 26315.75, 26316, 26300, 26350),
-    ("sell", 26316.25, 26316, 26394.25, 26156.50),
-    ("sell", 26316.25, 26150, 26394.25, 26156.50),
+@pytest.mark.parametrize(("side", "quote", "kind", "stop", "target"), [
+    ("buy", 26315.75, "market", 26300, 26350),
+    ("buy", 26316, "market", 26300, 26350),
+    ("buy", 26316.25, "limit", 26300, 26350),
+    ("sell", 26316.25, "market", 26394.25, 26156.50),
+    ("sell", 26316, "market", 26394.25, 26156.50),
+    ("sell", 26315.75, "limit", 26394.25, 26156.50),
 ])
-async def test_price_push_releases_once_after_a_gap(side, wrong, trigger, stop, target, monkeypatch):
+async def test_price_push_chooses_order_once_after_a_gap(side, quote, kind, stop, target, monkeypatch):
     now = datetime(2026, 12, 11, 20, 50, 16, tzinfo=UTC)
     monkeypatch.setattr(copilot_conditional, "_now", lambda: now)
     repository = Repository()
@@ -45,13 +48,15 @@ async def test_price_push_releases_once_after_a_gap(side, wrong, trigger, stop, 
         ("price-plan", "owner", "turn", "plan", "", "{}", receipt["armedAt"], receipt["expiresAt"], None,
          "conditional", json.dumps(receipt), receipt["armedAt"]))
     async def submit(intent):
-        assert intent["orderType"] == "market" and intent["limitPrice"] is None
+        assert intent["orderType"] == kind
+        assert intent["limitPrice"] == (26316 if kind == "limit" else None)
         assert intent["contractId"] == 815824267 and intent["side"] == side
+        assert intent["metadata"]["entrySignal"]["entryPrice"] == (26316 if kind == "limit" else quote)
         assert intent["metadata"]["copilotExecutionDeadline"] == receipt["expiresAt"]
         row = await copilot_conditional.read_row(repository, "price-plan")
         assert row["state"] == "pending"
         return SimpleNamespace(order=dict(id=1, command_id=intent["intentId"], metrics_owner_id=intent["intentId"],
-            status="Submitted", order_type="MKT", side=side.upper(), symbol="MNQ", quantity=1,
+            status="Submitted", order_type="LMT" if kind == "limit" else "MKT", side=side.upper(), symbol="MNQ", quantity=1,
             position_effect="OPEN", contract_fingerprint="conid:815824267", adapter_order_id="fixture"))
     order_client.submit_order_intent.side_effect = submit
 
@@ -68,20 +73,19 @@ async def test_price_push_releases_once_after_a_gap(side, wrong, trigger, stop, 
                 price_source="bar_close_5s", price=price), **overrides)
 
         async def messages(_channel):
-            yield payload(wrong)
-            yield payload(trigger, contract_id=99, local_symbol="MNQH7")
-            yield payload(trigger, delivery_kind="READ")
-            yield payload(trigger, heartbeat=True)
-            yield payload(trigger, timestamp=(now-timedelta(seconds=30)).isoformat())
+            yield payload(quote, contract_id=99, local_symbol="MNQH7")
+            yield payload(quote, delivery_kind="READ")
+            yield payload(quote, heartbeat=True)
+            yield payload(quote, timestamp=(now-timedelta(seconds=30)).isoformat())
             order_client.submit_order_intent.assert_not_awaited()
             now_at_gap = now + timedelta(minutes=1)
-            yield payload(trigger, timestamp=now_at_gap.isoformat())  # Timestamp ahead of the current clock.
+            yield payload(quote, timestamp=now_at_gap.isoformat())  # Timestamp ahead of the current clock.
             order_client.submit_order_intent.assert_not_awaited()
             advance_clock()
-            yield payload(trigger)
-            yield payload(trigger)
+            yield payload(quote)
+            yield payload(quote)
             await asyncio.gather(*tuple(monitor.inflight.values()))
-            yield payload(trigger)
+            yield payload(26316)  # A working limit already covers the plan when price reaches entry.
             raise asyncio.CancelledError
 
         def advance_clock():
@@ -102,7 +106,8 @@ async def test_price_push_releases_once_after_a_gap(side, wrong, trigger, stop, 
         result = json.loads(row["receipt_json"])
         assert result["status"] == "submitted"
         assert result["releasePriceSource"] == "market_data_latest_price"
-        assert Decimal(result["observedMarketPrice"]) == Decimal(trigger)
+        assert result["orderType"] == kind
+        assert Decimal(result["observedMarketPrice"]) == Decimal(quote)
     finally:
         await monitor.close()
         repository.db.close()

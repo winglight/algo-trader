@@ -6,7 +6,7 @@ from ati_shared_sdk.common.copilot.contracts import canonical
 from src.copilot_entry_protection import fill_protection
 
 from .copilot_conditional_state import LiveTrade, amount, live_release_price, release_price
-from .copilot_current_price import CurrentPrice
+from .copilot_current_price import CurrentPrice, favorable_entry_price
 from .copilot_direct import evaluate, order_snapshot, prepare_native_intent, submit_native_intent
 from .copilot_order_protection import build, restore
 
@@ -17,7 +17,6 @@ async def attempt(service, confirmed, observation, clock, persist, rollout_enabl
     plan = confirmed["conditionalPlan"]
     live = isinstance(observation, LiveTrade)
     current = isinstance(observation, CurrentPrice)
-    market = current and plan["trigger"] != "immediate"
     price = observation.price if current or live else observation.close
 
     def recheck_manual_price():
@@ -46,6 +45,7 @@ async def attempt(service, confirmed, observation, clock, persist, rollout_enabl
     reason, entry = (None, amount(plan["breakoutPrice"])) if current else recheck_manual_price()
     if reason:
         return await invalidated(reason)
+    market = current and plan["trigger"] != "immediate" and favorable_entry_price(plan["side"], price, entry)
 
     try:
         operation = confirmed["operationId"]
@@ -55,10 +55,10 @@ async def attempt(service, confirmed, observation, clock, persist, rollout_enabl
         credited = {**plan, "entryPrice":str(entry), "takeProfitPrices":[plan["takeProfitPrice"]]}
         fill_policy = None
         target_index, mode = 0, "fixed"
-        if market and "fillRiskDistance" in plan:
+        if current and "fillRiskDistance" in plan:
             fill_policy = {"riskDistance":plan["fillRiskDistance"], "rewardRisk":plan["minimumGrossRewardRisk"],
                            "tickSize":plan["tickSize"], "atr":plan["fillAtr"]}
-            stop, target = fill_protection(plan["side"], price, fill_policy["riskDistance"],
+            stop, target = fill_protection(plan["side"], price if market else entry, fill_policy["riskDistance"],
                                            fill_policy["rewardRisk"], fill_policy["tickSize"])
             credited.update(stopLossPrice=str(stop), takeProfitPrices=[str(target)])
         elif frozen is not None:
