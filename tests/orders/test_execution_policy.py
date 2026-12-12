@@ -226,6 +226,7 @@ async def test_orders_preparation_and_gate_never_query_or_transmit_connection_id
 @pytest.mark.parametrize("kind,price", [(OrderType.LIMIT, 99.25), (OrderType.MARKET, None)])
 async def test_copilot_plan_type_and_price_reach_the_native_order_with_account_tif(kind, price):
     broker = client()
+    broker.request_market_snapshot.side_effect = AssertionError("Explicit Copilot entries must use their prepared prices")
     repository = Repository(account_id=None)
 
     async def prepare_native(**kwargs):
@@ -253,4 +254,5 @@ async def test_copilot_plan_type_and_price_reach_the_native_order_with_account_t
     assert sent["submission"].order_type is kind
     assert sent["submission"].limit_price == price
     assert sent["tif"] == "GTC"
+    broker.request_market_snapshot.assert_not_awaited()
     broker.request_contract_details.assert_not_awaited()

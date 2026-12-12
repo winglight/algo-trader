@@ -124,16 +124,21 @@ async def prepare_strategy_execution(repository: Any, client: Any, *,
         require_broker_capability(capabilities, asset_class=asset_class, order_type=order_type,
                                   time_in_force=resolved.preferences.time_in_force)
         result = {"orderType": order_type, "timeInForce": resolved.preferences.time_in_force,
-                  "limitPrice": None, "profileId": profile_id,
+                  "limitPrice": None, "referencePrice": None, "quoteTimestamp": None,
                   "snapshot": resolved.model_dump(by_alias=True, mode="json"),
                   "requestTimeoutSeconds": settings.request_timeout_seconds}
+        result['snapshot'].pop('accountId', None)
+        # Explicit Copilot entries already selected the order type and the
+        # optional limit. Broker policy supplies capabilities and time in force.
+        if explicit_entry_type is not None:
+            if explicit_limit_price is not None:
+                result["limitPrice"] = str(_positive(explicit_limit_price, "explicit limit price"))
+            return result
         quote = await client.request_market_snapshot(dict(contract), snapshot_timeout=settings.request_timeout_seconds)
         bid, ask = executable_quote(quote, max_age=resolved.preferences.quote_max_age_seconds, now=datetime.now(timezone.utc))
         result['referencePrice'] = str(ask if side == 'BUY' else bid)
         result["quoteTimestamp"] = quote.get("quoteTimestamp", quote.get("timestamp"))
-        if explicit_limit_price is not None:
-            result["limitPrice"] = str(_positive(explicit_limit_price, "explicit limit price"))
-        elif order_type == "LMT":
+        if order_type == "LMT":
             details = await client.request_contract_details(dict(contract))
             if len(details) != 1:
                 raise ValueError("limit pricing requires one unambiguous instrument definition")
@@ -147,6 +152,4 @@ async def prepare_strategy_execution(repository: Any, client: Any, *,
                                      price_increments=details[0].get("priceIncrements"))
             result["limitPrice"] = str(price)
             result["quoteTimestamp"] = quote.get("quoteTimestamp", quote.get("timestamp"))
-        result.pop('profileId', None)
-        result['snapshot'].pop('accountId', None)
         return result
