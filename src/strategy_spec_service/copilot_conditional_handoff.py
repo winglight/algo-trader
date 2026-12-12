@@ -179,9 +179,9 @@ async def promote_retained_order(repo, pending, order, expected_payload):
         return pending
     raw = order.model_dump(mode="python") if hasattr(order, "model_dump") else order
     if raw.get("status") not in {"PendingSubmit", "PreSubmitted", "Submitted", "PartiallyFilled", "Filled",
-                                 "PendingCancel", "Cancelled", "ApiCancelled", "Rejected", "Failed", "Error"}:
+                                 "PendingCancel", "Cancelled", "ApiCancelled", "Rejected", "Inactive", "Failed", "Error"}:
         return pending
-    rejected = raw["status"] in {"Rejected", "Failed", "Error"}
+    rejected = raw["status"] in {"Rejected", "Inactive", "Failed", "Error"}
     prepared = pending["_preparedNative"]
     levels = prepared["intent"]["metadata"]["entrySignal"]["referenceLevels"]
     targets = [levels[name] for name in ("copilotPartialTarget", "copilotTarget") if name in levels]

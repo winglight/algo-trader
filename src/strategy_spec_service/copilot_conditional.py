@@ -688,10 +688,14 @@ async def expire_waiting_operations(service, now):
 
 
 async def sweep_conditional_expiry(service):
+    from .copilot_limit_expiry import expire_automated_limits
+
     await service.repository.execute(SCHEMA)
     while True:
         try:
-            await expire_waiting_operations(service, _now())
+            now = _now()
+            await expire_waiting_operations(service, now)
+            await expire_automated_limits(service, now)
         except asyncio.CancelledError:
             raise
         except Exception as error:
