@@ -710,8 +710,13 @@ def create_app(
         conditional_tasks = []
         copilot_signals = None
         live_entry = None
+        current_prices = None
         if redis_manager is not None and repository is not None:
-            from .copilot_conditional import abandon_live_entry, consume_live_trade, listen_confirmed_bars, sweep_conditional_expiry, _now
+            from .copilot_conditional import (
+                abandon_live_entry, consume_current_price, consume_live_trade, listen_confirmed_bars,
+                restore_automated_entries, sweep_conditional_expiry, _now,
+            )
+            from .copilot_current_price import CurrentPriceMonitor
             from .copilot_live_entry import LiveEntryMonitor
 
             conditional_service = app.state.strategy_spec_service
@@ -723,12 +728,17 @@ def create_app(
             from .copilot_automation import Automation
             from src.copilot_conditional_events import CHANGE_STREAM
             copilot_signals = ChangeSignals(redis_manager, key=CHANGE_STREAM)
-            automation = Automation(conditional_service, broker_capability_client, ready, signals=copilot_signals)
+            automation = Automation(conditional_service, broker_capability_client, signals=copilot_signals)
             conditional_service.copilot_automation = automation
-            live_entry.on_observation = automation.observed_trade
+            current_prices = CurrentPriceMonitor(
+                _now, partial(consume_current_price, conditional_service), automation.observed_price,
+            )
+            conditional_service.copilot_current_prices = current_prices
+            await restore_automated_entries(conditional_service)
             conditional_tasks = [
                 asyncio.create_task(automation.run(), name="copilot-automation"),
                 asyncio.create_task(automation.listen_run_changes(), name="copilot-automation-run-events"),
+                asyncio.create_task(current_prices.listen(redis_manager), name="copilot-current-price"),
                 asyncio.create_task(listen_confirmed_bars(app.state.strategy_spec_service, redis_manager, ready),
                                     name="copilot-conditional-confirmed-bars"),
                 asyncio.create_task(sweep_conditional_expiry(app.state.strategy_spec_service),
@@ -743,6 +753,8 @@ def create_app(
                 await asyncio.gather(*conditional_tasks, return_exceptions=True)
             if copilot_signals is not None:
                 await copilot_signals.close()
+            if current_prices is not None:
+                await current_prices.close()
             if live_entry is not None:
                 await live_entry.close()
 

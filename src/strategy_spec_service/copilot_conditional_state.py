@@ -5,16 +5,13 @@ from decimal import Decimal
 
 from src.copilot_entry_protection import touched_protection
 
-from .copilot_automation_contract import REVIEW_GRACE
-
 UTC = timezone.utc
 BAR = timedelta(minutes=5)
 MAX_FINAL_EVENT_AGE = timedelta(seconds=60)
 MAX_LIVE_TRADE_AGE = timedelta(seconds=5)
 MAX_RETEST_BARS = 3
-TOUCH_STATES = frozenset({"waiting_touch", "waiting_review"})
-LIVE_STATES = TOUCH_STATES | {"waiting_entry"}
-ACTIVE = LIVE_STATES | {"waiting_breakout", "waiting_retest", "waiting_data_review"}
+BAR_STATES = frozenset({"waiting_breakout", "waiting_retest", "waiting_entry"})
+ACTIVE = BAR_STATES | {"waiting_price", "waiting_touch", "waiting_review", "waiting_data_review"}
 EXIT_TOUCHED = "COPILOT_CONDITIONAL_EXIT_LEVEL_ALREADY_TOUCHED"
 TRADE_GAP = "COPILOT_CONDITIONAL_TRADE_GAP_UNVERIFIED"
 
@@ -157,7 +154,8 @@ def terminal(receipt, status, reason):
 def expire(receipt, now):
     if receipt["status"] in ACTIVE and now.timestamp() >= receipt["expiresAt"]:
         reason = {"waiting_review": "COPILOT_CONDITIONAL_TOUCH_REVIEW_EXPIRED", "waiting_data_review": TRADE_GAP,
-                  "waiting_touch": "COPILOT_CONDITIONAL_ENTRY_NOT_TOUCHED"}.get(
+                  "waiting_touch": "COPILOT_CONDITIONAL_ENTRY_NOT_TOUCHED",
+                  "waiting_price": "COPILOT_AUTOMATION_ENTRY_PRICE_NOT_REACHED"}.get(
                       receipt["status"], "COPILOT_CONDITIONAL_EXPIRED")
         return terminal(receipt, "expired", reason)
     return receipt
@@ -167,69 +165,10 @@ def confirmed_setup(advanced):
     return {**advanced, "status": "setup_confirmed", "setupConfirmed": True, "reason": None}
 
 
-def next_touch_review(anchor, interval, after):
-    """The next scheduled slot, strictly after the first observed touch."""
-    return anchor + max(0, (after - anchor) // interval + 1) * interval
-
-
-def defer_unverified_trade_gap(receipt, now):
-    review = receipt.get("reviewAt")
-    if review is None:
-        review = next_touch_review(receipt["reviewAnchorAt"], receipt["reviewIntervalSeconds"], now.timestamp())
-    deadline = min(receipt["expiresAt"], review + REVIEW_GRACE.total_seconds())
-    result = terminal(receipt, "waiting_data_review", TRADE_GAP)
-    return {**result, "reviewAt": review if review < deadline else None, "expiresAt": deadline}
-
-
-def touch_review_protection(plan, price):
-    touched = touched_protection("sell", price, price, amount(plan["stopLossPrice"]), amount(first_target(plan)))
-    return {"stop": "COPILOT_CONDITIONAL_PRE_ENTRY_STOP_TOUCHED",
-            "target": "COPILOT_CONDITIONAL_PRE_ENTRY_TARGET_TOUCHED"}.get(touched)
-
-
-def touch_review_release_price(receipt, trade, now):
-    if (not timedelta(0) <= now - trade.time <= MAX_LIVE_TRADE_AGE
-            or not receipt["reviewAt"] <= trade.time.timestamp() <= now.timestamp() < receipt["expiresAt"]):
-        return "COPILOT_CONDITIONAL_TOUCH_REVIEW_EXPIRED", None
-    plan = receipt["conditionalPlan"]
-    if reason := touch_review_protection(plan, trade.price):
-        return reason, None
-    if trade.price <= amount(plan["breakoutPrice"]):
-        return "COPILOT_CONDITIONAL_TOUCH_REVIEW_NO_REBOUND", None
-    return None, trade.price
-
-
-def observe_touch_review(receipt, trade, now):
-    expired = expire(receipt, now)
-    if expired is not receipt or receipt["status"] not in TOUCH_STATES:
-        return expired
-    if (not timedelta(0) <= now - trade.time <= MAX_LIVE_TRADE_AGE
-            or trade.time.timestamp() <= receipt["armedAt"]):
-        return receipt
-    plan = receipt["conditionalPlan"]
-    if reason := touch_review_protection(plan, trade.price):
-        return terminal(receipt, "invalidated", reason)
-    if receipt["status"] == "waiting_touch":
-        if trade.price > amount(plan["breakoutPrice"]):
-            return receipt
-        review = next_touch_review(receipt["reviewAnchorAt"], receipt["reviewIntervalSeconds"], trade.time.timestamp())
-        cutoff = min(receipt["expiresAt"], review + REVIEW_GRACE.total_seconds())
-        if review >= cutoff or now.timestamp() >= cutoff:
-            return terminal(receipt, "expired", "COPILOT_CONDITIONAL_TOUCH_REVIEW_EXPIRED")
-        return dict(receipt, status="waiting_review", touchAt=trade.time.isoformat(), touchPrice=str(trade.price),
-                    reviewAt=review, expiresAt=cutoff, revision=receipt["revision"] + 1)
-    if trade.time.timestamp() < receipt["reviewAt"]:
-        return receipt
-    reason, _ = touch_review_release_price(receipt, trade, now)
-    if reason is not None:
-        return terminal(receipt, "invalidated", reason)
-    return dict(receipt, setupConfirmed=True, revision=receipt["revision"] + 1)
-
-
 def step(receipt, bar, now):
     """Accept a single exact, fresh finalized slot. Return original object on no-op."""
     expired = expire(receipt, now)
-    if expired is not receipt or receipt["status"] not in ACTIVE or receipt["status"] in TOUCH_STATES | {"waiting_data_review"}:
+    if expired is not receipt or receipt["status"] not in BAR_STATES:
         return expired
     plan = receipt["conditionalPlan"]
     if not matches_source(plan, bar):

@@ -19,7 +19,7 @@ from .hold_rationale import LOOKBACK as CHART_LOOKBACK, closed_bar_explanation, 
 from .market_research import EASTERN, is_market_explanation, safe_news_url
 from .repository import CopilotError
 from .trade_plans import PlanProposal, resolve_plans
-from src.copilot_entry_protection import STOP_TOUCHED, TARGET_TOUCHED, TOUCH_REVIEW
+from src.copilot_entry_protection import STOP_TOUCHED, TARGET_TOUCHED
 
 
 logger = logging.getLogger(__name__)
@@ -293,7 +293,6 @@ def validate_answer(result, context, *, user='', now=None, minimum_reward_risk=M
     proposals = result.get('tradePlans', [])
     if not isinstance(proposals, list) or len(proposals) != 1:
         raise CopilotError('COPILOT_OUTPUT_PLAN_INVALID', 502)
-    release = {}
     if recommendation == 'CONDITIONAL':
         market, reason = conditional_market(context, now)
         if reason:
@@ -305,13 +304,15 @@ def validate_answer(result, context, *, user='', now=None, minimum_reward_risk=M
                 return _observation_only_hold(user, context, error.code, minimum_reward_risk=minimum_reward_risk)
             raise
         plans = [plan]
-        diagnostics = {}
-        forming = current_chart_bar(context)
-        reason, deadline = near_term(plans, context, now, facts=result.get('facts'), diagnostics=diagnostics,
-                                     forming_bar=forming['data'] if forming else None, market=market)
-        if reason is not None:
-            return _observation_only_hold(user, context, reason, diagnostics=diagnostics,
-                                          minimum_reward_risk=minimum_reward_risk)
+        deadline = market.deadline.timestamp()
+        if not automated:
+            diagnostics = {}
+            forming = current_chart_bar(context)
+            reason, deadline = near_term(plans, context, now, facts=result.get('facts'), diagnostics=diagnostics,
+                                         forming_bar=forming['data'] if forming else None, market=market)
+            if reason is not None:
+                return _observation_only_hold(user, context, reason, diagnostics=diagnostics,
+                                              minimum_reward_risk=minimum_reward_risk)
         tick = resolve_min_price_increment(plan['symbol'], 'FUT')
         window = conditional_entry_window(plan['side'], plan['entryPrice'], plan['stopLossPrice'],
                                           plan['takeProfitPrices'], tick, minimum_reward_risk)
@@ -323,15 +324,16 @@ def validate_answer(result, context, *, user='', now=None, minimum_reward_risk=M
         plan['entryPriceBoundary'] = format(window.boundary.normalize(), 'f')
         plan['adviceValidUntil'] = deadline
         cn = any('\u4e00' <= char <= '\u9fff' for char in user)
-        if automated and plan['side'] == 'sell':
-            release['automaticRelease'] = TOUCH_REVIEW
+        if automated:
+            level = plan['entryPrice']
+            direction = ('达到或高于' if plan['side'] == 'buy' else '达到或低于') if cn else (
+                'at or above' if plan['side'] == 'buy' else 'at or below')
+            side = ('买入' if plan['side'] == 'buy' else '卖出') if cn else (
+                'buy' if plan['side'] == 'buy' else 'sell')
             result['answer'] = (
-                '实际成交触及入场位后保留信号，重复触价不延长有效期。下一次定时复核时，若成交价已回到入场位上方且保护价未被触及，市价开空。成交后按实际成交价设置 '
-                f'{STOP_ATR_MULTIPLE} 倍五分钟 ATR({ATR_PERIOD})（{market.atr:.2f} 点）止损，并按 {minimum_reward_risk:f}:1 推算止盈。'
-                if cn else 'A trade at or below the entry records one signal. Further touches do not extend it. '
-                'At the next scheduled review, a trade back above entry with protection intact allows a market short. '
-                f'After filling, the stop uses {STOP_ATR_MULTIPLE} × five-minute ATR({ATR_PERIOD}) of {market.atr:.2f} points from the fill, '
-                f'and the target uses the configured {minimum_reward_risk:f}:1 ratio.')
+                f'启用自动执行时，订阅最新价{direction}入场价 {level}，即提交市价{side}单。止损和止盈用于入场后的保护。'
+                if cn else f'With automatic execution enabled, a subscribed price {direction} the entry of {level} '
+                f'triggers a market {side}. The stop and target protect the position after entry.')
         else:
             direction = ('上方' if plan['side'] == 'buy' else '下方') if cn else ('above' if plan['side'] == 'buy' else 'below')
             result['answer'] = (
@@ -363,7 +365,7 @@ def validate_answer(result, context, *, user='', now=None, minimum_reward_risk=M
     return dict(answer=result['answer'], facts=result.get('facts', []), evidenceRefs=refs,
                 tradePlans=plans, contingencyPlans=[], recommendation=recommendation, advicePolicy=POLICY,
                 missingInputs=sorted(set(missing + (context or {}).get('missingInputs', ['NATIVE_CONTEXT_UNAVAILABLE']))),
-                limitations=list(dict.fromkeys(limitations)), executionAuthority=False, **release)
+                limitations=list(dict.fromkeys(limitations)), executionAuthority=False)
 
 
 def _screened_hold(user, context, market, candidates, rejections, minimum_reward_risk):

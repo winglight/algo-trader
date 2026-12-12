@@ -3,9 +3,10 @@ from datetime import timedelta
 from types import SimpleNamespace
 
 from ati_shared_sdk.common.copilot.contracts import canonical
-from src.copilot_entry_protection import TOUCH_REVIEW, fill_protection
+from src.copilot_entry_protection import fill_protection
 
-from .copilot_conditional_state import LiveTrade, amount, live_release_price, release_price, touch_review_release_price
+from .copilot_conditional_state import LiveTrade, amount, live_release_price, release_price
+from .copilot_current_price import CurrentPrice
 from .copilot_direct import evaluate, order_snapshot, prepare_native_intent, submit_native_intent
 from .copilot_order_protection import build, restore
 
@@ -15,12 +16,11 @@ async def attempt(service, confirmed, observation, clock, persist, rollout_enabl
     repo = service.repository
     plan = confirmed["conditionalPlan"]
     live = isinstance(observation, LiveTrade)
-    price = observation.price if live else observation.close
-    market = live and plan.get("priceEvidence") == TOUCH_REVIEW
+    current = isinstance(observation, CurrentPrice)
+    market = current and plan["trigger"] != "immediate"
+    price = observation.price if current or live else observation.close
 
-    def recheck():
-        if market:
-            return touch_review_release_price(confirmed, observation, clock())
+    def recheck_manual_price():
         if live:
             return live_release_price(confirmed, observation, clock())
         return release_price(plan, observation, clock())
@@ -30,11 +30,12 @@ async def attempt(service, confirmed, observation, clock, persist, rollout_enabl
         await persist(repo, result)
         return result
 
-    if live:
-        entry_verified = confirmed["status"] == "waiting_review" if market else (
-            confirmed["status"] == "waiting_entry" and plan.get("priceEvidence") == "live_trade_after_close")
+    if current:
+        entry_verified = confirmed["status"] == "waiting_price"
+    elif live:
+        entry_verified = confirmed["status"] == "waiting_entry" and plan.get("priceEvidence") == "live_trade_after_close"
     else:
-        entry_verified = (plan.get("priceEvidence") not in {TOUCH_REVIEW, "live_trade_after_close"}
+        entry_verified = (plan.get("priceEvidence") != "live_trade_after_close"
                           and confirmed["lastBarEnd"] == observation.end.isoformat())
     if not (confirmed.get("setupConfirmed") is True and confirmed.get("dispatchMode") == "standard" and entry_verified):
         return await invalidated("COPILOT_CONDITIONAL_RELEASE_UNAVAILABLE")
@@ -42,7 +43,7 @@ async def attempt(service, confirmed, observation, clock, persist, rollout_enabl
         return await invalidated("COPILOT_CONDITIONAL_ROLLOUT_DISABLED")
     if confirmed["expiresAt"] <= clock().timestamp():
         return await invalidated("COPILOT_CONDITIONAL_EXPIRED", status="expired")
-    reason, entry = recheck()
+    reason, entry = (None, amount(plan["breakoutPrice"])) if current else recheck_manual_price()
     if reason:
         return await invalidated(reason)
 
@@ -54,10 +55,10 @@ async def attempt(service, confirmed, observation, clock, persist, rollout_enabl
         credited = {**plan, "entryPrice":str(entry), "takeProfitPrices":[plan["takeProfitPrice"]]}
         fill_policy = None
         target_index, mode = 0, "fixed"
-        if market:
+        if market and "fillRiskDistance" in plan:
             fill_policy = {"riskDistance":plan["fillRiskDistance"], "rewardRisk":plan["minimumGrossRewardRisk"],
                            "tickSize":plan["tickSize"], "atr":plan["fillAtr"]}
-            stop, target = fill_protection(plan["side"], entry, fill_policy["riskDistance"],
+            stop, target = fill_protection(plan["side"], price, fill_policy["riskDistance"],
                                            fill_policy["rewardRisk"], fill_policy["tickSize"])
             credited.update(stopLossPrice=str(stop), takeProfitPrices=[str(target)])
         elif frozen is not None:
@@ -83,12 +84,10 @@ async def attempt(service, confirmed, observation, clock, persist, rollout_enabl
             automation = getattr(service, "copilot_automation", None)
             if automation is None:
                 return await invalidated("COPILOT_TASK_UNAVAILABLE")
-            await automation.authorize_entry(provenance, plan)
             prepared["intent"]["metadata"].update(
                 account=provenance["executionAccount"]["nativeAccount"],
                 copilotExecutionBinding=provenance["executionAccount"],
-                copilotExecutionDeadline=min(confirmed["expiresAt"], (observation.time + timedelta(seconds=5)).timestamp()
-                                             if live else (observation.end + timedelta(seconds=60)).timestamp()),
+                copilotExecutionDeadline=confirmed["expiresAt"],
             )
         decision = await evaluate(service, prepared, owner, protection)
         risk_at = clock()
@@ -101,13 +100,13 @@ async def attempt(service, confirmed, observation, clock, persist, rollout_enabl
         return await invalidated("COPILOT_CONDITIONAL_ROLLOUT_DISABLED")
     if confirmed["expiresAt"] <= clock().timestamp():
         return await invalidated("COPILOT_CONDITIONAL_EXPIRED", status="expired")
-    if (reason := recheck()[0]) is not None:
+    if not current and (reason := recheck_manual_price()[0]) is not None:
         return await invalidated(reason)
 
     # Existing Risk reads 'pending' and 'started' owners. Store the exact
     # protection first, before the ordinary Orders intent can be delivered.
-    evidence = ({"observedTradePrice":str(price), "releasePriceSource":
-                 "scheduled_review_trade" if market else "realtime_trade"} if live else
+    evidence = ({"observedMarketPrice":str(price), "releasePriceSource":"market_data_latest_price"} if current else
+                {"observedTradePrice":str(price), "releasePriceSource":"realtime_trade"} if live else
                 {"observedClosePrice":str(price), "releasePriceSource":"finalized_trade_bar_close"})
     pending = {**confirmed, "status":"outcome_unknown", "reason":"COPILOT_CONDITIONAL_OUTCOME_UNKNOWN",
                "orderProtection":value, "_preparedNative":prepared, "brokerSubmitted":False,
@@ -123,8 +122,9 @@ async def attempt(service, confirmed, observation, clock, persist, rollout_enabl
             return pending
         reason = ("COPILOT_CONDITIONAL_ROLLOUT_DISABLED" if not rollout_enabled(service) else
                   "COPILOT_CONDITIONAL_EXPIRED" if confirmed["expiresAt"] <= clock().timestamp() else
-                  "COPILOT_CONDITIONAL_RISK_UNAVAILABLE_OR_DENIED" if not timedelta(0) <= clock() - risk_at <= timedelta(seconds=5)
-                  else recheck()[0])
+                  "COPILOT_CONDITIONAL_RISK_UNAVAILABLE_OR_DENIED"
+                  if not current and not timedelta(0) <= clock() - risk_at <= timedelta(seconds=5)
+                  else recheck_manual_price()[0] if not current else None)
         if reason is not None:
             # A known pre-send refusal is not an unknown broker outcome. No
             # native call occurred and no protection owner may be advertised.

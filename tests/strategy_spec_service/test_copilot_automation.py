@@ -12,7 +12,6 @@ import pytest
 from src.copilot_service.automatic_analysis import analyze
 from src.copilot_service.conditional_advice import POLICY, atr_protection
 from src.copilot_service.repository import CopilotError
-from src.copilot_entry_protection import STOP_TOUCHED, TOUCH_REVIEW
 from src.strategy_spec_service.copilot_automation import Automation, crossed
 from src.strategy_spec_service.copilot_automation_contract import TaskConfig, first_review, schedule, windows
 from src.strategy_spec_service.copilot_conditional_state import LiveTrade, live_release_price
@@ -92,7 +91,7 @@ def test_enabled_task_waits_then_opens_at_730_new_york(monkeypatch, month, day, 
         nonlocal now
         binding = {"accountId": "paper"}
         identity = {"owner": "owner", "revision": "v1", "binding": {}}
-        engine = Automation(SimpleNamespace(repository=SimpleNamespace(session_factory=None)), None, asyncio.Event())
+        engine = Automation(SimpleNamespace(repository=SimpleNamespace(session_factory=None)), None)
         engine.account = AsyncMock(return_value=binding)
         engine.authorize = AsyncMock(return_value=identity)
         engine.instrument = AsyncMock(return_value={"conId": 42, "localSymbol": "MNQZ6"})
@@ -151,7 +150,7 @@ def test_clock_slot_identity_survives_retries_and_slow_preparation(monkeypatch):
     async def run():
         nonlocal now
         trader = SimpleNamespace(repository=SimpleNamespace(session_factory=None), _ensure_market_data_client=AsyncMock())
-        engine = Automation(trader, None, asyncio.Event())
+        engine = Automation(trader, None)
         engine.turns = SimpleNamespace(resolve=AsyncMock(return_value={"activeTurn": None, "id": "session"}),
                                        begin=AsyncMock(return_value={"id": "run"}))
         row = dict(id="task", revision=2, principal="fixture", binding_json='{"accountId":"paper","environment":"PAPER"}')
@@ -183,7 +182,7 @@ def test_pending_run_waits_for_backend_events_before_reading_again():
         binding = {"accountId": "paper"}
         contract = {"conId": 42, "localSymbol": "MNQZ6"}
         repo = SimpleNamespace(session_factory=None, fetch_one=AsyncMock(return_value={"state": "running"}))
-        engine = Automation(SimpleNamespace(repository=repo), None, asyncio.Event(), signals=object())
+        engine = Automation(SimpleNamespace(repository=repo), None, signals=object())
         engine.account = AsyncMock(return_value=binding)
         engine.authorize = AsyncMock(return_value={"owner": "owner"})
         engine.calendar = AsyncMock(return_value=[dict(symbol="MNQ",
@@ -240,7 +239,7 @@ def test_monitor_blocks_scheduled_and_event_reviews_until_terminal(state, monkey
         repo = SimpleNamespace(session_factory=None, fetch_one=AsyncMock(return_value={
             "receipt_json": json.dumps(receipt), "state": "conditional",
         }))
-        engine = Automation(SimpleNamespace(repository=repo), None, asyncio.Event(),
+        engine = Automation(SimpleNamespace(repository=repo), None,
                             authority=SimpleNamespace(authorize=AsyncMock(return_value={"owner": "owner"})))
         engine.account = AsyncMock(return_value=binding)
         engine.calendar = AsyncMock(return_value=[
@@ -276,7 +275,6 @@ def test_monitor_blocks_scheduled_and_event_reviews_until_terminal(state, monkey
         resumed = json.loads(row["runtime_json"])
         assert resumed["turn"] is None and "ignoreTurn" not in resumed
         assert resumed["decision"] == "CONDITIONAL" and resumed["planState"] == "expired"
-        assert resumed['setups'] == [[42, 'buy', '1E+2', '98', '106']]
 
     asyncio.run(run())
 
@@ -286,7 +284,7 @@ def test_last_cross_does_not_confirm_a_bar_close_or_repeat():
     assert not crossed(live, None, Decimal("100.25"))
     assert not crossed(live, Decimal("101"), Decimal("102"))
     assert crossed(live, Decimal("99"), Decimal("100.25"))
-    runtime = Automation(SimpleNamespace(repository=SimpleNamespace(session_factory=None)), None, asyncio.Event(), authority=SimpleNamespace())
+    runtime = Automation(SimpleNamespace(repository=SimpleNamespace(session_factory=None)), None, authority=SimpleNamespace())
     now = datetime.now(UTC)
     contract = {"conId": 7, "localSymbol": "MNQZ6"}
     state = dict(watchFrom=now.timestamp()-30, barSource="MNQ|bar_5m",
@@ -319,32 +317,23 @@ def test_confirmed_short_accepts_the_better_price_while_it_is_still_below_the_tr
     assert live_release_price(receipt, LiveTrade(now, Decimal('26055')), now)[0] == 'COPILOT_CONDITIONAL_PRICE_OUTSIDE_BOUNDARY'
 
 
-def test_automation_blocks_the_mnq_stop_before_insert_and_allows_updated_protection(monkeypatch):
-    from fastapi import HTTPException
-    from src.strategy_spec_service import copilot_automation, copilot_conditional
+def test_automation_arms_without_requesting_a_quote_or_checking_old_setup_history(monkeypatch):
+    from src.strategy_spec_service import copilot_automation
 
     now = datetime(2026, 12, 10, 20, 10, 5, tzinfo=UTC)
     monkeypatch.setattr(copilot_automation, 'datetime', SimpleNamespace(now=lambda _: now))
-    monkeypatch.setattr(copilot_conditional, '_now', lambda: now)
-    identity = {'owner': 'owner'}
     binding = {'accountId': 'paper'}
     contract = {'conId': 42, 'localSymbol': 'MNQZ6'}
-    original = dict(symbol='MNQ', side='sell', trigger='close_break_retest', breakoutPrice='26054.75',
-                    stopLossPrice='26079.25', takeProfitPrice='25996.75', entryPriceBoundary='26051.75',
-                    tickSize='0.25', contract=dict(id=42, localSymbol='MNQZ6'))
-    # Hypothetical revised bracket exercising retry identity at the same trigger.
-    revised = dict(original, stopLossPrice='26182.75', takeProfitPrice='25780.00')
-    make_plan = AsyncMock(side_effect=[dict(original), dict(revised), dict(original)])
-    monkeypatch.setattr(copilot_automation, 'make_plan', make_plan)
-    monkeypatch.setattr(copilot_automation, 'owned_plan', AsyncMock(return_value=(dict(symbol='MNQ', timeframe='5m',
-                                                                                       trigger='close_break_retest'), {})))
+    evidence = dict(symbol='MNQ', timeframe='5m', side='sell', trigger='close_break_retest',
+                    entryPrice='26054.75', stopLossPrice='26079.25', takeProfitPrices=['25996.75'])
+    monkeypatch.setattr(copilot_automation, 'owned_plan', AsyncMock(return_value=(evidence, {})))
+    fetch = AsyncMock(return_value=None)
     insert = AsyncMock()
-    trade = AsyncMock(return_value=LiveTrade(now, Decimal('26097.75')))
-    service = SimpleNamespace(repository=SimpleNamespace(session_factory=None, fetch_one=AsyncMock(return_value=None), execute=insert),
-        _copilot_conditional_rollout=True, copilot_live_entry=SimpleNamespace(trade_for_admission=trade, update=Mock()))
-    ready = asyncio.Event()
-    ready.set()
-    engine = Automation(service, None, ready)
+    market = AsyncMock()
+    monitor = SimpleNamespace(update=Mock())
+    service = SimpleNamespace(repository=SimpleNamespace(session_factory=None, fetch_one=fetch, execute=insert),
+        _copilot_conditional_rollout=True, _ensure_market_data_client=market, copilot_current_prices=monitor)
+    engine = Automation(service, None)
     row = dict(id='task', owner='owner', revision=5, principal='fixture', enabled=True, binding_json=json.dumps(binding))
     engine.row = AsyncMock(return_value=row)
     engine.account = AsyncMock(return_value=binding)
@@ -354,20 +343,18 @@ def test_automation_blocks_the_mnq_stop_before_insert_and_allows_updated_protect
 
     async def run():
         end = now + timedelta(hours=1)
-        with pytest.raises(HTTPException) as failure:
-            await engine.arm(row, identity, config(autoExecute=True), contract, turn, result, now, end, {})
-        assert failure.value.detail == {'code': STOP_TOUCHED}
-        insert.assert_not_awaited()
-
-        runtime = {'setups': [copilot_automation.setup_key(original, include_protection=True)]}
-        await engine.arm(row, identity, config(autoExecute=True), contract, turn, result, now, end, runtime)
+        operation = await engine.arm(row, {'owner': 'owner'}, config(autoExecute=True), contract, turn, result, now, end,
+                                     {'setups': [[42, 'sell', '26054.75']]})
         receipt = json.loads(insert.await_args.args[1][-2])
-        assert receipt['status'] == 'waiting_breakout' and not receipt['brokerSubmitted']
-        assert receipt['conditionalPlan']['stopLossPrice'] == revised['stopLossPrice']
+        assert receipt['status'] == 'waiting_price' and not receipt['brokerSubmitted']
+        assert receipt['conditionalPlan']['breakoutPrice'] == evidence['entryPrice']
+        assert receipt['conditionalPlan']['stopLossPrice'] == evidence['stopLossPrice']
+        monitor.update.assert_called_once_with(receipt)
+        market.assert_not_awaited()
 
-        with pytest.raises(HTTPException) as duplicate:
-            await engine.arm(row, identity, config(autoExecute=True), contract, turn, result, now, end, runtime)
-        assert duplicate.value.detail['code'] == 'COPILOT_AUTOMATION_SETUP_ALREADY_MONITORED'
+        fetch.return_value = {'operation_id': operation}
+        assert await engine.arm(row, {'owner': 'owner'}, config(autoExecute=True), contract, turn, result, now, end,
+                                {}) == operation
         insert.assert_awaited_once()
 
     asyncio.run(run())
@@ -447,18 +434,13 @@ def test_mnq_dec_11_review_derives_protection_from_closed_bars(last, monkeypatch
         trigger='close_break_retest', entryPrice=26054.75, stopLossPrice=26079.25, takeProfitPrices=[25996.75])))
     result = asyncio.run(analyze({'request_id': 'mnq-dec-11'},
         dict(text='核对 MNQ 条件计划', _minimumRewardRisk='2', _automation={}), context, complete))
-    if last == 26156:
-        assert result['tradePlans'] == [] and result['recommendation'] == 'OBSERVATION'
-        assert result['analysisNotes'] == [STOP_TOUCHED]
-        return
-
     plan, = result['tradePlans']
     assert result['advicePolicy'] == POLICY
-    assert result['automaticRelease'] == TOUCH_REVIEW
+    assert 'automaticRelease' not in result
     assert Decimal(plan['atr']).quantize(Decimal('.01')) == Decimal('51.10')
     assert plan['entryPrice'] == '26054.75' and plan['entryPriceBoundary'] == '26053.75'
     assert plan['stopLossPrice'] == '26156' and plan['takeProfitPrices'] == ['25849.25']
-    assert '51.10' in result['answer']
+    assert '订阅最新价达到或低于入场价 26054.75' in result['answer']
 
     row = dict(session_id='fixture', feature='chat', input_json='{"_minimumRewardRisk":"2"}',
                result_json=json.dumps(dict(result, contextHash='frozen')), payload_json=json.dumps(context))
@@ -631,7 +613,7 @@ def test_task_save_enable_update_and_readback_through_http(monkeypatch):
 
     repo = SettingsRepository()
     publish = AsyncMock()
-    engine = Automation(SimpleNamespace(repository=repo, _event_publisher=SimpleNamespace(publish=publish)), None, asyncio.Event(),
+    engine = Automation(SimpleNamespace(repository=repo, _event_publisher=SimpleNamespace(publish=publish)), None,
                         authority=SimpleNamespace())
     engine.account = AsyncMock(return_value=dict(accountId="paper", profileId="profile", environment="PAPER",
                                                  adapterId="ibkr_paper", nativeAccount="fixture"))
@@ -686,7 +668,7 @@ def test_task_configuration_serializes_revisions_in_mariadb():
         async with isolated_database() as db:
             repo = StrategySpecRepository(db.session_factory())
             await repo.execute(TASKS)
-            runtime = Automation(SimpleNamespace(repository=repo, _event_publisher=None), None, asyncio.Event(),
+            runtime = Automation(SimpleNamespace(repository=repo, _event_publisher=None), None,
                                  authority=SimpleNamespace())
             runtime.account = AsyncMock(return_value=dict(accountId="paper", profileId="profile", environment="PAPER",
                                                           adapterId="ibkr_paper", nativeAccount="fixture"))
@@ -722,7 +704,8 @@ def test_scheduled_analysis_and_immediate_plan_use_native_handoff_with_mariadb(m
     from src.copilot_service.service import CopilotService
     from src.strategy_spec_service import copilot_automation
     from src.strategy_spec_service.copilot_automation_contract import TASKS, TaskToggle, TaskWrite
-    from src.strategy_spec_service.copilot_conditional import consume_live_trade
+    from src.strategy_spec_service.copilot_conditional import consume_current_price
+    from src.strategy_spec_service.copilot_current_price import CurrentPrice
     from src.strategy_spec_service.copilot_plans import SCHEMA
     from src.strategy_spec_service.repository import StrategySpecRepository
     from tests.mariadb_fixture import isolated_database
@@ -765,10 +748,8 @@ def test_scheduled_analysis_and_immediate_plan_use_native_handoff_with_mariadb(m
                     position_effect="OPEN", contract_fingerprint="conid:42", adapter_order_id="fixture"))
             orders.submit_order_intent.side_effect = submit
 
-            ready = asyncio.Event()
-            ready.set()
             signals = SimpleNamespace(notify=Mock())
-            runtime = Automation(trader, None, ready, authority=authority, signals=signals)
+            runtime = Automation(trader, None, authority=authority, signals=signals)
             trader.copilot_automation = runtime
             runtime.account = AsyncMock(return_value=dict(accountId="paper", profileId="profile", environment="PAPER",
                                                           adapterId="ibkr_paper", nativeAccount="fixture"))
@@ -816,7 +797,7 @@ def test_scheduled_analysis_and_immediate_plan_use_native_handoff_with_mariadb(m
             assert entry["state"] == "conditional"
             operation = entry["operation_id"]
             await runtime.attach_plan_monitors("owner", [run_record])
-            assert run_record["planMonitor"]["status"] == "waiting_entry"
+            assert run_record["planMonitor"]["status"] == "waiting_price"
             assert run_record["planMonitor"]["expiresAt"] == entry["expires_at"]
             assert any(call.args[1].get("runId") == turn["id"] for call in publisher.publish.await_args_list)
             # Recover the committed monitor even if the runtime write was lost and the analysis window ended.
@@ -827,10 +808,9 @@ def test_scheduled_analysis_and_immediate_plan_use_native_handoff_with_mariadb(m
             await runtime.advance(await runtime.row(task_id))
             recovered = json.loads((await runtime.row(task_id))["runtime_json"])
             assert recovered["operation"] == operation and recovered["status"] == "monitoring_plan"
-            assert recovered["setups"] == [[42, "buy", "1E+2"]]
-            observed = LiveTrade(datetime.now(UTC), Decimal("99.75"))
-            await consume_live_trade(trader, operation, ("MNQ", 42, "MNQZ6"), observed)
-            await consume_live_trade(trader, operation, ("MNQ", 42, "MNQZ6"), observed)
+            observed = CurrentPrice(datetime.now(UTC), Decimal("99.75"))
+            await consume_current_price(trader, operation, ("MNQ", 42, "MNQZ6"), observed)
+            await consume_current_price(trader, operation, ("MNQ", 42, "MNQZ6"), observed)
             orders.submit_order_intent.assert_awaited_once()
             assert (await repo.fetch_one("SELECT state FROM strategy_copilot_plan_executions"))["state"] == "started"
             await runtime.attach_plan_monitors("owner", [run_record])

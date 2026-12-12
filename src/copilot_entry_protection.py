@@ -4,7 +4,6 @@ from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 
 STOP_TOUCHED = 'COPILOT_CONDITIONAL_PRE_ARM_STOP_TOUCHED'
 TARGET_TOUCHED = 'COPILOT_CONDITIONAL_PRE_ARM_TARGET_TOUCHED'
-TOUCH_REVIEW = 'touch_review_market'
 
 
 def fill_protection(side, entry, risk, reward_risk, tick):

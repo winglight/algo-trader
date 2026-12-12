@@ -5,8 +5,7 @@ from contextlib import aclosing
 from dataclasses import dataclass, field
 from datetime import timedelta
 
-from src.copilot_entry_protection import TOUCH_REVIEW
-from .copilot_conditional_state import LIVE_STATES, MAX_LIVE_TRADE_AGE, TOUCH_STATES, LiveTrade, amount, live_release_price, observe_touch_review
+from .copilot_conditional_state import MAX_LIVE_TRADE_AGE, LiveTrade, live_release_price
 
 LOGGER = logging.getLogger(__name__)
 ADMISSION_TRADE_WAIT_SECONDS = 3
@@ -28,16 +27,7 @@ class LiveEntryMonitor:
         self.on_unavailable = on_unavailable
         self.watches = {}
         self.tasks = set()
-        self.observations = set()
-        self.on_observation = None
         self.closing = False
-
-    def track(self, identities):
-        before, self.observations = self.observations, set(identities)
-        for identity in self.observations:
-            self.ensure_stream(identity)
-        for identity in before - self.observations:
-            self.release_idle(identity)
 
     def ensure_stream(self, identity):
         watch = self.watches.get(identity)
@@ -50,8 +40,7 @@ class LiveEntryMonitor:
 
     def release_idle(self, identity):
         watch = self.watches.get(identity)
-        if (watch is not None and not watch.operations and not watch.admission_waiters
-                and identity not in self.observations):
+        if watch is not None and not watch.operations and not watch.admission_waiters:
             self.watches.pop(identity)
             if watch.task is not asyncio.current_task():
                 watch.task.cancel()
@@ -76,13 +65,13 @@ class LiveEntryMonitor:
 
     def update(self, receipt):
         plan = receipt.get("conditionalPlan", {})
-        if self.closing or plan.get("priceEvidence") not in {"live_trade_after_close", TOUCH_REVIEW}:
+        if self.closing or plan.get("priceEvidence") != "live_trade_after_close":
             return
         contract = plan["contract"]
         identity = plan["symbol"], contract["id"], contract["localSymbol"]
         operation = receipt["operationId"]
         watch = self.watches.get(identity)
-        if receipt["status"] in LIVE_STATES:
+        if receipt["status"] == "waiting_entry":
             self.ensure_stream(identity).operations[operation] = receipt
         elif watch is not None:
             watch.operations.pop(operation, None)
@@ -112,33 +101,15 @@ class LiveEntryMonitor:
                     for waiter in watch.admission_waiters:
                         if not waiter.done():
                             waiter.set_result(trade)
-                    if identity in self.observations and self.on_observation is not None:
-                        self.on_observation(identity, previous, trade)
                     for operation, receipt in tuple(watch.operations.items()):
                         now = self.clock()
                         if now.timestamp() >= receipt["expiresAt"]:
                             continue  # The persisted expiry sweep owns the terminal receipt.
-                        if receipt["status"] in TOUCH_STATES:
-                            if observe_touch_review(receipt, trade, now) is not receipt:
-                                if await self.on_trade(operation, identity, trade) is False:
-                                    # A lost touch or protection update cannot authorize a later release.
-                                    watch.operations.pop(operation, None)
-                                    await self.on_unavailable(operation)
-                            continue
-                        if receipt.get("_requireCross"):
-                            plan = receipt["conditionalPlan"]
-                            from .copilot_automation import crossed
-                            rule = dict(price=plan["breakoutPrice"], direction="above" if plan["side"] == "buy" else "below",
-                                        condition="cross")
-                            rule["price"] = str(amount(plan["breakoutPrice"]) +
-                                amount(plan["tickSize"]) * (1 if plan["side"] == "buy" else -1))
-                            if not crossed(rule, previous.price if previous else None, trade.price):
-                                continue
                         reason, _ = live_release_price(receipt, trade, now)
                         if reason not in {"COPILOT_CONDITIONAL_TRADE_STALE", "COPILOT_CONDITIONAL_PRICE_OUTSIDE_BOUNDARY"}:
                             await self.on_trade(operation, identity, trade)
                     previous = trade
-                    if not watch.operations and not watch.admission_waiters and identity not in self.observations:
+                    if not watch.operations and not watch.admission_waiters:
                         break
         except asyncio.CancelledError:
             raise
@@ -154,7 +125,7 @@ class LiveEntryMonitor:
                 if not self.closing:
                     for operation in tuple(watch.operations):
                         try:
-                            await self.on_unavailable(operation, preserve_review=True)
+                            await self.on_unavailable(operation)
                         except Exception as error:
                             LOGGER.warning("Copilot live stream failure receipt unavailable (%s)", type(error).__name__)
 

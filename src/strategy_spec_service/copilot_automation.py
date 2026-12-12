@@ -13,30 +13,20 @@ from ati_shared_sdk.common.change_workers import run_change_worker
 from ati_shared_sdk.common.copilot.authorization import ProductAuthority
 from ati_shared_sdk.common.copilot.contracts import canonical
 from ati_shared_sdk.common.session_risk import session_calendar
-from ati_shared_sdk.common.pricing_defaults import resolve_min_price_increment
 from src.broker_session_calendar import BrokerSessionCalendar
 from src.copilot_conditional_events import RUN_CHANGED, automation_run_identity
-from src.copilot_entry_protection import TOUCH_REVIEW
 from src.copilot_repository import CopilotRepository
 from .copilot_automation_contract import REVIEW_GRACE, TASKS, TaskConfig, first_review, review_interval, schedule, windows
 from .copilot_conditional import (
-    JOURNAL, MAX_FINAL_EVENT_AGE, first_eligible_bar, locked, make_plan, notify,
-    read_row, read_source, reject, verify_arming_price,
+    JOURNAL, MAX_FINAL_EVENT_AGE, locked, notify, read_row, read_source, reject,
 )
-from .copilot_conditional_state import ACTIVE, BAR, MAX_LIVE_TRADE_AGE, cap_allows_trigger, entry_cap, first_target, next_touch_review
+from .copilot_conditional_state import ACTIVE
+from .copilot_current_price import CURRENT_PRICE_AGE
 from .copilot_plans import SCHEMA, conditional_rollout_enabled, operation_id, owned_plan
 
 LOGGER = logging.getLogger(__name__)
 TASK_STATUS_FIELDS = ("status", "nextAt", "decision", "planState", "planExpiresAt")
 MONITOR_BLOCKS_ANALYSIS = ACTIVE | {"outcome_unknown"}
-SETUP_ENDED_WITHOUT_ENTRY = {"expired", "invalidated", "cancelled"}
-
-
-def setup_key(plan, *, include_protection=False):
-    prices = [plan["breakoutPrice"]]
-    if include_protection:
-        prices.extend((plan["stopLossPrice"], first_target(plan)))
-    return [plan["contract"]["id"], plan["side"], *(str(Decimal(price).normalize()) for price in prices)]
 
 
 def crossed(watch, previous, current):
@@ -49,8 +39,8 @@ def crossed(watch, previous, current):
 
 
 class Automation:
-    def __init__(self, trader, broker, ready, *, authority=None, signals=None):
-        self.trader, self.broker, self.ready = trader, broker, ready
+    def __init__(self, trader, broker, *, authority=None, signals=None):
+        self.trader, self.broker = trader, broker
         self.repo = trader.repository
         self.turns = CopilotRepository(self.repo.session_factory, signals=signals)
         self.signals = signals
@@ -239,18 +229,6 @@ class Automation:
         state = receipt.get("status")
         plan = receipt.get("conditionalPlan")
         blocking = not state or state in MONITOR_BLOCKS_ANALYSIS
-        if plan and not blocking:
-            setups = runtime.setdefault("setups", [])
-            key = setup_key(plan)
-            if (plan["trigger"] != "immediate" and state in SETUP_ENDED_WITHOUT_ENTRY
-                    and not receipt.get("brokerSubmitted")):
-                # Older runs marked the trigger while monitoring. A later review
-                # can revisit a setup that ended before submission using different protection.
-                if key in setups:
-                    setups.remove(key)
-                key = setup_key(plan, include_protection=True)
-            if key not in setups:
-                setups.append(key)
         if runtime.get("turn") and (blocking or (
             runtime.get("planState") in MONITOR_BLOCKS_ANALYSIS and runtime.get("lastStart", 0) >= receipt["armedAt"]
         )):
@@ -278,7 +256,6 @@ class Automation:
                             (COALESCE(JSON_UNQUOTE(JSON_EXTRACT(runtime_json,'$.status')),'')<>'paused'
                              OR JSON_EXTRACT(runtime_json,'$.revision')<>revision))""")
                     self.active = {key: task for key, task in self.active.items() if not task.done()}
-                    wanted = set()
                     current_contracts = set()
                     for row in rows:
                         identity = row["id"]
@@ -289,12 +266,7 @@ class Automation:
                         if row["enabled"] and runtime.get("revision") == row["revision"] and runtime.get("contract"):
                             contract = runtime["contract"]
                             current_contracts.add(contract["conId"])
-                            needs_ticks = contract["secType"] == "FUT" or any(
-                                watch["source"] == "last" for watch in runtime.get("watches", []))
-                            if needs_ticks and runtime.get("windowEnd", 0) > datetime.now(UTC).timestamp():
-                                wanted.add((contract["symbol"], contract["conId"], contract["localSymbol"]))
                     self.events = {key: value for key, value in self.events.items() if key[0] in current_contracts}
-                    self.trader.copilot_live_entry.track(wanted)
                 except Exception as exc:
                     LOGGER.warning("Copilot automation scheduler unavailable (%s)", type(exc).__name__)
                 await asyncio.sleep(1 - datetime.now(UTC).microsecond / 1_000_000)
@@ -304,11 +276,11 @@ class Automation:
                 task.cancel()
             await asyncio.gather(*pending, return_exceptions=True)
 
-    def observed_trade(self, identity, previous, trade):
+    def observed_price(self, identity, previous, quote):
         _, contract_id, local = identity
         if previous is None:
             self.events.pop((contract_id, "last"), None)
-        self.add_event(contract_id, "last", trade.time, previous.price if previous else None, trade.price, local)
+        self.add_event(contract_id, "last", quote.time, previous.price if previous else None, quote.price, local)
 
     def add_event(self, cid, kind, when, previous, price, local_symbol, subscription=None):
         # Keep the full crossing order for a short freshness horizon. If the
@@ -320,7 +292,7 @@ class Automation:
             previous = None
         self.event_sequence += 1
         events.append((when, previous, price, local_symbol, subscription, self.event_sequence))
-        cutoff = when - timedelta(seconds=6 if kind == "last" else 65)
+        cutoff = when - (CURRENT_PRICE_AGE if kind == "last" else timedelta(seconds=65))
         while events and events[0][0] < cutoff:
             events.pop(0)
 
@@ -429,7 +401,7 @@ class Automation:
                 runtime["watchFrom"] = now.timestamp()
                 if config.autoExecute and result.get("tradePlans"):
                     try:
-                        operation = await self.arm(row, identity, config, contract, turn, result, now, end, runtime, window=opened)
+                        operation = await self.arm(row, identity, config, contract, turn, result, now, end, runtime)
                     except Exception as exc:
                         from fastapi import HTTPException
                         detail = exc.detail if isinstance(exc, HTTPException) else {}
@@ -462,7 +434,7 @@ class Automation:
         events = [(wire, source) for source in {watch["source"] for watch in watches}
                   for wire in self.events.get((contract["conId"], source), [])]
         for (stamp, previous, price, local, stream, _), source in sorted(events, key=lambda row: row[0][-1]):
-            freshness = MAX_LIVE_TRADE_AGE if source == "last" else MAX_FINAL_EVENT_AGE
+            freshness = CURRENT_PRICE_AGE if source == "last" else MAX_FINAL_EVENT_AGE
             if (stamp.timestamp() <= runtime.get("watchFrom", 0) or local != contract["localSymbol"]
                     or not timedelta(0) <= now - stamp <= freshness
                     or source == "close" and stream != runtime.get("barSource")):
@@ -534,7 +506,7 @@ class Automation:
                              environment=scope["environment"])))
         runtime.update(turn=receipt["id"], lastStart=now.timestamp(), watches=[], status="analyzing")
 
-    async def arm(self, row, identity, config, contract, turn, result, now, end, runtime, *, window=None):
+    async def arm(self, row, identity, config, contract, turn, result, now, end, runtime):
         if runtime.get("planState") in MONITOR_BLOCKS_ANALYSIS:
             raise reject("COPILOT_AUTOMATION_MONITOR_ACTIVE")
         plan_id = result["tradePlans"][0]["id"]
@@ -547,8 +519,9 @@ class Automation:
             raise reject("COPILOT_AUTOMATION_PLAN_TOO_LATE")
         if not conditional_rollout_enabled(self.trader):
             raise reject("COPILOT_CONDITIONAL_ROLLOUT_DISABLED", 503)
-        if not self.ready.is_set() or await self.account() != json.loads(row["binding_json"]):
-            raise reject("COPILOT_ACCOUNT_OR_DATA_UNAVAILABLE")
+        account = json.loads(row["binding_json"])
+        if await self.account() != account:
+            raise reject("COPILOT_ACCOUNT_CHANGED")
         evidence, provenance = await owned_plan(self.repo, identity["owner"], turn["id"], plan_id)
         if evidence["symbol"] != config.symbol or evidence["timeframe"] != config.timeframe:
             raise reject("COPILOT_PLAN_SCOPE_CHANGED")
@@ -560,65 +533,30 @@ class Automation:
             source_contract = data.get("contractId", data.get("contract_id"))
             if source_contract is not None and str(source_contract) != str(contract["conId"]):
                 raise reject("COPILOT_CONTRACT_CHANGED")
-        immediate = evidence["trigger"] == "immediate"
-        touch_review = result.get("automaticRelease") == TOUCH_REVIEW and not immediate and evidence["side"] == "sell"
-        if immediate:
-            plan = dict(symbol=config.symbol, timeframe=config.timeframe, side=evidence["side"],
-                        trigger="immediate", breakoutPrice=evidence["entryPrice"],
-                        entryPriceBoundary=evidence["entryPrice"], stopLossPrice=evidence["stopLossPrice"],
-                        takeProfitPrice=evidence["takeProfitPrices"][0], targetIndex=0,
-                        tickSize=str(resolve_min_price_increment(config.symbol, "FUT")),
-                        contract=dict(id=contract["conId"], localSymbol=contract["localSymbol"]))
-            entry_cap(plan)
-        else:
-            plan = await make_plan(self.trader, evidence, now)
-            if not cap_allows_trigger(plan):
-                raise reject("COPILOT_CONDITIONAL_ENTRY_CAP_REQUIRES_REVIEW")
-        if (plan["contract"]["id"], plan["contract"]["localSymbol"]) != (contract["conId"], contract["localSymbol"]):
-            raise reject("COPILOT_CONTRACT_CHANGED")
-        # A submitted trigger or the same failed protection is already accounted for.
-        previous = runtime.get("setups", [])
-        if setup_key(plan) in previous or setup_key(plan, include_protection=True) in previous:
-            raise reject("COPILOT_AUTOMATION_SETUP_ALREADY_MONITORED")
-        if not immediate:
-            await verify_arming_price(self.trader, plan)
         armed = datetime.now(UTC)
         if armed.timestamp() >= min(origin["deadline"], end.timestamp()):
             raise reject("COPILOT_AUTOMATION_PLAN_TOO_LATE")
-        first_start = first_eligible_bar(armed)
-        deadline = min(end.timestamp(), (first_start + timedelta(minutes=30)).timestamp())
-        last = result.get("automaticRelease") == "last"
-        review_policy = {}
-        if immediate:
-            deadline = min(deadline, armed.timestamp() + 10)
-        elif touch_review:
+        plan = dict(symbol=config.symbol, timeframe=config.timeframe, side=evidence["side"],
+                    trigger=evidence["trigger"], breakoutPrice=evidence["entryPrice"],
+                    stopLossPrice=evidence["stopLossPrice"], takeProfitPrice=evidence["takeProfitPrices"][0],
+                    priceEvidence="market_data_latest_price", quantity=config.quantity,
+                    contract=dict(id=contract["conId"], localSymbol=contract["localSymbol"]))
+        if (plan["side"] == "sell" and plan["trigger"] != "immediate"
+                and evidence.get("atr") and evidence.get("minimumRewardRisk")):
+            from ati_shared_sdk.common.pricing_defaults import resolve_min_price_increment
             from src.copilot_service.conditional_advice import atr_risk_distance
-            from .copilot_conditional_state import amount
-            first = first_review(config, window) if window is not None else None
-            interval = review_interval(config).total_seconds()
-            if first is None or next_touch_review(first.timestamp(), interval, armed.timestamp()) >= deadline:
-                raise reject("COPILOT_CONDITIONAL_TOUCH_REVIEW_EXPIRED")
-            if not plan.get("minimumGrossRewardRisk") or not evidence.get("atr"):
-                raise reject("COPILOT_CONDITIONAL_PRICE_BOUNDARY_UNAVAILABLE")
-            distance = atr_risk_distance(amount(evidence["atr"]), amount(plan["tickSize"]))
-            plan.update(priceEvidence=TOUCH_REVIEW, fillRiskDistance=str(distance), fillAtr=evidence["atr"])
-            review_policy = dict(reviewAnchorAt=first.timestamp(), reviewIntervalSeconds=interval)
-        elif not last:
-            bars = 2 if plan["trigger"] == "close_break_retest" else 1
-            if (first_start + bars * BAR).timestamp() >= deadline:
-                raise reject("COPILOT_CONDITIONAL_EXPIRY_TOO_SOON")
-        if immediate or last:
-            plan["priceEvidence"] = "live_trade_after_close"
-        plan["quantity"] = config.quantity
+
+            tick = str(resolve_min_price_increment(config.symbol, "FUT"))
+            plan.update(fillRiskDistance=str(atr_risk_distance(Decimal(evidence["atr"]), Decimal(tick))),
+                        fillAtr=evidence["atr"], tickSize=tick, minimumGrossRewardRisk=evidence["minimumRewardRisk"])
+        duration = timedelta(seconds=10) if plan["trigger"] == "immediate" else timedelta(minutes=30)
+        deadline = min(end.timestamp(), (armed + duration).timestamp())
         provenance["automation"] = origin
-        provenance["executionAccount"] = json.loads(row["binding_json"])
-        status = "waiting_touch" if touch_review else "waiting_entry" if last or immediate else "waiting_breakout"
-        receipt = dict(status=status, executionMode="conditional",
+        provenance["executionAccount"] = account
+        receipt = dict(status="waiting_price", executionMode="conditional",
             operationId=operation, dispatchMode="standard", brokerSubmitted=False, barsWaited=0, revision=1,
             conditionalPlan=plan, armedAt=armed.timestamp(), expiresAt=deadline,
-            firstEligibleBarStart=first_start.isoformat(), setupConfirmed=last or immediate,
-            liveEntrySince=armed.isoformat(), _username=row["principal"], _provenance=provenance,
-            _requireCross=last, **review_policy)
+            setupConfirmed=False, _username=row["principal"], _provenance=provenance)
         encoded = canonical(receipt)
         live_row = await self.row(row["id"])
         if not live_row["enabled"] or live_row["revision"] != row["revision"]:
@@ -643,7 +581,7 @@ class Automation:
         if not config.autoExecute or scope != json.loads(row["binding_json"]):
             raise reject("COPILOT_TASK_AUTHORIZATION_CHANGED")
         contract = json.loads(row["runtime_json"]).get("contract", {})
-        if not self.ready.is_set() or (contract.get("conId"), contract.get("localSymbol")) != (
+        if (contract.get("conId"), contract.get("localSymbol")) != (
                 plan["contract"]["id"], plan["contract"]["localSymbol"]):
             raise reject("COPILOT_ACCOUNT_OR_CONTRACT_CHANGED")
 

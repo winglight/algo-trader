@@ -1,0 +1,130 @@
+"""Evaluate automated entries from the Market Data service's existing price publications."""
+import asyncio
+import logging
+from contextlib import suppress
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from decimal import Decimal
+
+from ati_shared_sdk.common.service_channels import resolve_market_data_channels
+from ati_shared_sdk.redis_client.pubsub import PubSubChannel
+
+from .copilot_conditional_state import amount, from_iso
+
+LOGGER = logging.getLogger(__name__)
+CURRENT_PRICE_AGE = timedelta(seconds=15)
+
+
+def plan_identity(plan):
+    return plan["symbol"], plan["contract"]["id"], plan["contract"]["localSymbol"]
+
+
+def entry_reached(plan, price):
+    entry = amount(plan["breakoutPrice"])
+    above = (plan["side"] == "buy") != (plan["trigger"] == "immediate")
+    return price >= entry if above else price <= entry
+
+
+@dataclass(frozen=True)
+class CurrentPrice:
+    time: datetime
+    price: Decimal
+
+
+class CurrentPriceMonitor:
+    def __init__(self, clock, on_entry, on_observation):
+        self.clock = clock
+        self.on_entry = on_entry
+        self.on_observation = on_observation
+        self.latest = {}
+        self.operations = {}
+        self.inflight = {}
+
+    def update(self, receipt):
+        if not receipt.get("_provenance", {}).get("automation"):
+            return
+        plan = receipt["conditionalPlan"]
+        identity = plan_identity(plan)
+        operation = receipt["operationId"]
+        if receipt["status"] != "waiting_price":
+            operations = self.operations.get(identity)
+            if operations is not None:
+                operations.pop(operation, None)
+                if not operations:
+                    self.operations.pop(identity)
+            return
+        self.operations.setdefault(identity, {})[operation] = receipt
+        if price := self.latest.get(identity):
+            self.consider(identity, receipt, price)
+
+    def observe(self, payload):
+        if (not isinstance(payload, dict) or payload.get("sec_type") != "FUT"
+                or payload.get("status") != "ok" or payload.get("delivery_kind") != "PUSH"
+                or payload.get("heartbeat") or payload.get("price_source") == "close"):
+            return
+        try:
+            symbol, cid, local = (payload[key] for key in ("symbol", "contract_id", "local_symbol"))
+            if not isinstance(symbol, str) or not symbol or type(cid) is not int or cid <= 0 or not isinstance(local, str) or not local:
+                return
+            # A replayed 5-second bar carries its original market time. Ticker
+            # publications carry the time the market-data service observed them.
+            stamp = "timestamp" if str(payload.get("price_source", "")).startswith("bar_close") else "observed_at"
+            price = CurrentPrice(from_iso(payload[stamp]), amount(payload["price"]))
+        except (ValueError, TypeError, KeyError, ArithmeticError):
+            return
+        if not self.is_current(price):
+            return
+        identity = symbol, cid, local
+        previous = self.latest.get(identity)
+        if previous is not None and price.time < previous.time:
+            return
+        self.latest[identity] = price
+        self.on_observation(identity, previous if previous and self.is_current(previous) else None, price)
+        for receipt in self.operations.get(identity, {}).values():
+            self.consider(identity, receipt, price)
+
+    def is_current(self, price):
+        return timedelta(0) <= self.clock() - price.time <= CURRENT_PRICE_AGE
+
+    def consider(self, identity, receipt, price):
+        operation = receipt["operationId"]
+        if (operation not in self.inflight and self.is_current(price)
+                and self.clock().timestamp() < receipt["expiresAt"]
+                and entry_reached(receipt["conditionalPlan"], price.price)):
+            self.inflight[operation] = asyncio.create_task(self.dispatch(operation, identity, price))
+
+    async def dispatch(self, operation, identity, price):
+        try:
+            await self.on_entry(operation, identity, price)
+        except Exception:
+            LOGGER.exception("Copilot price entry processing failed | operation=%s", operation)
+        finally:
+            self.inflight.pop(operation, None)
+
+    async def close(self):
+        pending = tuple(self.inflight.values())
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+
+    async def listen(self, redis_manager):
+        channels = resolve_market_data_channels()
+        base = channels["MARKET_DATA_REDIS_CHANNEL_PREFIX"] + channels["MARKET_DATA_REDIS_LATEST_PRICE_CHANNEL"]
+        channel = PubSubChannel(redis_manager)
+        while True:
+            listener = None
+            try:
+                listener = await channel.listen(f"{base}-*")
+                async for payload in listener:
+                    self.observe(payload)
+                raise ConnectionError("latest price listener ended")
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                LOGGER.warning("Copilot latest price subscription unavailable", exc_info=True)
+            finally:
+                self.latest.clear()
+                if listener is not None:
+                    with suppress(Exception):
+                        await listener.aclose()
+            await asyncio.sleep(1)
