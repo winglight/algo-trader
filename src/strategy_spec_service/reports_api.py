@@ -314,10 +314,9 @@ async def account_report(
         )
     result["strategies"] = strategies
     other = ledger.snapshot(start=start, end=end, owners={"MANUAL", "UNATTRIBUTED"})
-    result["reconciliation"] = {
+    result["attribution"] = {
         "manualAndUnattributed": other["metrics"]["netRealizedPnl"],
         "status": snapshot["quality"]["status"],
-        "brokerDelta": None,
         **({"reportingScope": snapshot["reportingScope"]} if "reportingScope" in snapshot else {}),
     }
     return result

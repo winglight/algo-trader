@@ -2,7 +2,6 @@
 
 import logging
 import asyncio
-from collections import OrderedDict
 from datetime import datetime, timezone
 from decimal import localcontext
 
@@ -150,7 +149,7 @@ class OptionDispatchRepository:
                                         native_no_effect_snapshot_hash(stored))
         if stored is None:
             return None
-        require(stored["phase"] == "ACKNOWLEDGED", "OPTION_DISPATCH_UNKNOWN", "Native outcome requires reconciliation; the command cannot be resent.")
+        require(stored["phase"] == "ACKNOWLEDGED", "OPTION_DISPATCH_UNKNOWN", "Native outcome is unknown. The command cannot be resent.")
         receipt = OptionDispatchReceipt.model_validate(strict_json_loads(stored["receipt_payload"]))
         require(digest(receipt.model_dump(mode="json")) == stored["receipt_hash"], "DISPATCH_RECEIPT_INVALID", "Stored native receipt changed.")
         receipt.check(command)
@@ -215,7 +214,6 @@ class GuardedOptionDispatch:
         self.repository, self.context, self.orders = repository, context, orders
         self.trading_gate = trading_gate
         self._recovery_locks = {}
-        self._recovery_observations = OrderedDict()
 
     async def recover(self, command):
         try:
@@ -245,56 +243,24 @@ class GuardedOptionDispatch:
         require(saved is not None and current.broker == original.broker and current.environment == original.environment
             and (current.account_id,current.profile_id) == (original.account_id,original.profile_id),
             'OPTION_DISPATCH_UNKNOWN', 'Native recovery requires the same verified broker account.')
-        retired = current.expected_generation > original.expected_generation
-        can_prove_absence = original.environment == 'PAPER' and retired
-        group_id = command.order_group.order_group_id
-        query = group_id
-        now = asyncio.get_running_loop().time()
-        previous = self._recovery_observations.get(query)
-        require(previous is None or now - previous >= 5, 'OPTION_DISPATCH_UNKNOWN',
-                'Waiting for a new observation of the same native order.')
-        self._recovery_observations[query] = now
-        self._recovery_observations.move_to_end(query)
-        if len(self._recovery_observations) > 256:
-            self._recovery_observations.popitem(last=False)
+        prepared_bytes = saved.get('prepared_native_payload')
+        require(prepared_bytes is not None, 'OPTION_DISPATCH_UNKNOWN', 'Waiting for the original order callback.')
+        prepared = strict_json_loads(prepared_bytes)
+        require(saved.get('prepared_native_hash') == digest(prepared), 'OPTION_DISPATCH_UNKNOWN',
+                'Original native preparation is unavailable.')
         scope = RunnerOptionContext.scope(current)
-        active, verified = await self.context.current_account(scope)
-        active.bind_option_account(verified)
         native = await self.repository.native_request(scope, saved['client_order_id'])
-        prepared = strict_json_loads(saved['prepared_native_payload']) if saved['prepared_native_payload'] is not None else None
-        from .options_lifecycle import OptionLifecycleArchive
+        active, verified = await self.context.current_account(scope)
         from src.broker_adapters.options import state_extension
-        archive = OptionLifecycleArchive(self.repository.sessions)
-        async def retain(raw):
-            return await archive.retain(scope, raw)
-        extension = state_extension(active)
-        order = None
-        if current.environment == 'PAPER' and prepared is not None and saved.get('prepared_native_hash') == digest(prepared):
-            order = await extension.retained_dispatch_order(self.repository.sessions, current, native, prepared, saved['created_at'])
-        observed = None
-        if order is None:
-            observed = await extension.observe_dispatch(active, scope, native, prepared, retain)
-            order = observed['order'] if observed is not None else None
-        require(order is not None or observed is not None, 'OPTION_DISPATCH_UNKNOWN', 'The provider has no exact native recovery observation.')
+        order = await state_extension(active).retained_dispatch_order(
+            self.repository.sessions, current, native, prepared, saved['created_at'])
+        require(order is not None, 'OPTION_DISPATCH_UNKNOWN', 'Waiting for the original order callback.')
         checked, after = await self.context.current_account(scope)
-        from ati_shared_sdk.common.options.account_evidence import execution_account_key
         require(checked is active and after.native_account_ref == verified.native_account_ref
-                and execution_account_key(await self.context.current_target()) == execution_account_key(current),
-            'EXECUTION_TARGET_CHANGED', 'The selected option account changed during receipt recovery.')
-        if order is not None:
-            receipt = OptionDispatchReceipt(command_hash=command.payload_hash, native=dataclass_to_payload(order))
-            return await self.repository.recovered(command, receipt)
-        # A matched broker order is positive evidence in either environment.
-        # An empty read only supports the existing retired PAPER proof path.
-        require(can_prove_absence, 'OPTION_DISPATCH_UNKNOWN',
-                'The original order has no matching native observation yet.')
-        recorded = await self.repository.no_effect(command, 'BROKER_RETIRED_CONNECTION_ABSENCE_V1',
-            dict(snapshot_raw=observed['snapshot_raw'], snapshot_ref=observed['snapshot_ref'],
-                current_context=current.model_dump(mode='json')))
-        require(recorded, 'OPTION_DISPATCH_UNKNOWN', 'The native absence proof could not be retained.')
-        receipt = await self.repository.receipt(command)
-        require(receipt is not None, 'OPTION_DISPATCH_UNKNOWN', 'The original native attempt is no longer available.')
-        return receipt
+                and await self.context.current_target() == current,
+                'EXECUTION_TARGET_CHANGED', 'The selected option account changed during receipt recovery.')
+        receipt = OptionDispatchReceipt(command_hash=command.payload_hash, native=dataclass_to_payload(order))
+        return await self.repository.recovered(command, receipt)
 
     async def submit(self, command):
         command = OptionOrderGroupCommand.model_validate(command.model_dump(mode="json"))
@@ -420,7 +386,7 @@ class GuardedOptionDispatch:
                 native_options.update(retain_native=retain_native, option_shape=shape)
             result = await self.context.guarded_option_order(scope, native, authorize=authorize, check_authority=check, **native_options)
             require(result.status != "SUBMISSION_UNKNOWN", "OPTION_DISPATCH_UNKNOWN",
-                    "Native submission has no conclusive acknowledgement; reconcile without resending.")
+                    "Native submission has no conclusive acknowledgement. Wait for the original callback.")
             receipt = OptionDispatchReceipt(command_hash=command.payload_hash, native=dataclass_to_payload(result))
             receipt.check(command)
             await self.repository.finish(command, receipt)
@@ -432,5 +398,5 @@ class GuardedOptionDispatch:
                 except Exception:
                     LOGGER.exception("Could not retain unknown option send %s", group.order_group_id)
                 if isinstance(exc, Exception):
-                    raise OptionDomainError("OPTION_DISPATCH_UNKNOWN", "Native outcome requires reconciliation; automatic resend is blocked.", status=503) from exc
+                    raise OptionDomainError("OPTION_DISPATCH_UNKNOWN", "Native outcome is unknown. Automatic resend is blocked.", status=503) from exc
             raise

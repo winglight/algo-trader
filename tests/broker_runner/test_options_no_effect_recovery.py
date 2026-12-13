@@ -102,13 +102,13 @@ async def test_runner_returns_attestation_only_for_a_validated_no_effect_snapsho
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('matched', [True,False])
-async def test_live_unknown_dispatch_recovers_exact_rejection_without_absence_authority(monkeypatch, matched):
+async def test_unknown_dispatch_recovers_retained_callback_only(monkeypatch, matched):
     original = ExecutionTarget(account_id='synthetic',broker='IBKR',environment='LIVE',profile_id='fixture',expected_generation=8)
     command,native,_,record,_ = fixture(original,opening_only=True)
     active = N(bind_option_account=Mock())
     context = RunnerOptionContext(N(),profile_service=None,active_adapter=None,active_profile=None,selected_profile=None,switch_guard=None)
     context.current_target = AsyncMock(return_value=original)
-    context.current_account = AsyncMock(return_value=(active,'verified'))
+    context.current_account = AsyncMock(return_value=(active,N(native_account_ref='verified')))
     repository = N(receipt=AsyncMock(side_effect=OptionDomainError('OPTION_DISPATCH_UNKNOWN','Pending native reply')),
         recorded=AsyncMock(return_value={**record,'client_order_id':native.client_order_id}),
         native_request=AsyncMock(return_value=native),recovered=AsyncMock(side_effect=lambda _, receipt:receipt),
@@ -116,8 +116,9 @@ async def test_live_unknown_dispatch_recovers_exact_rejection_without_absence_au
     legs=tuple(OptionLegOrderState(leg.leg_id,leg.binding.canonical_id,'synthetic-parent',0,native.groups*leg.ratio) for leg in native.legs)
     order=OptionOrderState(native.command_id,native.client_order_id,'synthetic-parent','REJECTED',native.groups,0,native.groups,
                            legs,False,utc_string(datetime.now(timezone.utc)),rejection_reason='Synthetic broker reason')
-    observe = AsyncMock(return_value={'order':order if matched else None})
-    monkeypatch.setattr('src.broker_adapters.options.state_extension',lambda _:N(observe_dispatch=observe))
+    observe = AsyncMock()
+    retained = AsyncMock(return_value=order if matched else None)
+    monkeypatch.setattr('src.broker_adapters.options.state_extension',lambda _:N(observe_dispatch=observe, retained_dispatch_order=retained))
     dispatch = GuardedOptionDispatch(repository,context)
     if matched:
         assert (await dispatch.recover(command)).check(command)==order
@@ -125,7 +126,8 @@ async def test_live_unknown_dispatch_recovers_exact_rejection_without_absence_au
         with pytest.raises(OptionDomainError,match='OPTION_DISPATCH_UNKNOWN'):
             await dispatch.recover(command)
         repository.recovered.assert_not_awaited()
-    observe.assert_awaited_once()
+    retained.assert_awaited_once()
+    observe.assert_not_awaited()
     repository.no_effect.assert_not_awaited()
 
 

@@ -534,6 +534,7 @@ class StrategySpecDeploymentSummary(BaseModel):
     version_label: str = Field(alias="versionLabel")
     runtime_profile_key: str = Field(alias="runtimeProfileKey")
     status: str
+    entries_paused: bool = Field(default=False, alias="entriesPaused")
     run_id: str | None = Field(default=None, alias="runId")
     symbol_override: str | None = Field(default=None, alias="symbolOverride")
     runtime_override: dict[str, object] = Field(default_factory=dict, alias="runtimeOverride")
@@ -570,6 +571,13 @@ class StrategySpecDeploymentSummary(BaseModel):
     one_shot_version: int = Field(default=0, alias="oneShotVersion")
 
 
+class StrategySpecDeploymentEntriesRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    paused: bool
+    expected_deployment_version: int = Field(ge=1, alias="expectedDeploymentVersion")
+
+
 class StrategySpecDeploymentStartResponse(BaseModel):
     """Small acknowledgement for the state-only start command."""
 
@@ -596,6 +604,7 @@ class StrategySpecDeploymentListItem(BaseModel):
     version_label: str = Field(alias="versionLabel")
     runtime_profile_key: str = Field(alias="runtimeProfileKey")
     status: str
+    entries_paused: bool = Field(default=False, alias="entriesPaused")
     run_id: str | None = Field(default=None, alias="runId")
     symbol_override: str | None = Field(default=None, alias="symbolOverride")
     symbol: str | None = None

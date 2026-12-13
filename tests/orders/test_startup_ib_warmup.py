@@ -55,7 +55,11 @@ async def test_orders_ib_warmup_does_not_start_supervisor_connection_loop() -> N
 
 
 @pytest.mark.asyncio
-async def test_orders_runs_broker_reconcile_after_ib_1102_restore() -> None:
+@pytest.mark.parametrize("event", [
+    {"reconnect_reason": "ib_error_1102", "code": 1102},
+    {"reconnect_reason": "stale_connection"},
+])
+async def test_orders_ib_restore_keeps_the_callback_path_without_queries(event) -> None:
     service = OrderExecutionService(
         repository=object(),  # type: ignore[arg-type]
         settings=OrdersServiceSettings(),
@@ -68,45 +72,10 @@ async def test_orders_runs_broker_reconcile_after_ib_1102_restore() -> None:
 
     service.sync_with_broker = _sync  # type: ignore[method-assign]
 
-    service._handle_ib_connection_state(
-        "restored",
-        {
-            "reconnect_reason": "ib_error_1102",
-            "code": 1102,
-        },
-    )
+    service._handle_ib_connection_state("restored", event)
     await asyncio.sleep(0)
 
-    assert len(calls) == 1
-    assert calls[0]["lookback"].total_seconds() == 300
-    assert calls[0]["match_window"].total_seconds() == 1200
-
-
-@pytest.mark.asyncio
-async def test_orders_runs_broker_reconcile_after_stale_connection_restore() -> None:
-    service = OrderExecutionService(
-        repository=object(),  # type: ignore[arg-type]
-        settings=OrdersServiceSettings(),
-    )
-    calls: list[dict[str, object]] = []
-
-    async def _sync(**kwargs):
-        calls.append(dict(kwargs))
-        return []
-
-    service.sync_with_broker = _sync  # type: ignore[method-assign]
-
-    service._handle_ib_connection_state(
-        "restored",
-        {
-            "reconnect_reason": "stale_connection",
-        },
-    )
-    await asyncio.sleep(0)
-
-    assert len(calls) == 1
-    assert calls[0]["lookback"].total_seconds() == 300
-    assert calls[0]["match_window"].total_seconds() == 1200
+    assert calls == []
 
 
 @pytest.mark.asyncio

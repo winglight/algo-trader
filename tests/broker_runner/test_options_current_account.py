@@ -47,7 +47,7 @@ async def test_ib_current_account_uses_handshake_identity_without_waiting_for_ba
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('broker,environment', [('IBKR','PAPER'),('IBKR','LIVE'),('provider-v3','PAPER'),('provider-v3','LIVE')])
-async def test_declared_recovery_download_runs_once_per_connection_then_uses_callbacks(broker,environment):
+async def test_recovery_keeps_callbacks_only_across_reconnects(broker,environment):
     from src.broker_runner.options_activity_worker import RunnerOptionActivityWorker
     from src.broker_runner.options_context import RunnerOptionContext
     from algo_trader_broker_sdk.options_backfill import OptionRecoveryPolicy
@@ -59,11 +59,11 @@ async def test_declared_recovery_download_runs_once_per_connection_then_uses_cal
     context = SimpleNamespace(current_target=AsyncMock(return_value=first),
         scope=RunnerOptionContext.scope, current_account=AsyncMock(return_value=(adapter, object())),
         guard=AsyncMock(), normalizer=None)
-    worker = RunnerOptionActivityWorker(context, None, None, SimpleNamespace(native_request=AsyncMock()))
+    worker = RunnerOptionActivityWorker(context, None)
     await worker.run_once()
     await worker.run_once()
-    adapter.reconcile_options.assert_awaited_once()
+    adapter.reconcile_options.assert_not_awaited()
     second = first.model_copy(update={'expected_generation':2})
     context.current_target.return_value = second
     await worker.run_once()
-    assert adapter.reconcile_options.await_count == 2
+    adapter.reconcile_options.assert_not_awaited()

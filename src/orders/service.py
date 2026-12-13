@@ -420,7 +420,6 @@ class OrderExecutionService:
         self._ib_lock = asyncio.Lock()
         self._close_submission_lock = asyncio.Lock()
         self._ib_supervisor = ib_client_supervisor
-        self._resubscription_registered = False
         self._pending_updates: dict[str, list[TradeUpdate]] = {}
         self._pending_updates_lock = asyncio.Lock()
         self._native_future_protection_lock = asyncio.Lock()
@@ -1539,10 +1538,6 @@ class OrderExecutionService:
     async def startup(self) -> None:
         """Prepare the service for handling requests."""
 
-        supervisor = self._ib_supervisor
-        if supervisor is not None and not self._resubscription_registered:
-            supervisor.add_resub_task(self._resubscribe_after_reconnect)
-            self._resubscription_registered = True
         if self._ib_warmup_task is None:
             self._ib_warmup_task = asyncio.create_task(
                 self._warmup_ib_client(), name="orders_ib_warmup"
@@ -9221,15 +9216,6 @@ class OrderExecutionService:
             and remaining is not None and remaining > 0
         )
 
-    async def _read_ibkr_open_orders_for_inactive_check(self) -> list[TradeUpdate]:
-        try:
-            async with asyncio.timeout(3):
-                client = await self._ensure_ib_client()
-                return await client.request_open_orders()
-        except Exception as exc:
-            LOGGER.warning("Could not verify IBKR Inactive update against open orders: %s", type(exc).__name__)
-            return []
-
     def _merge_status_values(self, current: Any, incoming: Any) -> Any:
         current_status = self._coerce_status(current) if current is not None else None
         incoming_status = (
@@ -9499,7 +9485,6 @@ class OrderExecutionService:
                 return
             self._pending_order_updates = {}
 
-        open_ibkr_orders: list[TradeUpdate] | None = None
         for order_id, buffered in pending.items():
             if not buffered:
                 continue
@@ -9559,51 +9544,6 @@ class OrderExecutionService:
                     latest_update=latest_update,
                     latest_event_time=latest_event_time,
                 )
-                if (
-                    not defer_status and merged.get("status") is OrderStatus.INACTIVE
-                    and base_order.adapter_id in _IBKR_ADAPTER_IDS
-                    and base_order.order_type == OrderType.LIMIT
-                    and base_order.status in {OrderStatus.SUBMITTED, OrderStatus.PRESUBMITTED, OrderStatus.INACTIVE}
-                    and not base_order.rejection_reason and not merged.get("rejection_reason")
-                    and inactive_item is not None
-                    and self._trade_update_source(inactive_item.trade_update) != "poll.open_orders"
-                ):
-                    recovery_order = base_order
-                    if not base_order.adapter_order_id or not base_order.adapter_order_ref:
-                        persisted = await self._repository.get_by_id(order_id)
-                        if persisted is not None and (
-                            not base_order.adapter_order_id
-                            or persisted.adapter_order_id == base_order.adapter_order_id
-                        ) and (
-                            not base_order.adapter_order_ref
-                            or persisted.adapter_order_ref == base_order.adapter_order_ref
-                        ):
-                            recovery_order = persisted
-                    if not recovery_order.adapter_order_id or not recovery_order.adapter_order_ref:
-                        break
-                    if open_ibkr_orders is None:
-                        open_ibkr_orders = await self._read_ibkr_open_orders_for_inactive_check()
-                        # A fill or cancellation may have arrived during the broker read.
-                        extra_buffered = await self._pull_newly_buffered_updates_for_flush(order_id, [])
-                        if extra_buffered:
-                            buffered.extend(extra_buffered)
-                            continue
-                    for snapshot in open_ibkr_orders:
-                        observed_at = self._ensure_aware_datetime(snapshot.event_time)
-                        if (
-                            observed_at is not None and observed_at >= inactive_item.event_time
-                            and self._confirms_working_ibkr_order(recovery_order, snapshot)
-                        ):
-                            merged["status"] = self._coerce_status(snapshot.status)
-                            merged["remaining_quantity"] = snapshot.remaining
-                            recovered_working_order = recovery_order
-                            latest_event_time, latest_update = observed_at, snapshot
-                            LOGGER.info(
-                                "IBKR open orders confirmed order %s is working after %s reported %s",
-                                order_id, self._trade_update_source(inactive_item.trade_update),
-                                inactive_item.trade_update.status,
-                            )
-                            break
                 break
 
             if not merged:
@@ -9624,6 +9564,28 @@ class OrderExecutionService:
                 )
                 self._schedule_deferred_terminal_flush(order_id, ready_at)
                 continue
+
+            if (
+                merged.get("status") is OrderStatus.INACTIVE
+                and inactive_item is not None and base_order.adapter_id in _IBKR_ADAPTER_IDS
+                and base_order.order_type == OrderType.LIMIT
+                and not base_order.rejection_reason and not merged.get("rejection_reason")
+                and self._trade_update_source(inactive_item.trade_update) in {"orderStatusEvent", "trade.orderStatusEvent"}
+            ):
+                # An IBKR Inactive status without its rejection is ambiguous.
+                # Keep the last known state and wait for the next pushed fact.
+                merged.pop("status")
+                quantity_fields = {"filled_quantity", "remaining_quantity", "avg_fill_price"}
+                for field in quantity_fields:
+                    merged.pop(field, None)
+                for item in buffered:
+                    if item.updates.get("status") is not OrderStatus.INACTIVE:
+                        self._merge_buffered_updates(
+                            merged, {key: value for key, value in item.updates.items() if key in quantity_fields},
+                        )
+                LOGGER.warning("Order %s awaits the broker outcome after an ambiguous Inactive status", order_id)
+                if not merged:
+                    continue
 
             if self._should_drop_unconfirmed_empty_inactive(
                 order=base_order,
@@ -11060,9 +11022,8 @@ class OrderExecutionService:
             in {"CRYPTO_SPOT", "CRYPTO_PERPETUAL"}
         )
 
-        # Synchronize legacy open orders before cancellation. Crypto Spot uses
-        # target-scoped V2 reconciliation and must not call the legacy endpoint.
-        if not is_crypto_v2:
+        # Managed stop handoff still requires the legacy terminal proof contract.
+        if managed and not is_crypto_v2:
             try:
                 client_pre = await self._ensure_ib_client()
                 poll_open = getattr(client_pre, "request_open_orders", None)
@@ -11111,37 +11072,7 @@ class OrderExecutionService:
         if identifier is None:
             if managed or str(order.sec_type or "").upper() == "FUT":
                 raise OrderExecutionError("future_order_outcome_unconfirmed_without_broker_identifier")
-            LOGGER.warning(
-                "Unable to cancel order %s without external identifier; marking as API cancelled",
-                order.id,
-            )
-            fallback_reason = reason or "Cancelled before broker acknowledgement"
-            updates: dict[str, Any] = {
-                "status": OrderStatus.API_CANCELLED,
-                "remaining_quantity": 0.0,
-                "rejection_reason": fallback_reason,
-            }
-            merged_notes = self._merge_notes(order.notes, fallback_reason)
-            if merged_notes is not None and merged_notes != (order.notes or "").strip():
-                updates["notes"] = merged_notes
-            elif fallback_reason:
-                updates["notes"] = merged_notes
-            previous_order = self._snapshot_order(order)
-            updated = await self._repository.update_fields(order.id, updates)
-            if updated is None:
-                raise OrderNotFoundError(
-                    f"failed to update order {order.id} after local cancellation"
-                )
-            await self._maybe_publish_status(
-                updated,
-                event_time,
-                True,
-                None,
-                previous_record=previous_order,
-            )
-            self._clear_fill_markers(order.id)
-            self._cancel_market_timeout(order.id)
-            return updated
+            raise OrderExecutionError("order_outcome_unconfirmed_without_broker_identifier")
 
         client = await self._ensure_ib_client()
         native_terminal = None
@@ -11340,19 +11271,11 @@ class OrderExecutionService:
         normalized_state = str(state or "").strip().lower()
         if normalized_state in {"connected", "restored"}:
             self._reset_ib_gateway_failure_streak()
-        reconnect_reason = str(payload.get("reconnect_reason") or "")
         if normalized_state in {"disconnected", "reconnecting"}:
             asyncio.create_task(
                 self._handle_ib_connection_state_failure(normalized_state, payload),
                 name=f"orders_ib_{normalized_state}_recovery",
             )
-            return
-        if normalized_state != "restored" or not reconnect_reason:
-            return
-        asyncio.create_task(
-            self._sync_after_ib_connectivity_restored(payload),
-            name="orders_ib_restored_sync",
-        )
 
     async def _handle_ib_connection_state_failure(
         self, state: str, payload: Mapping[str, Any]
@@ -11364,44 +11287,6 @@ class OrderExecutionService:
         await self._handle_ib_gateway_failure(
             exc,
             context=f"connection_state:{state}:{reason}",
-        )
-
-    async def _sync_after_ib_connectivity_restored(
-        self, payload: Mapping[str, Any]
-    ) -> None:
-        try:
-            updated = await self.sync_with_broker(
-                lookback=timedelta(minutes=5),
-                match_window=timedelta(minutes=20),
-            )
-        except Exception:  # pragma: no cover - defensive logging
-            LOGGER.exception("orders.sync.restore_schedule_failed")
-            return
-        LOGGER.info(
-            "orders.sync.restore_completed",
-            extra={
-                "event": "orders.sync.restore_completed",
-                "updated_orders": len(updated),
-                "ib_error_code": payload.get("code"),
-                "reconnect_reason": payload.get("reconnect_reason"),
-            },
-        )
-
-    async def _resubscribe_after_reconnect(self) -> None:
-        """Re-issue status requests after an IB reconnect event."""
-
-        try:
-            updated = await self.sync_with_broker()
-        except Exception:  # pragma: no cover - defensive logging
-            LOGGER.exception("Failed to resynchronise orders after IB reconnect")
-            return
-
-        LOGGER.info(
-            "orders.resubscribe.completed",
-            extra={
-                "event": "orders.resubscribe.completed",
-                "updated_orders": len(updated),
-            },
         )
 
     def _coerce_status(self, status: str | None) -> OrderStatus | None:
