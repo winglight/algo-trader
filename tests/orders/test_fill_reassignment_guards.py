@@ -1866,16 +1866,12 @@ async def test_zero_quantity_working_ibkr_limit_update_keeps_order_working(statu
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("snapshot_perm", "reason", "identity_arrived", "expected", "reads"), [
-    ("42", None, False, OrderStatus.SUBMITTED, 1),
-    ("42", None, True, OrderStatus.SUBMITTED, 1),
-    ("43", None, False, OrderStatus.INACTIVE, 1),
-    (None, None, False, OrderStatus.INACTIVE, 1),
-    ("42", "Explicit broker rejection", False, OrderStatus.INACTIVE, 0),
+@pytest.mark.parametrize(("reason","identity_arrived","expected"),[
+    (None, False, OrderStatus.SUBMITTED),
+    (None, True, OrderStatus.SUBMITTED),
+    ("Explicit broker rejection", False, OrderStatus.INACTIVE),
 ])
-async def test_inactive_ibkr_limit_is_checked_against_native_open_orders(
-    snapshot_perm, reason, identity_arrived, expected, reads,
-):
+async def test_inactive_ibkr_limit_waits_for_a_definitive_native_callback(reason, identity_arrived, expected):
     record = OrderRecord(
         id=2278, adapter_id="ibkr_paper", adapter_order_id="8792", adapter_order_ref="42",
         symbol="MNQ", sec_type="FUT", side=OrderSide.BUY, status=OrderStatus.SUBMITTED,
@@ -1885,13 +1881,6 @@ async def test_inactive_ibkr_limit_is_checked_against_native_open_orders(
     service = OrderExecutionService(repository, OrdersServiceSettings())
     service._ensure_flush_task = lambda: None
     client = AsyncMock()
-    client.request_open_orders.return_value = [TradeUpdate(
-        adapter_id="ibkr_paper", adapter_order_id="8792", adapter_order_ref=snapshot_perm,
-        status="Submitted", filled=0, remaining=1, event_time=datetime.now(timezone.utc),
-        message={"source": "poll.open_orders"},
-    )]
-    if snapshot_perm is None:
-        client.request_open_orders.side_effect = TimeoutError
     service._ensure_ib_client = AsyncMock(return_value=client)
 
     if identity_arrived:
@@ -1909,7 +1898,7 @@ async def test_inactive_ibkr_limit_is_checked_against_native_open_orders(
     assert record.status is expected
     assert record.rejection_reason == reason
     assert record.remaining_quantity == 1
-    assert client.request_open_orders.await_count == reads
+    client.request_open_orders.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -2502,7 +2491,9 @@ async def test_duplicate_fill_replay_refreshes_stale_inactive_parent_order() -> 
 
 
 @pytest.mark.asyncio
-async def test_cancel_record_without_identifier_persists_rejection_reason() -> None:
+async def test_cancel_without_identifier_keeps_order_pending_without_broker_reads() -> None:
+    from src.orders.service import OrderExecutionError
+
     order = OrderRecord(
         adapter_id="ibkr_paper",
         id=3001,
@@ -2517,19 +2508,14 @@ async def test_cancel_record_without_identifier_persists_rejection_reason() -> N
         settings=OrdersServiceSettings(),
     )
 
-    async def _fake_ib_client():
-        return object()
+    service._ensure_ib_client = AsyncMock()
 
-    service._ensure_ib_client = _fake_ib_client  # type: ignore[method-assign]
+    with pytest.raises(OrderExecutionError, match="order_outcome_unconfirmed_without_broker_identifier"):
+        await service._cancel_record(order, reason="market_auto_timeout", wait_for_identifier=False)
 
-    updated = await service._cancel_record(
-        order,
-        reason="market_auto_timeout",
-        wait_for_identifier=False,
-    )
-
-    assert updated.status == OrderStatus.API_CANCELLED
-    assert updated.rejection_reason == "market_auto_timeout"
+    service._ensure_ib_client.assert_not_awaited()
+    assert order.status is OrderStatus.SUBMITTED
+    assert order.rejection_reason is None
 
 
 def test_broker_identifier_accepts_uuid_adapter_order_id_only() -> None:

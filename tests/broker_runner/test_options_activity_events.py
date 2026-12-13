@@ -18,7 +18,7 @@ from tests.orders.test_options_journal_push import until
 def worker():
     signals = MemoryChangeSignals()
     runtime = N(journal=N(signals=signals))
-    actor = RunnerOptionActivityWorker(runtime, None, None, None)
+    actor = RunnerOptionActivityWorker(runtime, None)
     actor.run_once = AsyncMock()
     return actor
 
@@ -34,7 +34,7 @@ async def test_qualification_replay_scope_requires_a_live_successful_worker():
     runtime = N(journal=N(signals=signals), current_target=AsyncMock(return_value=target),
                 scope=RunnerOptionContext.scope, current_account=AsyncMock(return_value=(adapter, object())),
                 guard=AsyncMock())
-    actor = RunnerOptionActivityWorker(runtime, None, None, N(native_request=AsyncMock()))
+    actor = RunnerOptionActivityWorker(runtime, None)
     actor.restore_calendar = AsyncMock()
     actor._replay = AsyncMock()
     scope = (account_key(target), target.profile_id, adapter.adapter_id)
@@ -55,7 +55,7 @@ async def test_qualification_replay_scope_requires_a_live_successful_worker():
 
 
 @pytest.mark.asyncio
-async def test_activity_worker_blocks_idle_ignores_own_read_outputs_and_distinguishes_acquisition_from_replay():
+async def test_activity_worker_blocks_idle_and_ignores_its_own_outputs():
     actor = worker()
     task = asyncio.create_task(actor.run())
     try:
@@ -67,13 +67,13 @@ async def test_activity_worker_blocks_idle_ignores_own_read_outputs_and_distingu
         assert actor.run_once.await_count==1
         actor.signals.notify('runner.options.interpret','account')
         await until(lambda:actor.run_once.await_count==2)
-        actor.run_once.assert_awaited_with(drain=True,acquire=False,keys={'account'},restore_schedule=False)
+        actor.run_once.assert_awaited_with(drain=True,keys={'account'},restore_schedule=False)
         actor.signals.notify('runner.options.native','account')
         await until(lambda:actor.run_once.await_count==3)
-        actor.run_once.assert_awaited_with(drain=True,acquire=True,keys={'account'},restore_schedule=False)
+        actor.run_once.assert_awaited_with(drain=True,keys={'account'},restore_schedule=False)
         actor.signals.notify('runner.options.context')
         await until(lambda:actor.run_once.await_count==4)
-        actor.run_once.assert_awaited_with(drain=True,acquire=True,keys=None,restore_schedule=True)
+        actor.run_once.assert_awaited_with(drain=True,keys=None,restore_schedule=True)
     finally:
         task.cancel()
         await asyncio.gather(task,return_exceptions=True)
@@ -118,18 +118,11 @@ async def test_actual_calendar_boundary_wakes_once_and_older_calendars_cannot_re
 
 
 @pytest.mark.asyncio
-async def test_ib_activity_statement_wake_uses_next_business_morning_and_a_single_notification(monkeypatch):
-    from src.broker_runner import options_activity_worker as module
-
-    assert utc_string(module.next_activity_report_at('2026-12-04')) == '2026-12-07T10:15:00Z'
+async def test_ib_calendar_does_not_schedule_a_statement_download():
     actor=worker()
     target=ExecutionTarget(broker='IBKR',environment='PAPER',account_id='account',profile_id='profile',expected_generation=1)
     now=datetime.now(timezone.utc)
-    monkeypatch.setattr(module,'next_activity_report_at',lambda _:now+timedelta(milliseconds=25))
     calendar=N(trade_date='2026-12-04',observed_at=utc_string(now),sessions=[N(session_open_at=None,
         session_close_at=utc_string(now-timedelta(minutes=5)),exercise_cutoff_at=None)])
     actor.calendar_changed(target,calendar)
-    actor.calendar_changed(target,calendar)
-    assert len(actor.timers)==1
-    await until(lambda:bool(actor.signals.events))
-    assert actor.signals.events==[('runner.options.lifecycle',account_key(target))]
+    assert not actor.timers

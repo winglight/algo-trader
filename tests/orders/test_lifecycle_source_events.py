@@ -16,23 +16,25 @@ from tests.orders.test_options_journal_push import until
 
 
 @pytest.mark.asyncio
-async def test_orphan_work_runs_on_creation_and_exact_deadline_then_stays_idle():
+async def test_missing_acknowledgement_deadline_keeps_order_and_waits_for_events():
     order = _build_record()
-    order.sec_type = "STK"  # Legacy cash orphans still use this event deadline.
+    order.sec_type = "STK"
     order.created_at = datetime.now(timezone.utc)
     repo = N(list_open_orders=AsyncMock(return_value=[order]),deactivate_unidentified=AsyncMock(return_value=order))
     service = OrderExecutionService(repo,OrdersServiceSettings())
     service._zombie_age_threshold = .03
     task = asyncio.create_task(service._monitor_zombie_orders())
     try:
-        await until(lambda: repo.deactivate_unidentified.await_count == 1)
+        await until(lambda: order.id in service._lifecycle_events.fired)
         await asyncio.sleep(.05)
         assert repo.list_open_orders.await_count == 2
         assert not service._lifecycle_events.timers
         service._lifecycle_events.notify(order.id)  # A real later write is another opportunity.
-        await until(lambda: repo.deactivate_unidentified.await_count == 2)
+        await until(lambda: repo.list_open_orders.await_count == 3)
         await asyncio.sleep(.05)
         assert repo.list_open_orders.await_count == 3
+        repo.deactivate_unidentified.assert_not_awaited()
+        assert order.status == OrderStatus.SUBMITTED
     finally:
         task.cancel()
         await asyncio.gather(task,return_exceptions=True)

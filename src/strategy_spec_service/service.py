@@ -9778,6 +9778,24 @@ class StrategySpecService:
                     **contract_identity,
                 },
             ).model_dump(by_alias=True, mode="json")
+            if deployment.get("entries_paused") and not (
+                signal_intent_type == "EXIT" and signal_position_effect in {"CLOSE", "REDUCE"}
+            ):
+                await self.repository.record_event(
+                    package_id=int(deployment["package_id"]),
+                    version_id=int(deployment["version_id"]),
+                    deployment_id=int(deployment["deployment_id"]),
+                    run_id=run_id,
+                    event_scope="runtime",
+                    event_type="order",
+                    event_name="order.submit_blocked",
+                    trace_type="order_intent",
+                    trace_id=intent_id,
+                    node_id=signal_node_id,
+                    severity="info",
+                    payload={"reason": "deployment_entries_paused", "orderSubmitted": False},
+                )
+                continue
             await self.repository.record_event(
                 package_id=int(deployment["package_id"]),
                 version_id=int(deployment["version_id"]),
@@ -13858,6 +13876,28 @@ class StrategySpecService:
                 for subscription in spec.data_subscription_spec.subscriptions
             ),
         )
+
+    async def set_deployment_entries_paused(
+        self, deployment_id: int, *, paused: bool, expected_version: int,
+    ) -> StrategySpecDeploymentSummary:
+        lock = self._deployment_run_locks.setdefault(deployment_id, asyncio.Lock())
+        async with lock:
+            row = await self.repository.get_deployment(deployment_id)
+            if row is None:
+                raise KeyError("deployment not found")
+            if row["status"] != "running":
+                raise ValueError("deployment_not_running")
+            if bool(row.get("entries_paused")) == paused:
+                return StrategySpecDeploymentSummary.model_validate(row)
+            if row["deployment_version"] != expected_version:
+                raise ValueError("deployment_version_conflict")
+            row = await self.repository.set_deployment_entries_paused(
+                deployment_id, paused=paused, expected_version=expected_version,
+            )
+            if row is None:
+                raise ValueError("deployment_version_conflict")
+            await self._publish_runtime_update(row, reason="deployment_entries_paused" if paused else "deployment_entries_resumed")
+            return StrategySpecDeploymentSummary.model_validate(row)
 
     async def stop_deployment(self, deployment_id: int) -> StrategySpecDeploymentSummary:
         await self._cancel_startup_bootstrap_task(deployment_id)

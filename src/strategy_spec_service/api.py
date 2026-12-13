@@ -18,6 +18,7 @@ from ati_shared_sdk.common.ml_strategy_package import MlStrategyPackageError
 from ati_shared_sdk.common.spec_compatibility import SpecUpgradeRequiredError
 
 from .schemas import (
+    StrategySpecDeploymentEntriesRequest,
     MlObservationReportSealRequest,
     MlObservationReportSealResponse,
     MlPaperReportSealResponse,
@@ -990,6 +991,25 @@ async def start_deployment(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=str(exc),
         ) from exc
+
+
+@router.post(
+    "/spec/deployments/{deployment_id}/entries",
+    response_model=StrategySpecDeploymentSummary,
+)
+async def set_deployment_entries_paused(
+    deployment_id: int,
+    payload: StrategySpecDeploymentEntriesRequest,
+    request: Request,
+) -> StrategySpecDeploymentSummary:
+    try:
+        return await _get_service(request).set_deployment_entries_paused(
+            deployment_id, paused=payload.paused, expected_version=payload.expected_deployment_version,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Deployment not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.post(

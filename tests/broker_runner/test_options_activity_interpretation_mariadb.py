@@ -13,7 +13,6 @@ from ati_shared_sdk.common.options.canonical import digest
 from algo_trader_broker_sdk import dataclass_to_payload
 from algo_trader_broker_sdk.options import QualificationBatch, QualificationRequest
 from src.broker_runner.options_activity_interpretation import RunnerOptionActivityInterpreter
-from src.broker_runner.options_activity_worker import RunnerOptionActivityWorker
 from src.broker_runner.options_backfill import RunnerOptionActivityBackfill
 from src.broker_runner.options_normalization import RunnerOptionNormalizer, scope_of
 from src.orders.options_collector import OptionJournalCollector
@@ -70,11 +69,10 @@ def test_real_rest_order_evidence_and_ws_in_either_order_post_only_two_exact_leg
             if not rest_first:
                 await adapter._handle_native_trade_update(CapturedTradeFrame(raw, backend.raw_handler))
                 assert (await consume(journal, context, sessions, target))["unresolved_receipts"] == 0
-            worker = RunnerOptionActivityWorker(context, RunnerOptionActivityBackfill(journal),
-                RunnerOptionActivityInterpreter(journal), None)
-            result = await worker.run_once()
-            assert result["backfill"].pagination_exhausted
-            progress = result["interpretation"]
+            downloaded = await RunnerOptionActivityBackfill(journal).collect(request(target, budget=2), context)
+            assert downloaded.pagination_exhausted
+            progress = await RunnerOptionActivityInterpreter(journal).replay(
+                ActivityInterpretRequest(context=target, limit=10), context)
             assert progress.published == 2 and progress.pending == 0 and not progress.source_complete
             assert len(calls) == 1  # Second leg uses retained validated parent proof.
             assert (await consume(journal, context, sessions, target))["unresolved_receipts"] == 0
@@ -91,11 +89,8 @@ def test_real_rest_order_evidence_and_ws_in_either_order_post_only_two_exact_leg
             assert len(archived) == 1 and archived[0]["validated"]
             # Repeated overlap creates more provenance, never additional fills.
             await RunnerOptionActivityBackfill(journal).collect(request(target, scan="overlap", budget=2), context)
-            # Restart performs one bounded current catch-up, then interprets
-            # saved pages. Repeated provenance cannot create duplicate fills.
-            result = await RunnerOptionActivityWorker(context, RunnerOptionActivityBackfill(journal),
-                RunnerOptionActivityInterpreter(journal), None).run_once()
-            assert result['backfill'].pagination_exhausted and result['interpretation'].published == 6
+            await RunnerOptionActivityInterpreter(journal).replay(
+                ActivityInterpretRequest(context=target, limit=10), context)
             assert (await consume(journal, context, sessions, target))["unresolved_receipts"] == 0
             assert len(await lots(sessions, target)) == 2
     asyncio.run(scenario())

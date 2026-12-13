@@ -274,6 +274,7 @@ class StrategySpecRepository(BaseRepository):
                 deployment_version INT NOT NULL DEFAULT 1,
                 runtime_profile_key VARCHAR(128) NOT NULL,
                 status VARCHAR(32) NOT NULL DEFAULT 'draft',
+                entries_paused TINYINT NOT NULL DEFAULT 0,
                 run_id VARCHAR(64) NULL,
                 symbol_override VARCHAR(64) NULL,
                 runtime_override_json LONGTEXT NULL,
@@ -455,6 +456,7 @@ class StrategySpecRepository(BaseRepository):
             "strategy_deployments",
             {
                 "deployment_version": "INT NOT NULL DEFAULT 1",
+                "entries_paused": "TINYINT NOT NULL DEFAULT 0",
                 "run_id": "VARCHAR(64) NULL",
                 "runtime_state_json": "LONGTEXT NULL",
                 "subscription_bindings_json": "LONGTEXT NULL",
@@ -1325,6 +1327,7 @@ class StrategySpecRepository(BaseRepository):
                 d.package_id,
                 d.version_id,
                 d.deployment_version,
+                d.entries_paused,
                 p.package_key,
                 p.name AS package_name,
                 p.package_type,
@@ -1368,6 +1371,7 @@ class StrategySpecRepository(BaseRepository):
                 d.package_id,
                 d.version_id,
                 d.deployment_version,
+                d.entries_paused,
                 p.package_key,
                 p.name AS package_name,
                 p.package_type,
@@ -1407,6 +1411,7 @@ class StrategySpecRepository(BaseRepository):
                 d.package_id,
                 d.version_id,
                 d.deployment_version,
+                d.entries_paused,
                 p.package_key,
                 p.name AS package_name,
                 p.package_type,
@@ -1594,6 +1599,23 @@ class StrategySpecRepository(BaseRepository):
             (state, completion_reason, deployment_id),
             change_deployment_id=deployment_id,
         )
+        return await self.get_deployment(deployment_id)
+
+    async def set_deployment_entries_paused(
+        self, deployment_id: int, *, paused: bool, expected_version: int,
+    ) -> dict[str, Any] | None:
+        affected = await self._execute_change(
+            """
+            UPDATE strategy_deployments
+            SET entries_paused = ?, deployment_version = deployment_version + 1,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ? AND deployment_version = ? AND status = 'running'
+            """,
+            (int(paused), deployment_id, expected_version),
+            change_deployment_id=deployment_id,
+        )
+        if int(getattr(affected, "rowcount", 0) or 0) != 1:
+            return None
         return await self.get_deployment(deployment_id)
 
     async def update_deployment(
@@ -1898,6 +1920,7 @@ class StrategySpecRepository(BaseRepository):
             "version_label": str(row["version_label"]),
             "runtime_profile_key": str(row["runtime_profile_key"]),
             "status": str(row["status"]),
+            "entries_paused": bool(row.get("entries_paused")),
             "run_id": row.get("run_id"),
             "symbol_override": row.get("symbol_override"),
             "runtime_override": self._load_json(row.get("runtime_override_json")),
@@ -1957,6 +1980,7 @@ class StrategySpecRepository(BaseRepository):
             "version_label": str(row["version_label"]),
             "runtime_profile_key": str(row["runtime_profile_key"]),
             "status": str(row["status"]),
+            "entries_paused": bool(row.get("entries_paused")),
             "run_id": row.get("run_id"),
             "symbol_override": row.get("symbol_override"),
             "symbol": symbol,

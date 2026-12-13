@@ -8,7 +8,6 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from src.broker_runner.options_activity_worker import RunnerOptionActivityWorker
-from src.broker_runner.options_activity_interpretation import RunnerOptionActivityInterpreter
 from src.broker_runner.options_backfill import RunnerOptionActivityBackfill
 from src.broker_runner.options_normalization import RunnerOptionNormalizer
 from src.broker_runner.options_lifecycle import OptionLifecycleArchive
@@ -26,7 +25,7 @@ from tests.broker_runner.test_options_journal_mariadb import database
 pytestmark=pytest.mark.integration
 
 
-def test_one_source_drains_all_activity_pages_and_attempts_over_two_hundred_unresolved_records_once():
+def test_retained_activity_history_is_unchanged_by_callback_replay():
     async def scenario():
         async with database() as (journal,target,sessions,context,selection):
             identifiers=[f'native-{i:03}' for i in range(201)]
@@ -36,17 +35,14 @@ def test_one_source_drains_all_activity_pages_and_attempts_over_two_hundred_unre
             context.active_adapter().decode_option_event=adapter.decode_option_event
             context.active_adapter().read_option_order_evidence=adapter.read_option_order_evidence
             context.normalizer=RunnerOptionNormalizer(journal)
-            actor=RunnerOptionActivityWorker(context,RunnerOptionActivityBackfill(journal),RunnerOptionActivityInterpreter(journal),None)
-            result=await actor.run_once(drain=True)
-            assert result['backfill'].pagination_exhausted and result['backfill'].pages_indexed==4
-            assert len(calls)==4
-            work=await records(sessions,target,'broker_option_activity_work')
-            assert len(work)==201 and all(item['processing_state']=='PENDING' for item in work)
-            assert result['interpretation'].published==0 and result['interpretation'].pending==201
-            # A qualification/archive source replays evidence without another
-            # native activity download. Failed records remain explicit.
-            await actor.run_once(drain=True,acquire=False)
-            assert len(calls)==4
+            collector = RunnerOptionActivityBackfill(journal)
+            result = await collector.collect(request(target, budget=4), context)
+            assert result.pagination_exhausted and result.pages_indexed == 4
+            actor = RunnerOptionActivityWorker(context, journal)
+            await actor.run_once(drain=True)
+            assert len(calls) == 4
+            work = await records(sessions,target,'broker_option_activity_work')
+            assert len(work) == 201 and all(item['processing_state']=='PENDING' for item in work)
             assert not await records(sessions,target,'broker_option_raw_event')
     asyncio.run(scenario())
 
@@ -70,7 +66,7 @@ def test_new_or_revised_declared_financial_activity_notifies_account_once_while_
     asyncio.run(scenario())
 
 
-def test_background_worker_catches_up_once_and_read_callbacks_do_not_recursively_download_activities():
+def test_background_worker_replays_callbacks_and_restores_calendar_without_downloading():
     async def scenario():
         async with database() as (journal,target,sessions,context,selection):
             source=(Path(__file__).resolve().parents[2]/'data/algo_trader.sql').read_text()
@@ -93,7 +89,7 @@ def test_background_worker_catches_up_once_and_read_callbacks_do_not_recursively
             archive=OptionLifecycleArchive(sessions)
             await archive.retain(native_scope,b'<original-non-calendar-evidence/>')
             await archive.retain(native_scope,canonical_bytes(dict(source='REVIEWED_OPTION_CALENDAR',result=dataclass_to_payload(calendar))))
-            actor=RunnerOptionActivityWorker(context,RunnerOptionActivityBackfill(journal),RunnerOptionActivityInterpreter(journal),None)
+            actor=RunnerOptionActivityWorker(context,journal)
             completed=asyncio.Queue()
             original=actor.run_once
             async def tracked(**kwargs):
@@ -104,18 +100,16 @@ def test_background_worker_catches_up_once_and_read_callbacks_do_not_recursively
             task=asyncio.create_task(actor.run())
             try:
                 first=await asyncio.wait_for(completed.get(),5)
-                second=await asyncio.wait_for(completed.get(),5)
-                assert 'backfill' in first and 'backfill' not in second and len(calls)==2
+                assert 'backfill' not in first and not calls
                 assert len(actor.timers)==3, 'Restart must restore actual saved calendar boundaries without periodic calendar queries'
                 await adapter._handle_native_trade_update(CapturedTradeFrame(RAW,backend.raw_handler))
                 next_result=await asyncio.wait_for(completed.get(),5)
-                await asyncio.wait_for(completed.get(),5)
-                assert 'backfill' in next_result and len(calls)==4
+                assert 'backfill' not in next_result and not calls
                 # This uses the same trusted sink as native order/account
                 # reads, whose READ provenance must never become another PUSH.
                 await adapter._option_evidence_handler(OptionRawEvent(context.scope(target),'opaque-read',b'{}'))
                 await asyncio.sleep(.05)
-                assert len(calls)==4 and completed.empty()
+                assert not calls and completed.empty()
             finally:
                 task.cancel()
                 await asyncio.gather(task,return_exceptions=True)

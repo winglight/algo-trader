@@ -25,7 +25,6 @@ from src.broker_runner.option_cancel import GuardedOptionCancel
 from src.broker_runner.options_context import RunnerOptionContext
 from src.broker_runner.options_journal import RunnerOptionJournal
 from src.broker_runner.options_normalization import RunnerOptionNormalizer
-from src.broker_runner.options_activity_worker import RunnerOptionActivityWorker
 from src.orders.options_collector import OptionJournalCollector
 from tests.orders.test_options_groups_mariadb import database, FIXTURE, rehash, prepare
 from tests.broker_runner.test_options_context_mariadb import database as context_database, proof
@@ -145,12 +144,12 @@ def test_ib_opt_and_bag_retain_native_identity_before_socket_send(monkeypatch):
                 async def verified(checked):
                     await guard(checked)
                     return adapter, adapter._option_account_binding
-                # The walkthrough already binds an explicit fixture account;
-                # acquisition/replay and retained order lookup are real.
-                runtime = SimpleNamespace(current_target=current_target, scope=RunnerOptionContext.scope,
-                    guard=guard, current_account=verified, normalizer=normalizer)
-                progress = await RunnerOptionActivityWorker(runtime, None, None, repository).run_once()
-                return progress["reconciliation"]
+                from algo_trader_broker_sdk.options import ReconcileOptionsRequest
+                result = await adapter.reconcile_options(
+                    ReconcileOptionsRequest(**dataclass_to_payload(scope), since=None, cursor=None),
+                    resolve_order=lambda reference: repository.native_request(scope, reference))
+                await normalizer.replay(adapter, target)
+                return result
 
             async def cancel_sender(adapter, original, request, retain):
                 command = OptionCancelCommand(request=OptionCancelRequest(context=target,

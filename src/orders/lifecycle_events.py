@@ -1,4 +1,4 @@
-"""Order identifiers and orphan deadlines driven by committed record changes."""
+"""Track missing broker acknowledgements without changing order results."""
 import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
@@ -47,16 +47,6 @@ class OrderLifecycleEvents:
                 continue
             if order.id in self.service._inflight_submission_ids:
                 continue
-            # An unacknowledged future may still exist at the broker. Age
-            # alone cannot release its ledger reservation after a restart.
-            if str(order.sec_type or "").upper() == "FUT":
-                continue
-            # Main's durable close admission retains unknown outcomes until
-            # native reconciliation. The event-driven orphan monitor must
-            # preserve the same protection without restoring its polling loop.
-            is_exit = getattr(self.service, '_order_is_exit_submission', None)
-            if getattr(order, 'reduce_only', False) or callable(is_exit) and is_exit(order):
-                continue
             if order.status not in {OrderStatus.SUBMITTED,OrderStatus.PENDING_SUBMIT} or order.created_at is None:
                 continue
             candidates.add(order.id)
@@ -66,16 +56,8 @@ class OrderLifecycleEvents:
             if self.fired.get(order.id) == token:
                 continue
             if at <= now:
-                # The repository repeats the financial predicates atomically,
-                # so a native identifier/fill racing this read wins.
                 self.fired[order.id] = token
-                try:
-                    updated = await self.service._repository.deactivate_unidentified(order.id,
-                        cutoff=now-timedelta(seconds=self.service._zombie_age_threshold))
-                    if updated is not None and updated.status == OrderStatus.INACTIVE:
-                        self.service._clear_fill_markers(order.id)
-                except Exception:
-                    LOGGER.exception('Unidentified order awaits another actual source | order_id=%s',order.id)
+                LOGGER.warning("Order submission still awaits a broker acknowledgement | order_id=%s", order.id)
                 continue
             wanted.add(order.id)
             previous = self.timers.get(order.id)

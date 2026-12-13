@@ -351,7 +351,9 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 },
             )
             raise BrokerContractError("trade update adapter_id does not match active adapter")
-        await _publish("trade_updates", _targeted_trade_payload(update))
+        from .trade_update_journal import record_and_publish_trade_update
+        await record_and_publish_trade_update(_targeted_trade_payload(update),
+            getattr(app.state, "trade_update_journal", None), _publish)
 
     def _validated_order_payload(result: Any) -> dict[str, Any]:
         active = _active_adapter()
@@ -726,6 +728,9 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                     "Redis is required for database-backed active profile selection",
                 )
             database_engine = create_async_engine(DatabaseSettings.from_env(env=env_map))
+            from .trade_update_journal import TradeUpdateJournal
+            app.state.trade_update_journal = TradeUpdateJournal(create_session_factory(database_engine))
+            await app.state.trade_update_journal.ensure_schema()
             repository = BrokerAccountRepository(create_session_factory(database_engine))
             await repository.ensure_account_storage()
             database_adapter_factory = DatabaseProfileAdapterFactory(
@@ -943,8 +948,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                 app.state.option_context, trading_gate=option_trading_gate)
             app.state.option_dispatch_service = option_dispatch
             app.state.option_activity_worker = RunnerOptionActivityWorker(
-                app.state.option_context, app.state.option_activity_backfill,
-                app.state.option_activity_interpreter, option_dispatch.repository)
+                app.state.option_context, app.state.option_journal)
             option_activity_task = asyncio.create_task(app.state.option_activity_worker.run(),
                 name="broker-runner.option-activities")
             token = app.state.options_service_auth.outbound_token("broker-runner")

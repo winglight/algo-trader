@@ -3412,7 +3412,14 @@ async def test_record_workflow_runtime_events_trace_id_includes_timestamp_and_un
 
 
 @pytest.mark.asyncio
-async def test_runtime_order_intent_carries_strategy_name_for_display() -> None:
+@pytest.mark.parametrize("entries_paused,intent_type,should_submit", [
+    (False, "ENTRY", True),
+    (True, "ENTRY", False),
+    (True, "EXIT", True),
+])
+async def test_runtime_order_intent_carries_strategy_name_for_display(
+    monkeypatch, entries_paused: bool, intent_type: str, should_submit: bool,
+) -> None:
     repository = _FakeRepository()
     risk_client = _FakeRiskClient(True)
     orders_client = _FakeOrdersClient()
@@ -3426,12 +3433,14 @@ async def test_runtime_order_intent_carries_strategy_name_for_display() -> None:
         return SimpleNamespace(
             status="completed",
             error=None,
-            output={"signals": [{"action": "buy", "symbol": "SPY", "timestamp": "2026-05-14T12:00:00Z"}]},
+            output={"signals": [{"action": "buy" if intent_type == "ENTRY" else "sell", "symbol": "SPY",
+                "timestamp": "2026-05-14T12:00:00Z", "intentType": intent_type}]},
         )
 
-    StrategyStudioWorkflowEngine.run = _workflow_run  # type: ignore[method-assign]
+    monkeypatch.setattr(StrategyStudioWorkflowEngine, "run", _workflow_run)
     service._build_workflow_definition = lambda *_args, **_kwargs: SimpleNamespace(  # type: ignore[method-assign]
         workflow_id="wf-1",
+        nodes=[],
         execution_profile=SimpleNamespace(symbol="SPY", timeframe="1h"),
     )
     service._resolve_signal_node_id = lambda *_args, **_kwargs: "signal_node"  # type: ignore[method-assign]
@@ -3447,13 +3456,20 @@ async def test_runtime_order_intent_carries_strategy_name_for_display() -> None:
         "package_name": "Stock Swing Trend Breakout Research",
         "runtime_override": {},
         "symbol_override": "SPY",
+        "entries_paused": entries_paused,
     }
 
     await service._emit_runtime_signal_flow(deployment=deployment, bundle=_bundle_stub())
 
-    assert len(orders_client.intents) == 1
-    metadata = orders_client.intents[0]["metadata"]
-    assert metadata["strategyName"] == "Stock Swing Trend Breakout Research v2"
+    if should_submit:
+        assert len(orders_client.intents) == 1
+        metadata = orders_client.intents[0]["metadata"]
+        assert metadata["strategyName"] == "Stock Swing Trend Breakout Research v2"
+        assert metadata["intentType"] == intent_type
+    else:
+        assert not orders_client.intents
+        assert any(event["event_name"] == "order.submit_blocked"
+            and event["payload"]["reason"] == "deployment_entries_paused" for event in repository.events)
 
 
 @pytest.mark.asyncio
