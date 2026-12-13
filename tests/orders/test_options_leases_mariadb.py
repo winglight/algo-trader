@@ -365,7 +365,7 @@ def test_orders_application_lifecycle_uses_existing_database_and_closes_its_scop
     monkeypatch.setattr(CashCallbackSettlement, 'run', wait_without_redis)
     broker = SimpleNamespace(close=AsyncMock(),
         current_option_context=AsyncMock(side_effect=OptionDomainError("OPTION_CONTEXT_REQUIRED", "No test account selected")))
-    guard = SimpleNamespace(guard_option_context=AsyncMock(), close=AsyncMock())
+    guard = SimpleNamespace(guard_option_context=AsyncMock(), current_option_context=AsyncMock(), close=AsyncMock())
     monkeypatch.setattr(application, "_build_broker_runner_client_factory", lambda *args, **kwargs: iter((broker, guard)).__next__)
     old_service = SimpleNamespace(startup=AsyncMock(), shutdown=AsyncMock(),
         backfill_missing_trade_attributions=AsyncMock(return_value=0),
@@ -382,6 +382,7 @@ def test_orders_application_lifecycle_uses_existing_database_and_closes_its_scop
     async def scenario():
         async with database() as (repo, sessions, targets, identity):
             target = targets[0]
+            guard.current_option_context.return_value = target
             monkeypatch.setenv("ORDERS_CASH_ADMISSION_POLICIES", json.dumps([dict(broker=target.broker,
                 environment=target.environment, account_id=target.account_id, symbol="SPY", policy_id="cash-policy", revision=1,
                 fees=dict(policy_id="fee-v1", source_ref="configured-test-bound", instrument_id="ALPACA:synthetic-SPY-asset",
@@ -408,8 +409,7 @@ def test_orders_application_lifecycle_uses_existing_database_and_closes_its_scop
                 assert app.state.option_writer_service.repository.sessions is sessions
                 assert app.state.option_journal_collector.sessions is sessions
                 assert app.state.option_journal_collector.client is broker
-                assert app.state.option_journal_collector.account_fees.sessions is sessions
-                assert app.state.option_journal_collector.account_fees.client is app.state.option_lifecycle_service.account
+                assert not hasattr(app.state.option_journal_collector, 'account_fees')
                 assert app.state.option_ownership_service.repository.sessions is sessions
                 assert app.state.option_ownership_service.runner is broker
                 assert app.state.option_lifecycle_service.ownership is app.state.option_ownership_service
@@ -419,7 +419,8 @@ def test_orders_application_lifecycle_uses_existing_database_and_closes_its_scop
                     client = OptionOrdersClient("http://orders", service_token="r" * 32, client=http)
                     receipt = await client.claim_writer(identity, claim(targets[0]))
                     assert receipt == await repo.get(targets[0], identity)
-                assert guard.guard_option_context.await_count == 2
+                assert guard.current_option_context.await_count == 2
+                guard.guard_option_context.assert_not_awaited()
             broker.close.assert_awaited_once()
             guard.close.assert_awaited_once()
             assert app.state.option_journal_collector is None
