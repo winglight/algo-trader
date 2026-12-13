@@ -170,7 +170,7 @@ async def test_confirmed_open_dispatch_does_not_contact_risk():
     service=OptionGroupService(N(sessions=None,dispatch_state=AsyncMock(return_value={
         'status':'PENDING','admission_phase':'PENDING'})),
         guard=N(guard=AsyncMock()),risk=None)
-    approval,receipt=object(),object()
+    approval, receipt = N(spec=N(confirmation=N(manual_override_reason=None))), object()
     service.dispatches=N(begin=AsyncMock(return_value=True),finish=AsyncMock(),
         authorize_confirmed_open=AsyncMock(return_value=approval))
     async def runner(exact,*,recover):

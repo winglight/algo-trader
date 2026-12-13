@@ -133,6 +133,14 @@ class OptionOrderGroupRepository:
                         OR JSON_LENGTH(progress_reasons)>0) LIMIT 1""", {"key": key, "id": group.protection_session_id})
                 require(unresolved is None, "ORDER_RECONCILIATION_REQUIRED", "Prior orders in this round must be terminal.")
             if group.action == "OPEN":
+                uncertain = await row(session, """SELECT receipt_id FROM option_order_raw_inbox
+                    WHERE account_key=:key AND processing_state<>'APPLIED'
+                    UNION ALL SELECT group_id FROM option_order_group WHERE account_key=:key AND
+                        (status IN ('SENDING','SUBMISSION_UNKNOWN','CANCEL_PENDING') OR JSON_LENGTH(progress_reasons)>0)
+                    UNION ALL SELECT recovery_id FROM option_protection_recovery
+                    WHERE account_key=:key AND phase='PENDING' LIMIT 1""", {"key": key})
+                require(uncertain is None and not projection.reasons, "ORDER_EVIDENCE_PENDING",
+                        "New exposure requires resolved option callbacks and ownership.")
                 if confirmed_reprice is not None:
                     from .options_reprice import transfer_confirmed_open
                     await transfer_confirmed_open(session, command, confirmed_reprice)

@@ -359,8 +359,6 @@ class OptionJournalCollector:
             await self._replay_retained(target, refresh_identity=False)
             raise
         await self._replay_retained(target, refresh_identity=True)
-        from .options_external_close import apply_pending_external_closes
-        await apply_pending_external_closes(self.sessions, self.account, target, result['observed_runner_head'])
         return result
 
     async def _replay_retained(self, target, *, refresh_identity):

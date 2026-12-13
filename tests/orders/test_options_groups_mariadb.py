@@ -80,8 +80,8 @@ async def database(target_override=None, *, keep_account=False):
                 (account_key,snapshot_id,account_sequence,request_hash,profile_id,generation,as_of,checkpoint,
                  equity_cash,cash_available,option_buying_power,payload,created_at)
                 VALUES (:key,'fixture',1,:key,:profile,:generation,UTC_TIMESTAMP(6),:key,
-                        100000000,100000000,100000000,'{"complete":true}',UTC_TIMESTAMP(6))
-                ON DUPLICATE KEY UPDATE account_key=account_key""", scope)
+                        100000000,100000000,100000000,:payload,UTC_TIMESTAMP(6))
+                ON DUPLICATE KEY UPDATE account_key=account_key""", {**scope, "payload": '{"complete":true}'})
         yield OptionOrderGroupRepository(sessions), OptionFillRepository(sessions), sessions, target
     finally:
         try:

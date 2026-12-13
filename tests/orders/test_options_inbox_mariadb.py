@@ -107,7 +107,8 @@ def test_verified_client_reference_correlates_before_ack_and_backfill_duplicates
             async with sessions() as session:
                 account = await row(session, "SELECT * FROM option_order_account WHERE account_key=:key", {"key": account_key(target)})
                 count = await row(session, "SELECT COUNT(*) AS n FROM option_execution_identity WHERE account_key=:key", {"key": account_key(target)})
-                assert account["raw_sequence"] == 8 and account["account_sequence"] == count["n"] == 1
+                assert account["raw_sequence"] == 8 and count["n"] == 1
+                assert account["ownership_sequence"] == account["account_sequence"]
             assert [lot["open_contracts"] for lot in await lots(sessions, target)] == [1]
     asyncio.run(scenario())
 
@@ -323,7 +324,7 @@ def test_unresolved_broker_evidence_blocks_new_admission_but_not_historical_rece
             else: await apply(inbox, target, status(target, command, "FILLED"))
             assert await groups.accept(command, spec, adapter_id="alpaca_paper", issuer="options", guardian_instance_id="guardian") == receipt
             spec, next_command = inputs(target, "next")
-            with pytest.raises(OptionDomainError, match="ORDER_RECONCILIATION_REQUIRED"):
+            with pytest.raises(OptionDomainError, match="ORDER_EVIDENCE_PENDING"):
                 await prepare(groups, sessions, spec, next_command)
     asyncio.run(scenario())
 
