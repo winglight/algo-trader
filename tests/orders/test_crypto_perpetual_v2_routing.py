@@ -61,6 +61,10 @@ class _Client:
     def manifest(self):
         return MANIFEST
 
+    def connection_state_snapshot(self):
+        from types import SimpleNamespace
+        return SimpleNamespace(connected=True)
+
     async def prepare_perpetual_order(self, payload):
         from types import SimpleNamespace
         from src.broker_runner.perpetual_admission import prepare_perpetual_order
@@ -153,15 +157,7 @@ class _Client:
         return []
 
     async def reconcile_v2(self, execution_target_id=None):
-        assert execution_target_id == TARGET_ID
-        return {
-            "schemaVersion": "broker-reconciliation.v1",
-            "executionTargetId": TARGET_ID,
-            "orderUpdates": [],
-            "fills": [],
-            "positions": [],
-            "balances": [],
-        }
+        pytest.fail("Perpetual admission must use the retained position-risk view")
 
     async def place_order_v2(self, payload, *, execution_purpose=None):
         self.submitted.append(dict(payload))

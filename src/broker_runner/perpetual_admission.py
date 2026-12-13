@@ -6,7 +6,7 @@ from ati_shared_sdk.common.broker.errors import BrokerError
 from ati_shared_sdk.common.perpetual_risk import evaluate_perpetual_order_risk
 from ati_shared_sdk.common.schemas import (FundingLedgerEntryV1, InstrumentRefV1,
     MarketDataObjectEnvelopeV1, PerpetualExecutionPolicyV1, PerpetualPositionRiskV1,
-    canonical_decimal_string)
+)
 
 
 async def prepare_perpetual_order(client, request, target):
@@ -16,7 +16,6 @@ async def prepare_perpetual_order(client, request, target):
         "market_data_objects_v1",
         "position_risk_v1",
         "funding_ledger_v1",
-        "reconcile_v2",
     )
     if any(not callable(getattr(client, name, None)) for name in required_methods):
         raise BrokerError(
@@ -27,11 +26,8 @@ async def prepare_perpetual_order(client, request, target):
         market_rows = await client.market_data_objects_v1(
             "okx-perpetual-demo-market-1"
         )
-        reconciliation = await client.reconcile_v2(target)
         risk_rows = await client.position_risk_v1(target)
         funding_rows = await client.funding_ledger_v1(target)
-        if str(reconciliation.get("executionTargetId") or "") != target:
-            raise ValueError("perpetual reconciliation target mismatch")
         funding_entries = [
             FundingLedgerEntryV1.model_validate(row) for row in funding_rows
         ]
@@ -92,22 +88,7 @@ async def prepare_perpetual_order(client, request, target):
             ),
             None,
         )
-        positions = reconciliation.get("positions")
-        current_contracts = "0"
-        if isinstance(positions, list):
-            current = next(
-                (
-                    item
-                    for item in positions
-                    if isinstance(item, Mapping)
-                    and str(item.get("instrumentId") or "") == instrument_id
-                ),
-                None,
-            )
-            if current is not None:
-                current_contracts = canonical_decimal_string(
-                    current.get("quantityDecimal") or "0"
-                )
+        current_contracts = position_risk.signed_contracts_decimal if position_risk is not None else "0"
         native = (
             dataclass_to_payload(client.manifest()).get("capabilities", {}).get(
                 "native", {}
@@ -152,9 +133,7 @@ async def prepare_perpetual_order(client, request, target):
             data_available_at=data_available_at,
             evaluated_at=datetime.now(timezone.utc),
             mode_matches=mode_matches,
-            reconciliation_ready=(
-                str(reconciliation.get("executionTargetId") or "") == target
-            ),
+            reconciliation_ready=bool(client.connection_state_snapshot().connected),
             position_risk=position_risk,
         )
     except (StopIteration, TypeError, ValueError) as exc:

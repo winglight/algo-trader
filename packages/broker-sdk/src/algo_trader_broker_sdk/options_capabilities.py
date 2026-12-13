@@ -96,7 +96,7 @@ class OptionCapabilities(OptionDTO):
 
 OPTIONS_METHODS = ("bind_option_account", "set_option_event_handler", "decode_option_event", "read_option_order_evidence", "read_option_activity_page", "index_option_activity_page", "option_account_permissions", "option_account_state", "option_capabilities", "list_option_contracts", "qualify_option_contracts", "option_snapshot",
                    "stream_option_quotes", "option_history", "option_calendar", "preview_option_order", "submit_option_order",
-                   "replace_option_order", "reconcile_options", "option_lifecycle_events", "instruct_option_exercise")
+                   "replace_option_order", "option_lifecycle_events", "instruct_option_exercise")
 
 
 def require_options_extension(adapter):

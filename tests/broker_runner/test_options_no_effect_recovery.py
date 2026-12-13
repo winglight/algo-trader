@@ -163,46 +163,6 @@ def test_gate_proof_requires_false_consumption_and_exact_original_native_request
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('completed_status,expected_status,reason', [
-    ('Cancelled', 'CANCELED', None),
-    ('Rejected by System:\nInsufficient funds.<br>Initial margin required.', 'CANCELED',
-     'Insufficient funds. Initial margin required.'),
-])
-async def test_native_reobservation_restores_original_parent_instead_of_absence_or_resubmission(
-    completed_status, expected_status, reason,
-):
-    from src.broker_adapters.options.ibkr.dispatch_recovery import observe
-    command,native,proof,record,snapshot=fixture()
-    prepared=json.loads(record['prepared_native_payload'])
-    parent=dict(order_id=prepared['order_id'], received_at=proof.observed_at,
-        state=dict(status='Cancelled', completedStatus=completed_status),
-        contract=dict(secType='BAG',currency='USD',comboLegs=[dict(conId=leg.binding.broker_contract_id,
-            ratio=leg.ratio,action=leg.side,openClose=0) for leg in native.legs]),
-        order=dict(orderId=prepared['order_id'],clientId=40,permId=12345,account='DU_SYNTHETIC',
-            orderRef=native.client_order_id,whatIf=False,modelCode='',action='BUY',totalQuantity=native.groups,
-            lmtPrice=native.signed_limit,orderType='LMT',tif='DAY',outsideRth=False,openClose='C',
-            native_unset_integer=2**63-1))
-    snapshot['completed_orders']['orders'].append(parent)
-    raw=json.dumps(snapshot).encode()
-    scope=market_scope(command.order_group.execution_target.model_copy(update={'expected_generation':2}))
-    async def read(requested, *, retain_lifecycle):
-        assert requested==scope
-        ref=await retain_lifecycle(raw)
-        return N(scope=scope,source_checkpoint=ref)
-    adapter=N(option_account_state=read)
-    archived=[]
-    async def retain(value):
-        archived.append(value)
-        return sha256(value).hexdigest()
-    result=await observe(adapter,scope,native,prepared,retain)
-    restored=result['order']
-    assert restored.client_order_id==native.client_order_id and restored.parent_order_ref=='12345'
-    assert restored.status==expected_status and restored.filled_groups==0
-    assert restored.rejection_reason==reason
-    assert archived==[raw]
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize('consumed',[False,True])
 async def test_context_fences_queued_worker_before_certifying_no_send_and_never_certifies_a_consumed_gate(consumed):
     command,native,_,_,_=fixture();target=command.order_group.execution_target

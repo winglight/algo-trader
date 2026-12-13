@@ -15,7 +15,7 @@ def unsolicited_trade_update(payload: Mapping[str, Any]) -> bool:
     if not isinstance(message, Mapping):
         return True
     source = str(message.get("source") or "")
-    if source.startswith("poll.") or source in {"reconciliation", "snapshot", "alpaca_reconciliation"}:
+    if source.startswith(("poll.", "callback_cache.")) or source in {"reconciliation", "snapshot", "alpaca_reconciliation"}:
         return False
     if source in {"execDetailsEvent", "commissionReportEvent"}:
         request_id = message.get("req_id")

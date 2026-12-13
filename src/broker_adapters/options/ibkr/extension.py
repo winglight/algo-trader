@@ -7,10 +7,6 @@ from ati_shared_sdk.common.options.errors import require
 class IBOptionHostExtension(OptionHostExtension):
     provider_id = 'IBKR'
 
-    async def observe_dispatch(self, adapter, scope, native, prepared, retain):
-        from .dispatch_recovery import observe
-        return await observe(adapter, scope, native, prepared, retain)
-
     async def retained_dispatch_order(self, sessions, target, native, prepared, created):
         if target.environment != 'PAPER' or target.expected_generation < native.expected_generation:
             return None

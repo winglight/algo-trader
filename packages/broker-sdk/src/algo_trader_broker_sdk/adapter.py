@@ -19,8 +19,8 @@ from .options import (
     ActivityQuery, ContractPage, ExerciseInstruction, InstructionReceipt,
     OptionActivityPage, OptionContractQuery, OptionExecutionRequest, OptionHistoryPage,
     OptionHistoryRequest, OptionMarketSnapshot, OptionOrderState, OptionQuote,
-    OptionReconciliation, OptionReplaceRequest, OptionScope, OrderPreview,
-    QualificationBatch, QualificationRequest, QuoteSubscription, ReconcileOptionsRequest,
+    OptionReplaceRequest, OptionScope, OrderPreview,
+    QualificationBatch, QualificationRequest, QuoteSubscription,
     SnapshotRequest, OptionVerifiedAccount,
 )
 from .options_capabilities import OptionCapabilities
@@ -123,8 +123,6 @@ class BrokerOptionsExtension(Protocol):
     async def preview_option_order(self, request: OptionExecutionRequest) -> OrderPreview: ...
     async def submit_option_order(self, request: OptionExecutionRequest) -> OptionOrderState: ...
     async def replace_option_order(self, request: OptionReplaceRequest) -> OptionOrderState: ...
-    async def reconcile_options(self, request: ReconcileOptionsRequest, *,
-        resolve_order: Callable[[str], Awaitable[OptionExecutionRequest | None]] | None = None) -> OptionReconciliation: ...
     async def option_lifecycle_events(self, request: ActivityQuery, *,
         retain_evidence: Callable[[bytes], Awaitable[str]] | None = None) -> OptionActivityPage: ...
     async def instruct_option_exercise(self, request: ExerciseInstruction) -> InstructionReceipt: ...

@@ -26,7 +26,6 @@ from src.broker_runner.profile_models import AdapterProfileError
 from src.broker_runner.profile_registry import AdapterProfileRegistry
 from src.broker_runner.settings import BrokerRunnerSettings
 from src.broker_runner.stream_manager import BrokerStreamManager
-from src.broker_runner.reconciliation_store import RedisBrokerReconciliationStore
 from src.broker_runner.account_repository import BrokerAccountRepository
 from src.broker_runner.account_binding_recovery import recover_account_binding
 from src.broker_runner.account_service import (
@@ -85,7 +84,6 @@ from ati_shared_sdk.common.broker.errors import (
 from ati_shared_sdk.common.schemas import (
     BrokerOrderRequestV2,
     BrokerOrderUpdateV2,
-    BrokerReconciliationV1,
     FundingLedgerEntryV1,
     MarketDataObjectEnvelopeV1,
     PerpetualPositionRiskV1,
@@ -251,7 +249,6 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
     redis_manager: RedisClientManager | None = None
     publisher: PubSubChannel | None = None
     stream_manager: BrokerStreamManager | None = None
-    reconciliation_store: RedisBrokerReconciliationStore | None = None
     database_engine: Any | None = None
     broker_account_profile_service: BrokerAccountProfileService | None = None
     database_adapter_factory: DatabaseProfileAdapterFactory | None = None
@@ -298,7 +295,6 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
     if redis_settings is not None:
         redis_manager = RedisClientManager(redis_settings)
         publisher = PubSubChannel(redis_manager)
-        reconciliation_store = RedisBrokerReconciliationStore(redis_manager)
 
     async def _publish(channel_name: str, payload: Mapping[str, Any]) -> None:
         if publisher is not None:
@@ -647,28 +643,6 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
                         "broker.error_type": type(exc).__name__,
                     },
                 )
-
-    async def _handle_reconciliation(
-        snapshot: Mapping[str, Any], generation: int
-    ) -> None:
-        actual_target = str(snapshot.get("executionTargetId") or "").strip()
-        capabilities = _active_adapter().capabilities()
-        native = getattr(capabilities, "native", None)
-        targets = native.get("executionTargets") if isinstance(native, Mapping) else None
-        allowed_targets = {
-            str(value).strip()
-            for value in (targets.values() if isinstance(targets, Mapping) else [])
-            if str(value).strip()
-        }
-        legacy_target = _active_target_identity().get("executionTargetId")
-        if legacy_target:
-            allowed_targets.add(legacy_target)
-        if not actual_target or actual_target not in allowed_targets:
-            raise BrokerContractError(
-                "reconciliation executionTargetId does not match active adapter"
-            )
-        if reconciliation_store is not None:
-            await reconciliation_store.record(snapshot, generation=generation)
 
     async def _handle_market_data_objects(rows: list[Mapping[str, Any]]) -> None:
         for row in rows:
@@ -1842,12 +1816,6 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         async with ordinary_entry(app, adapter):
             result = await method(required)
         return _v2_payload(_parse_v2(BrokerOrderUpdateV2, result))
-
-    @app.get("/broker/v2/reconciliation")
-    async def v2_reconciliation(executionTargetId: str | None = None) -> dict[str, Any]:
-        method = _v2_method("reconcile_v2")
-        result = await method(executionTargetId) if executionTargetId else await method()
-        return _v2_payload(_parse_v2(BrokerReconciliationV1, result))
 
     @app.get("/broker/v2/market-metadata")
     async def v2_market_metadata(executionTargetId: str | None = None) -> list[dict[str, Any]]:

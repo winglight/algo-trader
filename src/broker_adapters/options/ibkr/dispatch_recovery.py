@@ -1,7 +1,6 @@
 """IB current-day native observations for an exact API submission."""
 
 import json
-import re
 from dataclasses import asdict, replace
 from datetime import timedelta
 from hashlib import sha256
@@ -79,50 +78,6 @@ async def retained_order(sessions, target, native, prepared, created):
     except BrokerContractError:
         # The ordinary native recovery may have a later complete observation.
         return None
-
-
-async def observe(adapter, scope, native, prepared, retain):
-    if prepared is None:
-        return None
-    sources = {}
-    async def archive(raw):
-        reference = sha256(raw).hexdigest()
-        require(await retain(raw) == reference, 'NATIVE_NO_EFFECT_INVALID', 'Native archive changed original bytes.')
-        sources[reference] = raw
-        return reference
-    state = await adapter.option_account_state(scope, retain_lifecycle=archive)
-    require(state.scope == scope and state.source_checkpoint in sources,
-        'NATIVE_NO_EFFECT_INVALID', 'Native recovery changed account scope or omitted its source.')
-    raw = sources[state.source_checkpoint]
-    # This is the adapter's archived native JSON, not a canonical wire DTO.
-    # IB can include 64-bit unset values in unrelated fields. Decoding them
-    # losslessly lets the exact order/economics checks below use the fields
-    # they need without changing the retained bytes.
-    snapshot = json.loads(raw)
-    completed = snapshot.get('completed_orders')
-    require(completed is not None, 'NATIVE_HISTORY_UNAVAILABLE', 'Exact submission recovery needs the native completed-order end marker.')
-    rows = snapshot['orders']['orders'] + completed['orders']
-    matched = [row for row in rows if matches_order(row, native, prepared)]
-    # A terminal observation following the working-order download supersedes
-    # that earlier observation of the same permanent parent.
-    by_parent = {row['order']['permId']: row for row in matched}
-    require(len(by_parent) <= 1, 'NATIVE_ORDER_CONFLICT', 'More than one native parent matches the original request.')
-    order = None
-    if by_parent:
-        from algo_trader_broker_adapter_ibkr_paper.options_reconciliation import order_state
-        row = next(iter(by_parent.values()))
-        order = order_state(native, row, snapshot['executions']['executions'], prepared['native_account_ref'])
-        completed_status = row['state'].get('completedStatus')
-        if (order.status == 'CANCELED' and not any(leg.filled_contracts for leg in order.legs)
-                and isinstance(completed_status, str)):
-            marker, separator, reason = completed_status.partition(':')
-            if marker.strip().casefold() == 'rejected by system' and separator:
-                message = ' '.join(re.sub(r'<br\s*/?>', ' ', reason, flags=re.IGNORECASE).split())
-                if message:
-                    # The completed-order callback also publishes CANCELED.
-                    # Add the rejection explanation to that same native outcome.
-                    order = replace(order, rejection_reason=message[:4096])
-    return dict(snapshot_raw=raw.decode(), snapshot_ref=state.source_checkpoint, order=order)
 
 
 def verify(proof, command, native, prepared, created):

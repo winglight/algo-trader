@@ -17,9 +17,6 @@ class NativePreparationProof:
 class OptionHostExtension:
     provider_id = None
 
-    async def observe_dispatch(self, adapter, scope, native, prepared, retain):
-        return None
-
     async def retained_dispatch_order(self, sessions, target, native, prepared, created):
         return None
 

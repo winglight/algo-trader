@@ -104,7 +104,8 @@ async def positions(request: Request, target: ExecutionTarget = Depends(query_ta
         owned = [lot for lot in lots if lot["contract_id"] == identity and (basket_id is None or lot["basket_id"] == basket_id)]
         if (contract_id is not None and contract_id != identity) or (basket_id is not None and not owned):
             continue
-        rows.append({**position, "ownership_refs": owned, "reconciliation": diffs[identity]})
+        rows.append({**position, "ownership_refs": owned,
+                     **({"reconciliation": diffs[identity]} if identity in diffs else {})})
     require(offset <= len(rows), "ACCOUNT_CURSOR_STALE", "Position cursor is outside this snapshot.")
     page = rows[offset:offset + limit]
     return {"positions": page, "next_cursor": f"{page_key}:{offset + limit}" if offset + limit < len(rows) else None,

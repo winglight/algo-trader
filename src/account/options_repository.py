@@ -15,7 +15,7 @@ from ati_shared_sdk.common.options.account_evidence import (
     OrdersOwnershipEvidence,
     account_key,
     account_readiness_reasons,
-    reconcile_account,
+    project_account_evidence,
 )
 from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, strict_json_loads, utc_datetime, utc_string
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
@@ -121,7 +121,7 @@ class OptionAccountRepository:
                 ORDER BY a.activity_key""", {"key": key})
             all_events = [LifecycleEvidence.model_validate(self._payload(row["payload"])) for row in result.mappings().all()]
             complete_observation = observation.model_copy(update={'lifecycle_events': all_events})
-            evidence = reconcile_account(complete_observation, ownership)
+            evidence = project_account_evidence(complete_observation, ownership)
             reasons = set(evidence.blocking_reasons)
             # Keep corrections even when callbacks arrive out of order. Until
             # all predecessors arrive they are evidence of unresolved activity.

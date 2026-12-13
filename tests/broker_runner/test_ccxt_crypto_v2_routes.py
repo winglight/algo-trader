@@ -359,7 +359,7 @@ def test_v2_order_cancel_reconciliation_and_diagnostics(monkeypatch) -> None:
     assert adapter.order_payload["quantityDecimal"] == "0.001"
     assert cancelled.json()["status"] == "CANCELLED"
     assert adapter.cancel_payload["brokerOrderId"] == "10001"
-    assert reconciled.json()["executionTargetId"] == "okx-spot-demo-paper-1"
+    assert reconciled.status_code == 404
     assert metadata.json()[0]["instrumentId"] == "crypto-spot:BTC-USDT:OKX"
     assert market_data.json()[0]["marketDataTargetId"] == "okx-perpetual-demo-market-1"
     assert position_risk.json()[0]["liquidationDistanceDecimal"] == "0.5"
@@ -371,7 +371,6 @@ def test_v2_order_cancel_reconciliation_and_diagnostics(monkeypatch) -> None:
         if item["tag"] == "BrokerAdapterId"
     } == {"okx-demo", "okx-demo-perpetual"}
     assert adapter.read_targets == {
-        "reconciliation": "okx-spot-demo-paper-1",
         "metadata": "okx-spot-demo-paper-1",
         "market_data": "okx-perpetual-demo-market-1",
         "position_risk": "okx-perpetual-demo-paper-1",
