@@ -9,8 +9,8 @@ from algo_trader_broker_sdk.errors import BrokerCapabilityError, BrokerConnectio
 from algo_trader_broker_sdk.options import (
     ActivityQuery, BrokerOptionBinding, ContractPage, OptionActivityPage, OptionContextRequest,
     OptionContractQuery, OptionHistoryPage, OptionHistoryRequest, OptionMarketSnapshot,
-    OptionReconciliation, OptionScope, QualificationBatch, QualificationRequest,
-    ReconcileOptionsRequest, SnapshotRequest, OptionExecutionRequest, OrderPreview, option_from_payload,
+    OptionScope, QualificationBatch, QualificationRequest,
+    SnapshotRequest, OptionExecutionRequest, OrderPreview, option_from_payload,
 )
 from algo_trader_broker_sdk.options_capabilities import OptionCapabilities
 from algo_trader_broker_sdk.options_account import OptionAccountPermissions, OptionAccountState
@@ -133,7 +133,6 @@ async def read_native(app, runtime, parsed, response_type, method):
         # This is an internal call with a registry-verified native reference;
         # caller JSON is never permitted to supply this binding object.
         active.bind_option_account(verified)
-        dispatch = getattr(app.state, "option_dispatch_service", None)
         lifecycle = getattr(app.state, "option_lifecycle_archive", None)
         normalizer = getattr(runtime, "normalizer", None)
         from src.broker_adapters.options import state_extension
@@ -154,10 +153,6 @@ async def read_native(app, runtime, parsed, response_type, method):
             result = await runtime.capability_read(scope, permissions=method == "option_account_permissions")
         elif method == "option_calendar" and getattr(runtime, "calendar_rules", None) is not None and runtime.calendar_rules.has_scope(verified.broker, scope.account, scope.environment.upper()):
             result = await runtime.calendar_with_rules(parsed)
-        elif method == "reconcile_options" and dispatch is not None:
-            async def resolve_order(client_order_id):
-                return await dispatch.repository.native_request(scope, client_order_id)
-            result = await active.reconcile_options(parsed, resolve_order=resolve_order)
         elif method == "option_lifecycle_events" and lifecycle is not None:
             result = await active.option_lifecycle_events(parsed, retain_evidence=retain_lifecycle, **native_options)
         elif method == "option_account_state" and lifecycle is not None:
@@ -371,7 +366,9 @@ async def calendar(request: Request):
 
 @router.post("/reconciliation")
 async def reconciliation(request: Request):
-    return await _invoke(request, ReconcileOptionsRequest, OptionReconciliation, "reconcile_options", allowed=frozenset({"account", "orders"}))
+    _authorize(request, frozenset({"account", "orders"}))
+    raise OptionDomainError("BROKER_RECONCILIATION_RETIRED",
+        "Consume recorded broker callbacks through the option journal.", status=410)
 
 
 @router.post("/orders/preview")

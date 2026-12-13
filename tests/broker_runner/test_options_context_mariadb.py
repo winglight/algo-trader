@@ -16,7 +16,7 @@ import httpx
 from fastapi import FastAPI
 
 from algo_trader_broker_sdk import AccountSummaryItem, BrokerCapabilities, BrokerConnectionState, dataclass_to_payload
-from algo_trader_broker_sdk.options import OptionContextRequest, ReconcileOptionsRequest, OptionReconciliation
+from algo_trader_broker_sdk.options import OptionContextRequest, ReconcileOptionsRequest
 from ati_shared_sdk.common.broker.client import BrokerRunnerClient
 from ati_shared_sdk.common.options.http_errors import option_error_response
 from ati_shared_sdk.common.options.service_auth import OptionServiceAuth
@@ -289,26 +289,21 @@ async def http_client(context, principal="account"):
         yield client, http, tokens
 
 
-def test_typed_client_http_real_registry_reconciliation_and_stale_context():
+def test_retired_reconciliation_never_contacts_the_adapter():
     async def scenario():
         async with database() as (repo, native_hash, sessions):
             context, request, adapter, profile, account, selected = runtime(repo, native_hash)
-            seen = []
-            adapter.bind_option_account = seen.append
-            async def reconcile(query):
-                assert seen[-1].scope.account == query.account
-                assert seen[-1].native_account_ref == adapter.native
-                return OptionReconciliation((), (), (), (), True, True, True, False, (), None, "2026-10-01T14:00:00Z")
-            adapter.reconcile_options = reconcile
+            adapter.reconcile_options = AsyncMock(side_effect=AssertionError('Reconciliation must never contact the broker'))
             async with http_client(context) as (client, http, tokens):
                 current = await client.establish_option_context(request)
                 await client.guard_option_context(current.scope)
                 query = ReconcileOptionsRequest(**dataclass_to_payload(current.scope), since=None, cursor=None)
-                observed = await client.reconcile_options(query)
-                assert not observed.complete  # missing lifecycle never certifies flat
+                with pytest.raises(OptionDomainError) as retired:
+                    await client.reconcile_options(query)
+                assert (retired.value.code, retired.value.status) == ('BROKER_RECONCILIATION_RETIRED', 410)
                 context.connection_changed()
                 with pytest.raises(OptionDomainError) as error:
-                    await client.reconcile_options(query)
+                    await client.guard_option_context(current.scope)
                 assert (error.value.code, error.value.status) == ("EXECUTION_TARGET_CHANGED", 409)
                 fresh = await client.establish_option_context(request)
                 assert fresh.scope.account == current.scope.account and fresh.scope.expected_generation == current.scope.expected_generation + 1
@@ -316,7 +311,7 @@ def test_typed_client_http_real_registry_reconciliation_and_stale_context():
                 await context.close()
                 with pytest.raises(OptionDomainError):
                     await client.guard_option_context(fresh.scope)
-                assert len(seen) == 1
+                adapter.reconcile_options.assert_not_awaited()
     asyncio.run(scenario())
 
 
@@ -325,18 +320,16 @@ def test_inflight_read_discards_evidence_after_context_changes(change):
     async def scenario():
         async with database() as (repo, native_hash, sessions):
             context, request, adapter, profile, account, selected = runtime(repo, native_hash)
-            async def reconcile(query):
+            async def account_state(query):
                 if change == "reconnect": context.connection_changed()
                 if change == "selected-profile": selected[0] = "other-profile"
                 if change == "durable-fence": await repo.activate(proof(account_ref_hash("options:ALPACA:PAPER", adapter.native), runner_instance_id="replacement-runner"))
-                if change == "invalid-response": return {"positions": [], "orders_complete": True}
-                return OptionReconciliation((), (), (), (), True, True, True, True, (), None, "2026-10-01T14:00:00Z")
-            adapter.reconcile_options = reconcile
+                return {"positions": [], "orders_complete": True}
+            adapter.option_account_state = account_state
             async with http_client(context) as (client, http, tokens):
                 current = await client.establish_option_context(request)
-                query = ReconcileOptionsRequest(**dataclass_to_payload(current.scope), since=None, cursor=None)
                 with pytest.raises(OptionDomainError) as error:
-                    await client.reconcile_options(query)
+                    await client.option_account_state(current.scope)
                 assert error.value.status == (502 if change == "invalid-response" else 409)
     asyncio.run(scenario())
 

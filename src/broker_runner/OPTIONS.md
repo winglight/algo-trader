@@ -224,7 +224,7 @@ closes that feed's socket. This adds no broker credentials or separate runtime.
 | `/snapshots` | `option_snapshot` | Market |
 | `/history` | `option_history` | Market |
 | `/calendar` | `option_calendar` | Market |
-| `/reconciliation` | `reconcile_options` | Account, Orders |
+| `/reconciliation` | Retired (410). Account and Orders consume the option journal. | Account, Orders |
 | `/lifecycle/query` | `option_lifecycle_events` | Account |
 | `/events/query` | `option_journal_events` | Account, Orders |
 | `/activities/backfill` | `backfill_option_activities` | Account, Orders |
