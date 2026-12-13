@@ -1,4 +1,4 @@
-"""Read the broker's accepted stop price for a single owned position."""
+"""Project the accepted stop price from retained native callbacks."""
 
 from collections.abc import Mapping
 from datetime import datetime, timezone
@@ -40,26 +40,33 @@ def terminal(record):
     return record.status in TERMINAL
 
 
-async def verify_terminal(client, order):
-    for update in await client.request_completed_orders():
-        if update.adapter_id != order.adapter_id:
-            continue
-        if order.adapter_order_ref:
-            if update.adapter_order_ref != order.adapter_order_ref:
-                continue
-        elif str(update.adapter_order_id or "") != str(order.adapter_order_id or ""):
-            continue
-        message = update.message if isinstance(update.message, Mapping) else {}
-        native = message.get("order")
-        contract = message.get("contract")
-        if not isinstance(native, Mapping) or not isinstance(contract, Mapping):
-            continue
-        if (str(native.get("account") or "").strip() != order.account
-                or f"conid:{contract.get('conId')}" != order.contract_fingerprint):
-            continue
-        if update.status in {"Cancelled", "ApiCancelled", "Filled"}:
+async def retained_stop_callbacks(service, order):
+    client = service._guarded_runner_client
+    if client is None or not order.client_order_id:
+        return []
+    updates = await client.retained_trade_callbacks_for_client(order.adapter_id, order.client_order_id)
+    return [update for update in updates if matches_stop_callback(order, update)]
+
+
+async def verify_terminal(service, order):
+    for update in await retained_stop_callbacks(service, order):
+        if update.status in {"Cancelled", "ApiCancelled", "Filled"} and update.filled is not None:
             return update
     return None
+
+
+def matches_stop_callback(order, update):
+    message = update.message if isinstance(update.message, Mapping) else {}
+    native, contract = message.get("order"), message.get("contract")
+    return (update.adapter_id == order.adapter_id
+            and message.get("source") in {"orderStatusEvent", "trade.orderStatusEvent"}
+            and update.client_order_id == order.client_order_id
+            and (not order.adapter_order_id or str(update.adapter_order_id or "") == str(order.adapter_order_id))
+            and (not order.adapter_order_ref or update.adapter_order_ref == order.adapter_order_ref)
+            and isinstance(native, Mapping) and isinstance(contract, Mapping)
+            and native.get("account") == order.account and native.get("orderRef") == order.client_order_id
+            and f"conid:{contract.get('conId')}" == order.contract_fingerprint
+            and native.get("orderType") == order.order_type.value and native.get("action") == order.side.value)
 
 
 def confirms_ibkr_future_stop_identity(order, update, identifier):
@@ -74,7 +81,7 @@ def confirms_ibkr_future_stop_identity(order, update, identifier):
     native = message.get("order")
     contract = message.get("contract")
     return (
-        message.get("source") == "poll.open_orders"
+        message.get("source") in {"orderStatusEvent", "trade.orderStatusEvent"}
         and isinstance(native, Mapping) and isinstance(contract, Mapping)
         and str(native.get("orderId")) == identifier
         and str(native.get("permId")) == order.adapter_order_ref
@@ -174,22 +181,11 @@ async def observe(service, *, symbol, account, adapter_id, position_id, owner_id
 
 
 async def native_observation(service, order, contract_id):
-    client = await service._ensure_ib_client()
-    rows = await client.request_open_orders()
     receipt = {}
-    for row in rows:
-        if row.adapter_id != order.adapter_id or str(row.adapter_order_id) != str(order.adapter_order_id):
+    for row in await retained_stop_callbacks(service, order):
+        if str(row.message["contract"].get("conId")) != str(contract_id):
             continue
-        if order.adapter_order_ref and row.adapter_order_ref != order.adapter_order_ref:
-            continue
-        message = row.message if isinstance(row.message, Mapping) else {}
-        native = message.get("order")
-        contract = message.get("contract")
-        if not isinstance(native, Mapping) or not isinstance(contract, Mapping):
-            continue
-        if (str(native.get("account") or "").strip() != order.account or str(contract.get("conId")) != str(contract_id)
-                or native.get("orderType") != OrderType.STOP.value or native.get("action") != order.side.value):
-            continue
+        native = row.message["order"]
         receipt["broker_status"] = row.status
         price = service._safe_float(native.get("auxPrice"))
         quantity = service._safe_float(native.get("totalQuantity"))

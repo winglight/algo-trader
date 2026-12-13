@@ -33,6 +33,7 @@ class OptionGroupService:
         self.runner = runner
         self.emergency = None
         self.copilot = None
+        self.paper_authority = None
         self.signals = signals
         self.dispatches = OptionGroupDispatchRepository(repository.sessions)
         self.cancels = OptionCancelRepository(repository.sessions)
@@ -162,11 +163,19 @@ class OptionGroupService:
 
     async def authorize_dispatch(self, command):
         require(self.guard is not None, "ORDERS_CONTEXT_UNAVAILABLE", "A current Runner guard is required.")
-        target = command.order_group.execution_target
-        if command.order_group.action == "OPEN":
+        group = command.order_group
+        target = group.execution_target
+        if group.action == "OPEN":
             # Only the authenticated Runner calls this route. Its adapter gate
             # verifies the same account before and after this DB authorization.
-            return await self.dispatches.authorize_confirmed_open(command)
+            approval = await self.dispatches.authorize_confirmed_open(command)
+            if approval.spec.confirmation.manual_override_reason == 'LOCAL_PAPER_AUTOMATION_GRANT':
+                require(group.round_id.startswith('auto_') and self.paper_authority is not None,
+                        'PAPER_GRANT_REVOKED', 'Native paper dispatch needs the current local approval.')
+                from ati_shared_sdk.common.options.canonical import utc_string
+                permitted_until = await self.paper_authority.verify(group.round_id, target)
+                return approval.model_copy(update={'valid_until': utc_string(min(permitted_until, utc_datetime(approval.valid_until)))})
+            return approval
         _, (details, permit, _) = await _read_close_checks(current_execution_target(self.guard, target), self._authority(command))
         approval = await self.dispatches.authorize(command, details, permit)
         await current_execution_target(self.guard, target)
@@ -259,7 +268,7 @@ class OptionGroupService:
                             'ACCOUNT_RISK_EXCEEDED', 'ACCOUNT_RISK_USAGE_UNAVAILABLE',
                             'ACCOUNT_RISK_NOT_CONFIGURED', 'ACCOUNT_RECOVERY_REQUIRED',
                             'ENTRY_QUOTE_UNAVAILABLE', 'ENTRY_PROTECTION_ALREADY_TRIGGERED', 'ENTRY_LIMIT_AWAY_FROM_BOOK',
-                            'ENTRY_SESSION_CLOSED', 'ENTRY_SESSION_UNAVAILABLE'}):
+                            'ENTRY_SESSION_CLOSED', 'ENTRY_SESSION_UNAVAILABLE', 'PAPER_GRANT_REVOKED'}):
                     from ati_shared_sdk.common.options.cancel import OptionCancelRequest
                     current = await self.repository.details(group.execution_target, group.order_group_id)
                     try:

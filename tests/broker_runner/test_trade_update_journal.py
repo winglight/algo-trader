@@ -14,10 +14,11 @@ async def test_callback_is_published_after_commit_and_original_payload_is_preser
     async def commit(raw):
         assert raw is payload
         order.append("commit")
+        return 41
 
     async def publish(topic, update):
         assert topic == "trade_updates"
-        assert update is payload
+        assert update == {**payload, "message": {**payload["message"], "runner_callback_sequence": 41}}
         order.append("publish")
 
     journal.append.side_effect = commit
@@ -31,6 +32,14 @@ async def test_journal_failure_cannot_publish_an_unretained_callback():
     journal.append.side_effect = OSError("journal unavailable")
     with pytest.raises(OSError):
         await record_and_publish_trade_update({"adapter_id":"adapter"}, journal, publish)
+    publish.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_query_result_does_not_reach_the_live_feed():
+    journal, publish = AsyncMock(), AsyncMock()
+    await record_and_publish_trade_update({"message": {"source": "poll.open_orders"}}, journal, publish)
+    journal.append.assert_not_awaited()
     publish.assert_not_awaited()
 
 

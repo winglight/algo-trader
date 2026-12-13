@@ -347,7 +347,8 @@ class OptionProtectionRepository:
                 account_checkpoint='ACCOUNT_OBSERVATION_PENDING', resource_version=1), spec=spec, reservation_id=None,
                 health_reasons=["PROTECTION_INPUTS_REQUIRED"], active_close_intent_id=None,
                 close_reason=None, requested_groups=None, trail_activation_pending=request.trail_stop_enabled,
-                profit_target_trail=ProfitTargetTrail(enabled=True) if request.profit_target_trail_enabled else None)
+                profit_target_trail=ProfitTargetTrail(enabled=True, profile=request.profit_target_trail_profile)
+                if request.profit_target_trail_enabled else None)
             result = await self._save(session, details, "PROTECTION_TRACKING_STARTED", create=True)
             notify_committed(session, 'risk.options.command', account_key(target))
             return result
@@ -456,7 +457,7 @@ class OptionProtectionRepository:
                     require(state.status in {'PREPARED', 'ARMED'}, 'TRAIL_PROTECTION_PENDING',
                             'Protection is not available for a rule change.')
                 changes = dict(profit_target_trail=ProfitTargetTrail(enabled=request.enabled,
-                    stop=delayed.stop if delayed else None), trailing_active=False)
+                    stop=delayed.stop if delayed else None, profile=delayed.profile if delayed else None), trailing_active=False)
                 if request.enabled:
                     changes.update(trail_mode=None, leg_targets={})
             else:

@@ -97,7 +97,7 @@ class CashReflectionRepository(CashControlRepository):
             require(digest(receipt.model_dump(mode="json")) == stored["receipt_hash"] and receipt.status == "REFLECTED"
                     and receipt.execution_target == target and receipt.reservation_id == evidence.query.reservation_id
                     and receipt.bound_legacy_order_id == str(order_id) and receipt.bound_order_group_id is None
-                    and receipt.remaining_bp_cash == "0" and receipt.claim_hash == original["receipt"].claim_hash
+                    and receipt.remaining_bp_cash in {"0", receipt.held_bp_cash} and receipt.claim_hash == original["receipt"].claim_hash
                     and receipt.held_risk_cash == original["receipt"].held_risk_cash,
                     "EXPOSURE_TERMINAL_INVALID", "Stored reflection receipt changed.")
             return receipt
@@ -113,7 +113,7 @@ class CashReflectionRepository(CashControlRepository):
             require(evidence.query == query and receipt.execution_target == query.context and
                     receipt.reservation_id == query.reservation_id and receipt.status == "REFLECTED" and
                     receipt.bound_legacy_order_id == str(query.order_id) and receipt.bound_order_group_id is None and
-                    receipt.claim_hash == original["receipt"].claim_hash and receipt.remaining_bp_cash == "0" and
+                    receipt.claim_hash == original["receipt"].claim_hash and receipt.remaining_bp_cash in {"0", receipt.held_bp_cash} and
                     receipt.held_risk_cash == original["receipt"].held_risk_cash,
                     "EXPOSURE_TERMINAL_INVALID", "Risk must retain this position's original risk after cash reflection.")
             wire = receipt.model_dump(mode="json")

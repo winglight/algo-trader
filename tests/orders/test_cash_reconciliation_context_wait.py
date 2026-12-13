@@ -10,7 +10,7 @@ import pytest
 
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.errors import OptionDomainError
-from src.orders.stock_reconciliation import CashOrderReconciler
+from src.orders.cash_callback_settlement import CashCallbackSettlement
 
 
 class Signals:
@@ -58,7 +58,7 @@ def actor():
     guard = N(guard=AsyncMock())
     service = N(_exposure_admission=N(repository=db, guard=guard),
                 _guarded_runner_client=runner, _change_signals=signals)
-    worker = CashOrderReconciler(service)
+    worker = CashCallbackSettlement(service)
     yield worker, runner, guard, db, signals
     db.connection.close()
 
@@ -101,7 +101,7 @@ async def test_wait_is_visible_deduplicated_and_does_not_touch_ledger_or_guards(
 async def test_long_wait_reemits_warning_only_when_a_notification_calls_tick(actor, caplog, monkeypatch):
     worker, runner, _, _, _ = actor
     clock = [100.0]
-    monkeypatch.setattr('src.orders.stock_reconciliation.time.monotonic', lambda: clock[0])
+    monkeypatch.setattr('src.orders.cash_callback_settlement.time.monotonic', lambda: clock[0])
     with caplog.at_level(logging.WARNING):
         await worker.tick()
         clock[0] = 159
@@ -213,10 +213,10 @@ async def test_pending_order_is_retained_and_same_id_revisited_after_recovery(ac
     runner.current_option_context.side_effect = None
     runner.current_option_context.return_value = target()
     seen = []
-    async def reconcile(target_value, orders, failures):
+    async def settle(target_value, orders, failures):
         seen.extend(orders)
         return []  # Boundary remains unresolved; never assert settlement from a wake-up.
-    worker.reconcile_orders = reconcile
+    worker.settle_orders = settle
     assert await worker.tick() == []
     assert await worker.tick() == []
     assert seen == [91, 91]

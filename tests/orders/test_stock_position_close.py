@@ -48,14 +48,15 @@ def scenario(monkeypatch):
         raw_payload={"source": "close-position"},
     )
     message = {
+        "source": "orderStatusEvent",
         "order": {"account": "DU_TEST", "action": "SELL", "orderType": "MKT",
                   "outsideRth": False, "orderRef": "old-close"},
         "contract": {"secType": "STK", "symbol": "AAPL", "conId": 123},
     }
     working = [SimpleNamespace(adapter_id="ibkr_paper", adapter_order_id="70", adapter_order_ref="999",
-                               status="PreSubmitted", filled=0, remaining=1, message=message)]
-    completed = [SimpleNamespace(adapter_id="ibkr_paper", adapter_order_ref="999", status="Cancelled",
-                                 filled=0, message=message)]
+                               client_order_id="old-close", status="PreSubmitted", filled=0, remaining=1, message=message)]
+    completed = [SimpleNamespace(adapter_id="ibkr_paper", adapter_order_id="70", adapter_order_ref="999",
+                                 client_order_id="old-close", status="Cancelled", filled=0, message=message)]
     control, adapter, _, target, _ = fixture("AAPL")
     adapter.adapter_id = "ibkr_paper"
     adapter.get_positions.return_value = [position]
@@ -81,6 +82,7 @@ def scenario(monkeypatch):
         }),
         request_open_orders=AsyncMock(side_effect=lambda: list(working)),
         request_completed_orders=AsyncMock(return_value=completed),
+        retained_trade_callbacks_for_client=AsyncMock(side_effect=lambda *_: list(working or completed)),
         cancel_order=AsyncMock(side_effect=cancel),
         place_stock_order=AsyncMock(side_effect=send),
     )
@@ -88,6 +90,7 @@ def scenario(monkeypatch):
                            update_fields=AsyncMock(return_value=previous), get_by_id=AsyncMock(return_value=None))
     service = OrderExecutionService(repo, OrdersServiceSettings())
     service._ensure_ib_client = AsyncMock(return_value=broker)
+    service._guarded_runner_client = broker
     service._active_adapter_identity = AsyncMock(return_value=("ibkr_paper", "PAPER"))
     service._load_open_position = AsyncMock(return_value=position)
     service._maybe_publish_status = AsyncMock()
@@ -110,6 +113,8 @@ async def test_premarket_close_replaces_the_native_order_even_if_ledger_says_can
     assert await service.submit_order(submission) == "native-ack"
 
     broker.cancel_order.assert_awaited_once_with("70")
+    broker.request_open_orders.assert_not_awaited()
+    broker.request_completed_orders.assert_not_awaited()
     request = broker.place_stock_order.await_args.args[0]
     assert (request.account, request.contract_id, request.position_effect) == ("DU_TEST", 123, "CLOSE")
     assert (request.order_type, request.limit_price, request.outside_rth, request.tif) == ("LMT", 102.35, True, "DAY")
@@ -174,8 +179,8 @@ async def test_unowned_native_order_is_never_cancelled(monkeypatch):
 
     broker.cancel_order.assert_not_awaited()
     failure = service._mark_submission_failed.await_args.args[1]
-    assert isinstance(failure, BrokerOrderError)
-    assert failure.code == "STOCK_CLOSE_ORDER_WORKING"
+    assert isinstance(failure, OrderExecutionError)
+    assert "awaiting its native result" in str(failure)
 
 
 @pytest.mark.asyncio

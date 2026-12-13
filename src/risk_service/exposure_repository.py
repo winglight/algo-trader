@@ -736,6 +736,29 @@ class ExposureRepository:
             row = await self._row(session, "SELECT * FROM account_exposure_claims WHERE reservation_id=:id", {"id": reservation_id})
             return self._read(row)
 
+    async def reflect_cash_from_callbacks(self, account: AccountScope, reservation_id: str, *, expected_version: int, proof) -> dict:
+        """Settle the order economics while reserving the original cash until the lot closes."""
+        async with self.sessions() as session:
+            await self._lock(session, account.key)
+            row = await self._row(session, "SELECT * FROM account_exposure_claims WHERE account_key=:key AND reservation_id=:id",
+                                  {"key": account.key, "id": reservation_id})
+            require(row is not None and row["bound_legacy_order_id"] == str(proof.query.order_id)
+                    and row["order_payload_hash"] == proof.order_payload_hash
+                    and row["claim_hash"] == proof.native_evidence.command.original.intent.claim_hash,
+                    "EXPOSURE_TERMINAL_INVALID", "Cash callback proof changed the committed order binding.")
+            if row["status"] == "REFLECTED":
+                require(row["reflection_evidence_ref"] == proof.query.evidence_ref,
+                        "CONTENT_HASH_CONFLICT", "Cash settlement proof changed.")
+                return self._read(row)
+            require(row["status"] == "COMMITTED" and row["resource_version"] == expected_version,
+                    "VERSION_CONFLICT", "Cash reservation changed before callback settlement.")
+            await session.execute("""UPDATE account_exposure_claims SET status='REFLECTED',
+                reflection_evidence_ref=:proof,resource_version=resource_version+1 WHERE reservation_id=:id""",
+                {"proof": proof.query.evidence_ref, "id": reservation_id})
+            await self._event(session, account.key, reservation_id, "CASH_CALLBACK_SETTLED",
+                {"reservation_id": reservation_id, "evidence_ref": proof.query.evidence_ref, "orders": proof.model_dump(mode="json")})
+            return self._read(await self._row(session, "SELECT * FROM account_exposure_claims WHERE reservation_id=:id", {"id": reservation_id}))
+
     async def release(self, account: AccountScope, reservation_id: str, *, expected_version: int,
                       orders_evidence_ref: str | None = None, confirmed_no_exposure: bool = False,
                       terminal_evidence: dict | None = None) -> dict:

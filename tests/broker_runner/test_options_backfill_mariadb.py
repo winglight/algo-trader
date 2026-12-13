@@ -46,7 +46,7 @@ async def records(sessions, target, table):
         return (await session.execute(f"SELECT * FROM {table} WHERE account_key=:key", {"key": account_key(target)})).mappings().all()
 
 
-def test_actual_http_native_bytes_to_database_indexes_and_watermarks_continue_after_process_restart(monkeypatch):
+def test_legacy_native_page_codec_preserves_archived_bytes_and_watermarks(monkeypatch):
     async def scenario():
         async with database() as (journal, target, sessions, context, selection):
             first = b'[{"id":"date::full-id","activity_type":"FILL","price":1.123456789012}, {"id":"date::full-id","activity_type":"OPASN"}, {"id":"last","activity_type":"FUTURE_UNKNOWN"}]'
@@ -63,15 +63,14 @@ def test_actual_http_native_bytes_to_database_indexes_and_watermarks_continue_af
                 return original(**kwargs)
             monkeypatch.setattr(httpx, "AsyncClient", native_http)
             backend.get_option_activity_page = AlpacaClients(adapter._settings).get_option_activity_page
-            async with runner_http(journal, context) as (client, _, app):
-                app.state.option_activity_backfill = RunnerOptionActivityBackfill(journal)
-                result = await client.backfill_option_activities(request(target))
-                assert result.pages_indexed == 1 and result.records_indexed == 3 and not result.pagination_exhausted
-                assert not result.source_complete
-                app.state.option_activity_backfill = RunnerOptionActivityBackfill(journal)
-                result = await client.backfill_option_activities(request(target, budget=10))
-                assert result.pagination_exhausted and result.pages_indexed == 2 and not result.source_complete
-                assert await client.backfill_option_activities(request(target)) == result
+            collector = RunnerOptionActivityBackfill(journal)
+            result = await collector.collect(request(target), context)
+            assert result.pages_indexed == 1 and result.records_indexed == 3 and not result.pagination_exhausted
+            assert not result.source_complete
+            collector = RunnerOptionActivityBackfill(journal)
+            result = await collector.collect(request(target, budget=10), context)
+            assert result.pagination_exhausted and result.pages_indexed == 2 and not result.source_complete
+            assert await collector.collect(request(target), context) == result
             assert len(requests) == 2 and requests[1].url.params["page_token"] == "last"
             stored = await records(sessions, target, "broker_option_activity_page")
             assert {item["raw_payload"] for item in stored} == {first, b"[]"}
@@ -215,7 +214,7 @@ def test_scan_identity_query_cannot_change_and_new_overlapping_scan_reads_late_a
     asyncio.run(scenario())
 
 
-def test_http_auth_closed_input_future_window_and_unconfigured_storage_prevent_broker_io():
+def test_retired_http_entry_cannot_request_trade_activity():
     async def scenario():
         async with database() as (journal, target, _, context, selection):
             _, _, calls = await connect(context, journal, selection, {None: b"[]"})
@@ -226,12 +225,12 @@ def test_http_auth_closed_input_future_window_and_unconfigured_storage_prevent_b
                 from tests.broker_runner.test_options_journal_mariadb import TOKENS
                 assert (await http.post(route, json=wire, headers={"Authorization": "Bearer " + TOKENS["market"]})).status_code == 403
                 headers = {"Authorization": "Bearer " + TOKENS["account"]}
-                assert (await http.post(route, json=wire, headers=headers)).status_code == 503
+                assert (await http.post(route, json=wire, headers=headers)).status_code == 410
                 app.state.option_activity_backfill = RunnerOptionActivityBackfill(journal)
                 for changed in ({**wire, "cursor": "skip-page"}, {**wire, "page_budget": 11}, {**wire, "page_budget": True},
                                 {**wire, "range_start": "2026-01-01T00:00:00Z"}, {**wire, "context": {}}):
-                    assert (await http.post(route, json=changed, headers=headers)).status_code == 422
+                    assert (await http.post(route, json=changed, headers=headers)).status_code == 410
                 future = {**wire, "range_start": "2999-10-01T00:00:00Z", "range_end": "2999-10-02T00:00:00Z"}
-                assert (await http.post(route, json=future, headers=headers)).status_code == 422
+                assert (await http.post(route, json=future, headers=headers)).status_code == 410
                 assert not calls
     asyncio.run(scenario())

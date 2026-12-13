@@ -23,7 +23,7 @@ class CashControlRepository:
 
     async def pending(self, target, *, after_order_id=0, through_order_id=None, limit=100):
         require(type(after_order_id) is int and after_order_id >= 0 and type(limit) is int and 1 <= limit <= 100,
-                "CASH_CONTROL_INVALID", "Cash reconciliation requires a bounded order page.")
+                "CASH_CONTROL_INVALID", "Cash callback settlement requires a bounded order page.")
         async with self.sessions() as session:
             result = await session.execute("""SELECT order_id FROM order_exposure_dispatch
                 WHERE account_key=:key AND order_id>:after_id AND phase IN ('SENDING','ACKNOWLEDGED','UNKNOWN')
@@ -154,10 +154,10 @@ class CashControlRepository:
 
 
 async def cancel_admitted(admission, order_id, runner):
-    return await reconcile_admitted(admission, order_id, runner, cancel=True)
+    return await settle_admitted(admission, order_id, runner, cancel=True)
 
 
-async def reconcile_admitted(admission, order_id, runner, *, cancel=False, target=None):
+async def settle_admitted(admission, order_id, runner, *, cancel=False, target=None):
     require(runner is not None and admission.risk is not None and admission.guard is not None,
             "CASH_CONTROL_UNAVAILABLE", "Admitted cancellation requires Runner, Risk and a current connection guard.")
     target = target or await runner.current_option_context()

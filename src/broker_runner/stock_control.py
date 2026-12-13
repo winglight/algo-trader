@@ -1,13 +1,14 @@
 """Control an admitted cash order, retaining native evidence before release."""
 
 from datetime import datetime, timezone
+from decimal import Decimal
 from hashlib import sha256
 import logging
 
 from algo_trader_broker_sdk import SubmissionGate, dataclass_to_payload
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, strict_json_loads, utc_string
-from ati_shared_sdk.common.options.errors import require
+from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.stock_control import StockControlCommand, StockControlEvidence
 
 from .options_journal import _row
@@ -99,33 +100,43 @@ class StockControlRepository:
 
 
 class GuardedStockControl:
-    def __init__(self, dispatch, repository):
-        self.dispatch, self.repository = dispatch, repository
+    def __init__(self, dispatch, repository, archive=None):
+        self.dispatch, self.repository, self.archive = dispatch, repository, archive
 
-    async def observe(self, command):
+    async def _callback(self, command):
         command = StockControlCommand.model_validate(command.model_dump(mode="json"))
         await self.repository.original(command)
         query = command.native_query()
         runtime = self.dispatch.context
         adapter, verified = await runtime.current_account(runtime.scope(command.context))
-        require(getattr(adapter, "cash_order_control_version", None) == 1,
-                "CASH_ORDER_CONTROL_UNAVAILABLE", "Adapter has no admitted cash-order control extension.")
-        adapter.bind_option_account(verified)
-        native = await adapter.read_cash_order(query)
-        result = await self.repository.retain(command, native)
+        if self.archive is None or command.context.broker not in {"IBKR", "ALPACA"}:
+            raise OptionDomainError("CASH_CALLBACK_UNAVAILABLE", "A retained callback is required for this cash order.", status=503)
+        from .cash_callback_evidence import alpaca_cash_callback, ib_cash_callback
+        interpret = ib_cash_callback if command.context.broker == 'IBKR' else alpaca_cash_callback
+        terminal = {"CANCELLED", "EXPIRED", "REJECTED", "FILLED"}
+        candidates = await self.archive.recent_for_client(adapter.adapter_id, query.client_order_id)
+        matches = [proof for record in candidates if (proof := interpret(query, verified.native_account_ref, record)) is not None]
+        if len({proof.state.broker_order_id for proof in matches}) != 1:
+            raise OptionDomainError("CASH_CALLBACK_PENDING", "Await an exact uniquely identified native order callback.", status=409)
+        final = [proof for proof in matches if proof.state.status in terminal]
+        native = max(final, key=lambda proof: (Decimal(proof.state.filled_quantity), proof.state.status == "FILLED")) if final else matches[0]
         checked, _ = await runtime.guard(runtime.scope(command.context))
         require(checked is adapter, "EXECUTION_TARGET_CHANGED", "Adapter changed during cash-order observation.")
-        return result
+        return native
+
+    async def observe(self, command):
+        return await self.repository.retain(command, await self._callback(command))
 
     async def cancel(self, command):
         command = StockControlCommand.model_validate(command.model_dump(mode="json"))
-        # A stored attempt is reconciled, never sent again after an unknown result.
-        before = await self.observe(command)
-        if before.state.status in {"CANCELLED", "EXPIRED", "REJECTED", "FILLED"} or await self.repository.attempted(command):
-            return before
+        before = await self._callback(command)
+        if before.state.status in {"CANCEL_PENDING", "CANCELLED", "EXPIRED", "REJECTED", "FILLED"} or await self.repository.attempted(command):
+            return await self.repository.retain(command, before)
         require(self.dispatch.orders is not None, "CANCEL_AUTHORITY_UNAVAILABLE", "Orders must authorize the exact original order.")
         runtime, query = self.dispatch.context, command.native_query()
         adapter, verified = await runtime.current_account(runtime.scope(command.context))
+        cancel = getattr(adapter, "cancel_cash_order_from_callback", None)
+        require(callable(cancel), "CASH_CANCEL_UNAVAILABLE", "Adapter cannot cancel from a retained native callback.")
         adapter.bind_option_account(verified)
         binding = runtime._bound
         authority, started = None, False
@@ -149,7 +160,7 @@ class GuardedStockControl:
             await self.repository.preparation(command, raw)
         gate = SubmissionGate(authorize, current, retain_native=retain)
         try:
-            result = await adapter.cancel_cash_order_guarded(query, gate)
+            result = await cancel(query, gate, before)
             require(gate.consumed or result == "ALREADY_TERMINAL",
                     "BROKER_SUBMISSION_GUARD_UNAVAILABLE", "Native cancellation did not consume its send gate.")
             if started:
@@ -163,4 +174,4 @@ class GuardedStockControl:
             raise
         finally:
             gate.cancel()
-        return await self.observe(command)
+        return await self.repository.retain(command, before)

@@ -425,6 +425,9 @@ class OrderExecutionService:
         self._native_future_protection_lock = asyncio.Lock()
         self._pending_order_updates: dict[int, list[_BufferedOrderUpdate]] = {}
         self._pending_order_updates_lock = asyncio.Lock()
+        self._order_flush_lock = asyncio.Lock()
+        self._retained_callback_delivery = False
+        self._unconfirmed_callback_flushes: set[int] = set()
         self._deferred_terminal_updates: dict[int, _DeferredTerminalUpdate] = {}
         self._deferred_terminal_flush_tasks: dict[int, asyncio.Task[None]] = {}
         self._buffered_order_state: dict[int, OrderRecord] = {}
@@ -3537,13 +3540,14 @@ class OrderExecutionService:
                           if self._exposure_admission is not None else await send_modification())
                 if result.adapter_id != adapter or str(result.adapter_order_id) != identifier:
                     raise OrderExecutionError("COPILOT_PLAN_LIMIT_CHANGE_UNCONFIRMED")
-                client = await self._ensure_ib_client()
-                orders = await client.request_open_orders()
+                from .managed_stop import retained_stop_callbacks
+                orders = await retained_stop_callbacks(self, order)
             except (BrokerError, OptionDomainError) as exc:
                 raise OrderExecutionError("COPILOT_PLAN_LIMIT_CHANGE_UNCONFIRMED") from exc
             for update in orders:
                 native = (update.message or {}).get("order") or {}
-                if (update.adapter_id == adapter and str(update.adapter_order_id) == identifier
+                if (update.status in {"Submitted", "PreSubmitted"}
+                        and update.adapter_id == adapter and str(update.adapter_order_id) == identifier
                         and native.get("orderRef") == order.client_order_id and native.get("account") == order.account
                         and self._safe_float(native.get("lmtPrice")) == limit_price):
                     updated = await self._repository.update_fields(order_id, {
@@ -4284,6 +4288,8 @@ class OrderExecutionService:
         # callback signatures expose req_id and some expose only (trade, fill),
         # so the sync start boundary is the authoritative fallback.
         message = update.message if isinstance(update.message, Mapping) else {}
+        if self._retained_callback_delivery and type(message.get("runner_callback_sequence")) is int:
+            return None  # The durable callback inbox owns this exact result.
         if message.get("source") in {"execDetailsEvent", "commissionReportEvent"}:
             try:
                 if int(message.get("req_id")) >= 0:
@@ -4500,6 +4506,54 @@ class OrderExecutionService:
             previous_status=previous_status,
         )
         return updated
+
+    async def apply_retained_trade_callback(self, payload: Mapping[str, Any]) -> bool:
+        from algo_trader_broker_sdk.serialization import trade_update_from_payload
+
+        update = trade_update_from_payload(payload)
+        if _option_trade_update(update):
+            return True  # The option inbox owns the financial projection.
+        client_id = self._normalise_identifier(update.client_order_id)
+        permanent_id = self._normalise_identifier(self._extract_perm_identifier(update))
+        broker_id = self._normalise_identifier(update.adapter_order_id)
+        by_client = await self._repository.get_by_client_order_id(client_id) if client_id else None
+        by_permanent = await self._repository.get_by_adapter_order_ref(update.adapter_id, permanent_id) if permanent_id else None
+        by_broker = await self._repository.get_by_adapter_order_id(update.adapter_id, broker_id) if broker_id else None
+        if (by_client is not None and by_permanent is not None and by_broker is not None and broker_id
+                and by_client.id == by_permanent.id != by_broker.id and is_managed_stop(by_client)
+                and confirms_ibkr_future_stop_identity(by_client, update, broker_id)
+                and await self._repository.restore_managed_stop_order_id(by_client, by_broker, broker_id)):
+            by_broker = by_client = by_permanent = await self._repository.get_by_id(by_client.id)
+        candidates = {item.id: item for item in (by_client, by_permanent, by_broker) if item is not None}
+        if len(candidates) != 1:
+            return False
+        order = next(iter(candidates.values()))
+        if order.id is None or order.is_deleted or order.adapter_id != update.adapter_id:
+            return False
+        if update.adapter_id == 'ibkr_paper' and by_client is None and by_permanent is None:
+            # TWS order numbers can be reused across sessions and client IDs.
+            return False
+
+        supplied = (client_id, permanent_id, broker_id, payload.get("executionTargetId"))
+        saved = (order.client_order_id, order.adapter_order_ref, order.adapter_order_id, order.execution_target_id)
+        if any(incoming and retained and str(incoming) != str(retained) for incoming, retained in zip(supplied, saved)):
+            return False
+        match_context = self._extract_trade_match_context(update)
+        native_account = match_context.account if match_context else None
+        if native_account and order.account and native_account != order.account:
+            return False
+        if not self._matches_managed_stop_update(order, update):
+            return False
+        previous_status = order.status
+        self._unconfirmed_callback_flushes.discard(order.id)
+        updated = await self._apply_trade_update(order, update)
+        await self._flush_order_updates()
+        if (order.id in self._pending_order_updates or order.id in self._deferred_terminal_updates
+                or order.id in self._unconfirmed_callback_flushes):
+            return False
+        await self._maybe_cancel_sibling_exit_orders_after_fill(
+            previous=order, updated=updated, previous_status=previous_status)
+        return await self._repository.get_by_id(order.id) is not None
 
     async def _maybe_cancel_sibling_exit_orders_after_fill(
         self,
@@ -9385,6 +9439,8 @@ class OrderExecutionService:
                     await asyncio.sleep(delay)
                 self._flush_event.set()
                 self._ensure_flush_task()
+                if self._retained_callback_delivery and self._change_signals is not None:
+                    self._change_signals.notify("orders.callback.deferred", str(order_id))
             except asyncio.CancelledError:
                 raise
             finally:
@@ -9457,6 +9513,10 @@ class OrderExecutionService:
         )
 
     async def _flush_order_updates(self) -> None:
+        async with self._order_flush_lock:
+            await self._flush_order_updates_locked()
+
+    async def _flush_order_updates_locked(self) -> None:
         self._flush_event.clear()
         async with self._pending_order_updates_lock:
             pending = self._pending_order_updates
@@ -9656,6 +9716,8 @@ class OrderExecutionService:
                     "Failed to update order %s during buffered flush; repository returned None",
                     order_id,
                 )
+                if self._retained_callback_delivery:
+                    self._unconfirmed_callback_flushes.add(order_id)
                 continue
 
             self._buffered_order_state.pop(order_id, None)
@@ -10987,7 +11049,7 @@ class OrderExecutionService:
         wait_for_identifier: bool = True,
     ) -> OrderRecord:
         _require_legacy_order(order)
-        from .managed_stop import is_managed_stop, terminal, verify_terminal
+        from .managed_stop import is_managed_stop, retained_stop_callbacks, terminal, verify_terminal
         managed = is_managed_stop(order)
         if order.id is None:
             raise OrderExecutionError("order is missing a primary key identifier")
@@ -11022,36 +11084,17 @@ class OrderExecutionService:
             in {"CRYPTO_SPOT", "CRYPTO_PERPETUAL"}
         )
 
-        # Managed stop handoff still requires the legacy terminal proof contract.
-        if managed and not is_crypto_v2:
-            try:
-                client_pre = await self._ensure_ib_client()
-                poll_open = getattr(client_pre, "request_open_orders", None)
-                if callable(poll_open):
-                    updates = await poll_open()
-                    for update in updates or []:
-                        try:
-                            await self.handle_trade_update(update)
-                        except Exception:
-                            LOGGER.debug(
-                                "Failed to apply open-order update prior to cancel",
-                                exc_info=True,
-                            )
-                    try:
-                        await self._flush_order_updates()
-                    except Exception:
-                        LOGGER.debug(
-                            "Order update flush failed after open-order sync", exc_info=True
-                        )
+        identifier = self._resolve_broker_identifier(order)
+        if managed and identifier is None:
+            from algo_trader_broker_sdk.serialization import trade_update_to_payload
+
+            for update in await retained_stop_callbacks(self, order):
+                if await self.apply_retained_trade_callback(trade_update_to_payload(update)):
                     refreshed = await self._repository.get_by_id(order.id)
                     if refreshed is not None:
                         order = refreshed
-            except Exception:
-                LOGGER.warning(
-                    "Failed to synchronise open orders prior to cancellation", exc_info=True
-                )
-
-        identifier = self._resolve_broker_identifier(order)
+                        identifier = self._resolve_broker_identifier(order)
+                    break
         if identifier is None and wait_for_identifier:
             awaited = await self._await_broker_identifier(
                 order,
@@ -11124,7 +11167,7 @@ class OrderExecutionService:
                         await client.cancel_order(identifier)
                     except IBOrderError as exc:
                         cancel_error = exc
-                    native_terminal = await verify_terminal(client, order)
+                    native_terminal = await verify_terminal(self, order)
                     if native_terminal is None:
                         raise OrderExecutionError("managed_stop_cancel_terminal_unconfirmed") from cancel_error
         except IBOrderError as exc:
@@ -11133,6 +11176,8 @@ class OrderExecutionService:
         refreshed_order = await self._repository.get_by_id(order.id)
         if refreshed_order is not None:
             order = refreshed_order
+        if order.adapter_id == 'alpaca_paper' and not managed:
+            return order  # The cancel response acknowledges the request. The stream supplies the terminal state.
 
         aggregated = await self._repository.aggregate_fill_metrics(order.id)
         tolerance = 1e-9
