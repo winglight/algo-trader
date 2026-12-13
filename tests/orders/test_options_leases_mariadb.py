@@ -356,13 +356,13 @@ def test_orders_application_lifecycle_uses_existing_database_and_closes_its_scop
     from src.orders.config import OrdersServiceSettings
     from src.orders.resources import OrdersServiceResources
     from src.orders.exposure_providers import ConfiguredCashPolicies, RunnerCashInstruments
-    from src.orders.stock_reconciliation import CashOrderReconciler
+    from src.orders.cash_callback_settlement import CashCallbackSettlement
     monkeypatch.setenv("ORDERS_AUTO_CONFIGURE_BROKER_RUNNER", "false")
     monkeypatch.setattr(application, "_auto_configure_redis_manager", lambda *args: None)
     monkeypatch.setattr(application, "build_audit_reporter_from_env", lambda *args, **kwargs: None)
     async def wait_without_redis(self):
         await asyncio.Future()
-    monkeypatch.setattr(CashOrderReconciler, 'run', wait_without_redis)
+    monkeypatch.setattr(CashCallbackSettlement, 'run', wait_without_redis)
     broker = SimpleNamespace(close=AsyncMock(),
         current_option_context=AsyncMock(side_effect=OptionDomainError("OPTION_CONTEXT_REQUIRED", "No test account selected")))
     guard = SimpleNamespace(guard_option_context=AsyncMock(), close=AsyncMock())
@@ -397,9 +397,9 @@ def test_orders_application_lifecycle_uses_existing_database_and_closes_its_scop
             async with app.router.lifespan_context(app):
                 admission = assembled["exposure_admission"]
                 assert admission.repository is app.state.exposure_dispatch_repository
-                assert app.state.cash_order_reconciler.admission is admission
-                assert app.state.cash_order_reconciler.runner is broker
-                cash_task = next(task for task in asyncio.all_tasks() if task.get_name() == "orders.cash-reconciliation")
+                assert app.state.cash_callback_settlement.admission is admission
+                assert app.state.cash_callback_settlement.runner is broker
+                cash_task = next(task for task in asyncio.all_tasks() if task.get_name() == "orders.cash-callback-settlement")
                 assert not cash_task.done()
                 assert isinstance(admission.planner.policies, ConfiguredCashPolicies)
                 assert isinstance(admission.planner.instruments, RunnerCashInstruments)
@@ -425,7 +425,7 @@ def test_orders_application_lifecycle_uses_existing_database_and_closes_its_scop
             assert app.state.option_journal_collector is None
             assert app.state.option_ownership_service is None
             old_service.shutdown.assert_awaited_once()
-            assert cash_task.cancelled() and app.state.cash_order_reconciler is None
+            assert cash_task.cancelled() and app.state.cash_callback_settlement is None
     asyncio.run(scenario())
 
 

@@ -147,29 +147,33 @@ async def test_acknowledgement_requires_contract_and_account_match():
 
     def update(account, contract, status):
         return SimpleNamespace(adapter_id="ibkr_paper", adapter_order_id=89, adapter_order_ref="42", status=status,
-            filled=0, message={"order": {"account": account, "orderType": "STP", "action": "BUY",
+            client_order_id="client-ref", filled=0, message={"source": "orderStatusEvent", "order": {
+                "orderRef": "client-ref", "account": account, "orderType": "STP", "action": "BUY",
                 "auxPrice": 105.75, "totalQuantity": 2, "outsideRth": False}, "contract": {"conId": contract}})
 
-    client = SimpleNamespace(request_open_orders=AsyncMock(return_value=[
+    client = SimpleNamespace(retained_trade_callbacks_for_client=AsyncMock(return_value=[
         update("DU2", 11, "Submitted"), update("DU1", 12, "Submitted"), update("DU1", 11, "PendingSubmit"),
-    ]), request_completed_orders=AsyncMock(return_value=[update("DU2", 11, "Cancelled")]))
+        update("DU2", 11, "Cancelled"),
+    ]), request_open_orders=AsyncMock(), request_completed_orders=AsyncMock())
     repository = SimpleNamespace(list_close_admission_orders=AsyncMock(return_value=[order]), update_fields=AsyncMock())
     publisher = SimpleNamespace(publish=AsyncMock())
     service = OrderExecutionService(repository, OrdersServiceSettings(enable_status_events=True), publisher=publisher)
     service._ensure_ib_client = AsyncMock(return_value=client)
+    service._guarded_runner_client = client
     scope = dict(symbol="MNQ", account="DU1", adapter_id="ibkr_paper", position_id="opening-1",
                  owner_id="MANUAL", contract_id=11)
     assert (await observe(service, **scope))["confirmed_stop_price"] is None
     repository.update_fields.assert_not_awaited()
     publisher.publish.assert_not_awaited()
-    assert await verify_terminal(client, order) is None
+    assert await verify_terminal(service, order) is None
+    client.request_open_orders.assert_not_awaited()
+    client.request_completed_orders.assert_not_awaited()
 
-    # The amend request has already returned. The later native read should
+    # The amend request has already returned. The later native callback should
     # repair the retained price and update an already open orders page.
     confirmed_order = replace(order, stop_price=105.75)
     repository.update_fields.return_value = confirmed_order
-    client.request_open_orders.return_value = [update("DU1", 11, "PreSubmitted")]
-    client.request_completed_orders.return_value.append(update("DU1", 11, "Filled"))
+    client.retained_trade_callbacks_for_client.return_value = [update("DU1", 11, "PreSubmitted")]
     observation = await observe(service, **scope)
     assert observation["confirmed_stop_price"] == 105.75
     assert observation["confirmed_outside_rth"] is False
@@ -182,7 +186,6 @@ async def test_acknowledgement_requires_contract_and_account_match():
     await observe(service, **scope)
     repository.update_fields.assert_awaited_once()
     publisher.publish.assert_awaited_once()
-    assert (await verify_terminal(client, order)).status == "Filled"
 
     # IBKR can advertise zero/zero counters while arming.
     order = replace(confirmed_order, status=OrderStatus.INACTIVE)
@@ -190,5 +193,7 @@ async def test_acknowledgement_requires_contract_and_account_match():
     service._repository.list_close_admission_orders.return_value = [order, rejected]
     receipt = await observe(service, **scope)
     assert (receipt["id"], receipt["status"], receipt["confirmed_stop_price"]) == (51, "PreSubmitted", 105.75)
-    client.request_open_orders.return_value = []
+    client.retained_trade_callbacks_for_client.return_value = []
     assert (await observe(service, **scope))["status"] == "Unknown"
+    client.retained_trade_callbacks_for_client.return_value = [update("DU1", 11, "Filled")]
+    assert (await verify_terminal(service, order)).status == "Filled"

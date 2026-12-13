@@ -1,4 +1,4 @@
-"""Resume admitted cash-order terminal reconciliation independently of requests."""
+"""Settle admitted cash orders from retained broker callbacks."""
 
 import asyncio
 import logging
@@ -9,7 +9,7 @@ from ati_shared_sdk.common.change_workers import run_change_worker
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.errors import OptionDomainError
 
-from .stock_control import CashControlRepository, reconcile_admitted
+from .stock_control import CashControlRepository, settle_admitted
 from .stock_reflection import CashReflectionRepository
 from .cash_flat import CashFlatRepository
 from .options_store import row
@@ -20,7 +20,7 @@ from ati_shared_sdk.common.options.exposure import ExposureRelease
 LOGGER = logging.getLogger(__name__)
 
 
-class CashOrderReconciler:
+class CashCallbackSettlement:
     def __init__(self, service):
         self.service = service
         self.admission, self.runner = service._exposure_admission, service._guarded_runner_client
@@ -46,7 +46,7 @@ class CashOrderReconciler:
                     "since": datetime.now(timezone.utc).isoformat(),
                 }
             if self._context_wait_logged_at is None or now - self._context_wait_logged_at >= 60:
-                LOGGER.warning("Cash reconciliation WAITING_CONTEXT: BROKER_CONNECTION_UNAVAILABLE; "
+                LOGGER.warning("Cash callback settlement WAITING_CONTEXT: BROKER_CONNECTION_UNAVAILABLE; "
                     "durable work retained until a committed source notification",
                     extra={"reconciliation_state": "WAITING_CONTEXT",
                            "reason_code": "BROKER_CONNECTION_UNAVAILABLE",
@@ -54,7 +54,7 @@ class CashOrderReconciler:
                 self._context_wait_logged_at = now
             return []
         if self.context_wait is not None:
-            LOGGER.info("Cash reconciliation context restored; retrying retained work",
+            LOGGER.info("Cash callback settlement context restored; retrying retained work",
                 extra={"reconciliation_state": "CONTEXT_RESTORED",
                        "previous_reason_code": self.context_wait["reason"]})
             self.context_wait = None
@@ -68,7 +68,7 @@ class CashOrderReconciler:
         through = head['head'] or 0
         completed, failures = [], {}
         async for orders in self.pages(target, through):
-            completed.extend(await self.reconcile_orders(target, orders, failures))
+            completed.extend(await self.settle_orders(target, orders, failures))
         flat = CashFlatRepository(self.admission.repository)
         async for entries in self.pages(target, through, flat=flat):
             await self.release_entries(target, entries, flat, failures)
@@ -85,12 +85,12 @@ class CashOrderReconciler:
                 return
             after = values[-1]
 
-    async def reconcile_orders(self, target, orders, failures):
+    async def settle_orders(self, target, orders, failures):
         completed = []
         for order_id in orders:
             try:
                 previous = await self.service._repository.get_by_id(order_id)
-                await reconcile_admitted(self.admission, order_id, self.runner, target=target)
+                await settle_admitted(self.admission, order_id, self.runner, target=target)
                 retained = await self.admission.repository.get(target, order_id)
                 if retained.get("settlement") is not None or await CashReflectionRepository(self.admission.repository).reflected(target, order_id) is not None:
                     record = await self.service._repository.get_by_id(order_id)
@@ -106,7 +106,7 @@ class CashOrderReconciler:
                 code = exc.code if isinstance(exc, OptionDomainError) else type(exc).__name__
                 failures[order_id] = code
                 if self.last_errors.get(order_id) != code:
-                    LOGGER.warning("Cash terminal reconciliation pending for order %s: %s", order_id, code)
+                    LOGGER.warning("Cash terminal settlement pending for order %s: %s", order_id, code)
         return completed
 
     async def release_entries(self, target, entries, flat, failures):

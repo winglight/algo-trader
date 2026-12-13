@@ -10,7 +10,7 @@ from ati_shared_sdk.common.session_risk import session_calendar
 
 from src.broker_runner.execution_policy import limit_from_quote
 
-from .managed_stop import verify_terminal
+from .managed_stop import retained_stop_callbacks, verify_terminal
 from .models import OrderSource, OrderStatus, OrderType, PositionEffect
 
 
@@ -98,22 +98,22 @@ async def replace_queued_market_close(service, pending):
 
     client = await service._ensure_ib_client()
     working = []
-    for update in await client.request_open_orders():
-        message = update.message or {}
-        order = message.get("order") or {}
-        contract = message.get("contract") or {}
-        if (update.adapter_id != "ibkr_paper" or update.status not in {"PreSubmitted", "Submitted"}
-                or order.get("account") != pending.account or order.get("action") != pending.side.value
-                or order.get("orderType") != "MKT" or order.get("outsideRth") is not False
-                or contract.get("secType") != "STK"
-                or f"conid:{contract.get('conId')}" != pending.contract_fingerprint
-                or service._safe_float(update.filled) != 0 or service._safe_float(update.remaining) != pending.quantity):
+    for record in previous:
+        updates = await retained_stop_callbacks(service, record)
+        if not updates:
+            raise OrderExecutionError("The earlier close is awaiting its native result.")
+        if any(update.status in {"Cancelled", "ApiCancelled", "Filled"} for update in updates):
             continue
-        for record in previous:
-            if (str(update.adapter_order_id) == str(record.adapter_order_id)
-                    and update.adapter_order_ref == record.adapter_order_ref
-                    and order.get("orderRef") == record.client_order_id):
-                working.append(record)
+        latest = updates[0]
+        message = latest.message or {}
+        if (latest.status in {"PreSubmitted", "Submitted"}
+                and (message.get("order") or {}).get("outsideRth") is False
+                and (message.get("contract") or {}).get("secType") == "STK"
+                and service._safe_float(latest.filled) == 0
+                and service._safe_float(latest.remaining) == pending.quantity):
+            working.append(record)
+        else:
+            raise OrderExecutionError("The earlier close has an unresolved native status.")
     if not working:
         return
     if len(working) != 1:
@@ -121,7 +121,7 @@ async def replace_queued_market_close(service, pending):
 
     record = working[0]
     await client.cancel_order(record.adapter_order_id)
-    terminal = await verify_terminal(client, record)
+    terminal = await verify_terminal(service, record)
     if terminal is None or terminal.status not in {"Cancelled", "ApiCancelled"} or service._safe_float(terminal.filled) != 0:
         raise OrderExecutionError("IBKR has not confirmed that the previous close was cancelled without a fill. Refresh the position before retrying.")
     updated = await service._repository.update_fields(

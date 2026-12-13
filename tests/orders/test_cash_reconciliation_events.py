@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from src.orders.stock_reconciliation import CashOrderReconciler
+from src.orders.cash_callback_settlement import CashCallbackSettlement
 from src.orders.service import OrderExecutionService
 from src.orders.config import OrdersServiceSettings
 from tests.orders.test_status_event_dedupe import _build_record
@@ -15,7 +15,7 @@ from tests.orders.test_options_journal_push import Signals, until
 def actor():
     signals = Signals()
     service = N(_exposure_admission=N(repository=N(sessions=None)), _guarded_runner_client=N(), _change_signals=signals)
-    return CashOrderReconciler(service), signals
+    return CashCallbackSettlement(service), signals
 
 
 @pytest.mark.asyncio

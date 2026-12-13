@@ -15,7 +15,7 @@ def unsolicited_trade_update(payload: Mapping[str, Any]) -> bool:
     if not isinstance(message, Mapping):
         return True
     source = str(message.get("source") or "")
-    if source.startswith("poll.") or source in {"reconciliation", "snapshot"}:
+    if source.startswith("poll.") or source in {"reconciliation", "snapshot", "alpaca_reconciliation"}:
         return False
     if source in {"execDetailsEvent", "commissionReportEvent"}:
         request_id = message.get("req_id")
@@ -26,6 +26,7 @@ def unsolicited_trade_update(payload: Mapping[str, Any]) -> bool:
 class TradeUpdateJournal:
     def __init__(self, sessions):
         self.sessions = sessions
+        self.signals = None
 
     async def ensure_schema(self) -> None:
         async with self.sessions() as session:
@@ -44,6 +45,16 @@ class TradeUpdateJournal:
             ) ENGINE=InnoDB""")
             await session.execute("""INSERT IGNORE INTO broker_trade_callback_head
                 (singleton,event_sequence) VALUES (1,0)""")
+            await session.execute("""ALTER TABLE broker_trade_callback
+                ADD COLUMN IF NOT EXISTS client_reference VARCHAR(128) GENERATED ALWAYS AS
+                  (JSON_VALUE(payload,'$.client_order_id')) PERSISTENT,
+                ADD INDEX IF NOT EXISTS ix_trade_callback_client (adapter_id,client_reference,event_sequence)""")
+
+    async def recent_for_client(self, adapter_id: str, client_reference: str):
+        async with self.sessions() as session:
+            return (await session.execute("""SELECT event_sequence,payload,payload_hash,received_at FROM broker_trade_callback
+                WHERE adapter_id=:adapter AND client_reference=:client ORDER BY event_sequence DESC LIMIT 256""",
+                {"adapter": adapter_id, "client": client_reference})).mappings().all()
 
     async def append(self, payload: Mapping[str, Any]) -> int:
         wire = dict(payload)
@@ -60,9 +71,11 @@ class TradeUpdateJournal:
                      target=wire.get("executionTargetId"), hash=fingerprint, payload=data))
             await session.execute("""UPDATE broker_trade_callback_head
                 SET event_sequence=:sequence WHERE singleton=1""", {"sequence": sequence})
+            if self.signals is not None:
+                session.after_commit(lambda: self.signals.notify("runner.trade.callbacks"))
         return sequence
 
-    async def after(self, sequence: int, limit: int = 100) -> list[dict]:
+    async def page(self, sequence: int, limit: int = 100) -> list[dict]:
         if sequence < 0 or not 1 <= limit <= 1000:
             raise ValueError("Invalid broker callback page bounds")
         async with self.sessions() as session:
@@ -73,13 +86,18 @@ class TradeUpdateJournal:
         for row in rows:
             if sha256(row["payload"].encode()).hexdigest() != row["payload_hash"]:
                 raise ValueError("Broker callback payload hash mismatch")
-            payload = json.loads(row["payload"])
-            result.append({"sequence": row["event_sequence"], "payload": payload,
-                           "received_at": row["received_at"]})
+            result.append({"sequence": row["event_sequence"], "json_payload": row["payload"],
+                           "payload_hash": row["payload_hash"]})
         return result
 
 
 async def record_and_publish_trade_update(payload, journal, publish) -> None:
-    if journal is not None and unsolicited_trade_update(payload):
-        await journal.append(payload)
-    await publish("trade_updates", payload)
+    if not unsolicited_trade_update(payload):
+        return
+    if journal is None:
+        await publish("trade_updates", payload)
+        return
+    sequence = await journal.append(payload)
+    native = payload.get("message")
+    note = dict(native) if isinstance(native, Mapping) else {}
+    await publish("trade_updates", {**payload, "message": {**note, "runner_callback_sequence": sequence}})

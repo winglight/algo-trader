@@ -47,7 +47,6 @@ from src.broker_runner.options_calendar_rules import BrokerCalendarRules
 from src.broker_runner.options_lifecycle import OptionLifecycleArchive
 from src.broker_runner.underlying_reference_store import UnderlyingReferenceStore
 from src.broker_runner.options_normalization import RunnerOptionNormalizer
-from src.broker_runner.options_backfill import RunnerOptionActivityBackfill
 from src.broker_runner.options_activity_interpretation import RunnerOptionActivityInterpreter
 from src.broker_runner.options_activity_worker import RunnerOptionActivityWorker
 from src.broker_runner.options_context_repository import OptionContextRepository
@@ -899,12 +898,12 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             if redis_manager is not None:
                 from ati_shared_sdk.common.change_signals import ChangeSignals
                 app.state.option_journal.signals = ChangeSignals(redis_manager)
+                app.state.trade_update_journal.signals = app.state.option_journal.signals
                 app.state.option_journal.signals.notify('runner.options.journal')
                 app.state.option_journal.signals.notify('runner.options.context')
             app.state.option_lifecycle_archive = OptionLifecycleArchive(create_session_factory(database_engine))
             app.state.underlying_reference_store = UnderlyingReferenceStore(create_session_factory(database_engine))
             await app.state.underlying_reference_store.initialize()
-            app.state.option_activity_backfill = RunnerOptionActivityBackfill(app.state.option_journal)
             app.state.option_activity_interpreter = RunnerOptionActivityInterpreter(app.state.option_journal)
         if database_engine is not None and broker_account_profile_service is not None:
             option_selection = RedisActiveAdapterSelectionStore(redis_manager, settings.active_adapter_redis_key)
@@ -936,7 +935,8 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             dispatch = GuardedStockDispatch(StockDispatchRepository(create_session_factory(database_engine)),
                 app.state.option_context, orders=None, risk=None)
             app.state.stock_dispatch_service = dispatch
-            app.state.stock_control_service = GuardedStockControl(dispatch, StockControlRepository(create_session_factory(database_engine)))
+            app.state.stock_control_service = GuardedStockControl(dispatch,
+                StockControlRepository(create_session_factory(database_engine)), app.state.trade_update_journal)
             async def option_trading_gate(profile_id, adapter_id):
                 from .trading_gate import check_option_trading_gate
                 await check_option_trading_gate(redis_manager, broker_account_profile_service.repository,
@@ -1060,7 +1060,6 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             if app.state.underlying_reference_store is not None:
                 await app.state.underlying_reference_store.aclose()
                 app.state.underlying_reference_store = None
-            app.state.option_activity_backfill = None
             app.state.option_activity_interpreter = None
             if app.state.option_context is not None:
                 try:
@@ -1110,7 +1109,6 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
     app.state.option_journal = None
     app.state.option_lifecycle_archive = None
     app.state.underlying_reference_store = None
-    app.state.option_activity_backfill = None
     app.state.option_activity_interpreter = None
     app.state.options_service_auth = OptionServiceAuth.from_json(env_map.get("ATI_OPTIONS_SERVICE_TOKENS"))
     from .options_references import configured_collector

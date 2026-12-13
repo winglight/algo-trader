@@ -117,7 +117,7 @@ def managed_stop_snapshot():
     snapshot = TradeUpdate(adapter_id="ibkr_paper", adapter_order_id="42", adapter_order_ref="321",
                            client_order_id="stp-owned", status="PreSubmitted", filled=0, remaining=1,
                            event_time=datetime.now(timezone.utc), message={
-        "source": "poll.open_orders",
+        "source": "orderStatusEvent",
         "order": {"orderId": 42, "permId": 321, "orderRef": "stp-owned", "account": "DU123",
                   "orderType": "STP", "action": "BUY"},
         "contract": {"secType": "FUT", "conId": 123},
@@ -156,10 +156,11 @@ async def test_managed_stop_reclaims_wrongly_bound_id_before_cancelling(tmp_path
         client_order_id="rejected-close", adapter_order_id="42", adapter_order_ref=None,
     ))
     stop = await repo.create(replace(stop, id=None))
-    completed = replace(snapshot, status="Cancelled", adapter_order_id=None, remaining=0)
-    broker = N(request_open_orders=AsyncMock(return_value=[snapshot]), cancel_order=AsyncMock(),
-               request_completed_orders=AsyncMock(return_value=[completed]))
-    service = OrderExecutionService(repo, OrdersServiceSettings(), ib_client_factory=lambda: broker)
+    completed = replace(snapshot, status="Cancelled", remaining=0)
+    broker = N(request_open_orders=AsyncMock(), cancel_order=AsyncMock(), request_completed_orders=AsyncMock(),
+               retained_trade_callbacks_for_client=AsyncMock(side_effect=[[snapshot], [completed]]))
+    service = OrderExecutionService(repo, OrdersServiceSettings(), ib_client_factory=lambda: broker,
+                                    guarded_runner_client=broker)
 
     if conflict == "wrong_reference":
         snapshot.message["order"]["orderRef"] = "other-stop"
@@ -179,6 +180,8 @@ async def test_managed_stop_reclaims_wrongly_bound_id_before_cancelling(tmp_path
             await service.cancel_order(stop.id, wait_for_identifier=False)
 
     rejected = await repo.get_by_id(rejected.id)
+    broker.request_open_orders.assert_not_awaited()
+    broker.request_completed_orders.assert_not_awaited()
     assert rejected.status is OrderStatus.REJECTED
     if conflict is None:
         assert rejected.adapter_order_id is None and rejected.broker_order_id is None

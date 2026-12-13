@@ -239,37 +239,18 @@ class ExposureService:
         require(stored is not None, "RESERVATION_NOT_FOUND", "Reservation is not in this account.")
         self.wire(stored, target)
         require(stored["status"] in {"COMMITTED", "REFLECTED"} and stored["bound_legacy_order_id"] is not None
-                and self.terminal_orders is not None and self.account is not None,
-                "EXPOSURE_UNRESOLVED", "Reflection requires Orders and independent Account evidence.")
+                and self.terminal_orders is not None,
+                "EXPOSURE_UNRESOLVED", "Cash settlement requires retained Orders evidence.")
         query = StockTerminalQuery(context=target, order_id=int(stored["bound_legacy_order_id"]),
             reservation_id=reservation_id, evidence_ref=request.orders_evidence_ref)
         filled = StockReflectionEvidence.model_validate((await self.terminal_orders.exposure_reflection(query)).model_dump(mode="json"))
         require(filled.query == query and filled.order_payload_hash == stored["order_payload_hash"],
                 "EXPOSURE_TERMINAL_INVALID", "Orders reflected another admitted order.")
-        evidence = AccountEvidenceSnapshot.model_validate((await self.account.snapshot(target, refresh=True)).model_dump(mode="json"))
-        require(evidence.observation.execution_target == target, 'EXECUTION_TARGET_CHANGED', 'Reflection Account context changed.')
-        delivery = None
-        if stored['source_claim']['estimation_source'] == 'delivery-owned-close-v1':
-            delivery = await self.reduction(AccountExposureClaim.model_validate(stored['source_claim']), stored['order_payload_hash'], query.order_id)
-            require_delivery_account(evidence, delivery, now=self.repository.clock(), inventory=False)
-        else:
-            require(evidence.complete, "ACCOUNT_RECONCILIATION_REQUIRED", "Reflection requires a complete independent Account checkpoint.")
-        require(utc_datetime(evidence.observation.as_of) >= utc_datetime(filled.native_evidence.state.observed_at),
-                "ACCOUNT_CHECKPOINT_CHANGED", "Account must observe funds after the native terminal order.")
-        filled.require_account_executions(evidence.observation)
-        # Account refresh may take time. Revalidate Orders' exact same retained
-        # executions before the budget transaction, without trusting caller flags.
-        current = StockReflectionEvidence.model_validate((await self.terminal_orders.exposure_reflection(query)).model_dump(mode="json"))
-        require(current.query == filled.query and current.fills == filled.fills and current.native_evidence == filled.native_evidence,
-                "EXPOSURE_FILLS_INVALID", "Orders financial evidence changed during Account refresh.")
         async def execute(repo):
-            require(utc_datetime(current.checked_at) <= repo.clock() < utc_datetime(current.checked_at) + timedelta(seconds=2),
-                    "EXPOSURE_TERMINAL_EXPIRED", "Orders reflection proof expired before reconciliation.")
-            await repo.refresh_account(evidence)
-            result = await repo.mark_reflected(scope, reservation_id, expected_version=request.expected_version,
-                account_checkpoint=evidence.checkpoint, evidence_ref=query.evidence_ref,
-                reflection_evidence=dict(orders=current.model_dump(mode="json"), account=evidence.model_dump(mode="json")),
-                delivery_evidence=delivery)
+            require(utc_datetime(filled.checked_at) <= repo.clock() < utc_datetime(filled.checked_at) + timedelta(seconds=2),
+                    "EXPOSURE_TERMINAL_EXPIRED", "Orders' retained cash proof expired before settlement.")
+            result = await repo.reflect_cash_from_callbacks(scope, reservation_id,
+                expected_version=request.expected_version, proof=filled)
             return self.wire(result, target)
         return await self.repository.public_command(scope, request.command_id, "REFLECT", body, execute)
 

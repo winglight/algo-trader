@@ -51,7 +51,7 @@ from src.orders.options_groups import OptionOrderGroupRepository
 from src.orders.options_group_service import OptionGroupService
 from src.orders.routes.exposure_dispatch import router as orders_router
 from src.orders.service import OrderExecutionService, OrderExecutionError
-from src.orders.stock_reconciliation import CashOrderReconciler
+from src.orders.cash_callback_settlement import CashCallbackSettlement
 from src.orders.stock_reflection import CashReflectionRepository
 from src.orders.models import OrderFillRecord
 from src.risk_service.routes.exposure import dispatch_router as risk_router, activation_router
@@ -348,7 +348,7 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                 with pytest.raises(OrderExecutionError, match="EXPOSURE_UNRESOLVED"):
                     await service._cancel_record(await service._repository.get_by_id(env.order.id))
                 assert (await env.client.get(retained["reservation_id"], env.target)).status == "COMMITTED"
-                worker = CashOrderReconciler(service)
+                worker = CashCallbackSettlement(service)
                 assert await worker.tick() == []  # DELETE acceptance has no release authority.
                 # The native order completes while cancellation is pending.
                 # Its actual fill must reach Orders before cash reflection.
@@ -382,7 +382,7 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                 assert completed.status == OrderStatus.FILLED and completed.remaining_quantity == 0
                 reflection = CashReflectionRepository(env.dispatch_repo)
                 assert (await reflection.reflected(env.target, env.order.id)).status == "REFLECTED"
-                restarted = CashOrderReconciler(service)
+                restarted = CashCallbackSettlement(service)
                 assert await restarted.tick() == []  # Persistent settlement removes completed work.
                 reflected = await env.client.get(retained["reservation_id"], env.target)
                 assert reflected.status == "REFLECTED" and reflected.remaining_bp_cash == "0"
@@ -475,7 +475,7 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                     active_risk = (await session.execute("SELECT COALESCE(SUM(held_risk_cash),0) AS risk FROM account_exposure_claims WHERE account_key=:key AND status IN ('HELD','COMMITTED','REFLECTED')", {"key": env.scope.key})).mappings().one()
                     assert active_risk["risk"] == 0
                 assert not worker.last_errors
-                assert await CashOrderReconciler(service).tick() == []
+                assert await CashCallbackSettlement(service).tick() == []
                 assert (await env.client.get(retained["reservation_id"], env.target)).resource_version == flat_receipt.resource_version
                 service._broker_manifest_cache = asdict(native_adapter.manifest())
                 from tests.orders.delivery_close_main_flow import delivery_exit_main_flow

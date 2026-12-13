@@ -552,6 +552,12 @@ def create_app(
             resources.option_group_repository or OptionOrderGroupRepository(option_sessions),
             guard=resources.option_context_guard, risk=option_risk,
             runner=option_runner_client or getattr(resources.option_context_guard, "client", None), signals=option_changes)
+        if resources.redis_manager is not None and option_auth.outbound_token('orders'):
+            from ati_shared_sdk.common.options.intraday_paper import PaperEntryAuthorityClient
+            options_resolver = ServiceConfigResolver('options', discovery=RedisServiceDiscovery(resources.redis_manager))
+            app.state.option_paper_authority_client = PaperEntryAuthorityClient('', service_token=option_auth.outbound_token('orders'),
+                timeout=2, base_url_resolver=options_resolver.endpoint.resolve)
+            app.state.option_group_service.paper_authority = app.state.option_paper_authority_client
         app.state.option_emergency_service = OptionEmergencyService(app.state.option_group_service,
             ownership=app.state.option_ownership_service, terminal=app.state.option_terminal_service,
             collector=app.state.option_journal_collector, market=option_market, signals=option_changes,
@@ -663,11 +669,20 @@ def create_app(
         app.state.ib_client_supervisor = resources.ib_client_supervisor
         app.state.publisher = publisher_obj
 
+        callback_inbox = None
+        if database_engine is not None and option_changes is not None and option_runner_client is not None:
+            from .callback_inbox import CallbackInbox
+            callback_inbox = CallbackInbox(option_sessions, option_runner_client,
+                service.apply_retained_trade_callback, option_changes)
+            await callback_inbox.ensure_schema()
+            service._retained_callback_delivery = True
         await service.startup()
+        if callback_inbox is not None:
+            background_tasks.append(asyncio.create_task(callback_inbox.run(), name="orders.retained-broker-callbacks"))
         if exposure_admission is not None:
-            from .stock_reconciliation import CashOrderReconciler
-            app.state.cash_order_reconciler = CashOrderReconciler(service)
-            background_tasks.append(asyncio.create_task(app.state.cash_order_reconciler.run(), name="orders.cash-reconciliation"))
+            from .cash_callback_settlement import CashCallbackSettlement
+            app.state.cash_callback_settlement = CashCallbackSettlement(service)
+            background_tasks.append(asyncio.create_task(app.state.cash_callback_settlement.run(), name="orders.cash-callback-settlement"))
         background_tasks.append(
             asyncio.create_task(
                 _backfill_trade_attributions(service),
@@ -686,6 +701,8 @@ def create_app(
             if background_tasks:
                 await asyncio.gather(*background_tasks, return_exceptions=True)
             await service.shutdown()
+            if (paper_client := getattr(app.state, 'option_paper_authority_client', None)) is not None:
+                await paper_client.aclose()
             if option_changes is not None:
                 await option_changes.close()
             app.state.option_journal_collector = None
@@ -693,7 +710,7 @@ def create_app(
             app.state.option_terminal_service = None
             app.state.option_emergency_service = None
             app.state.option_group_service = None
-            app.state.cash_order_reconciler = None
+            app.state.cash_callback_settlement = None
             app.state.exposure_dispatch_repository = None
             app.state.exposure_dispatch_guard = None
             if option_guard_client is not None:
@@ -740,7 +757,7 @@ def create_app(
     app.state.options_service_auth = option_auth
     app.state.option_dispatch_enabled = env_map.get("ORDERS_OPTIONS_DISPATCH_ENABLED", "").lower() in _TRUTHY
     app.state.option_dispatch_tasks = []
-    app.state.cash_order_reconciler = None
+    app.state.cash_callback_settlement = None
     app.state.exposure_dispatch_repository = getattr(resources.exposure_admission, "repository", None)
     app.state.exposure_dispatch_guard = resources.option_context_guard
     app.state.option_journal_collector = resources.option_journal_collector
