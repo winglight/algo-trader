@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from ati_shared_sdk.common.orders import OrderSide
+from ati_shared_sdk.common.orders import OrderSide, OrderStatus
 from src.orders.config import OrdersServiceSettings
 from src.orders.models import OrderRecord, OrderType, PositionEffect
 from src.orders.service import (
@@ -489,3 +489,57 @@ async def test_perpetual_admission_does_not_read_undeclared_funding_history() ->
     })
 
     assert prepared == {"fundingEntries": [], "fundingLedgerCoverage": "unavailable"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("status", "quantity", "expected"), [
+    ("CANCELLED", "0.4", "Cancelled"),
+    ("EXPIRED", "0.4", "Cancelled"),
+    ("FILLED", "1", "Filled"),
+    ("SUBMITTED", "0", "Submitted"),
+])
+async def test_perpetual_cancel_projects_only_the_native_terminal_result(status, quantity, expected):
+    class CancelClient(_Client):
+        async def cancel_order_v2(self, payload):
+            return {
+                "schemaVersion": "broker-order-update.v2",
+                "identity": {
+                    "schemaVersion": "broker-order-identity.v2",
+                    "executionTargetId": TARGET_ID,
+                    "brokerOrderId": "perpetual-order-1",
+                },
+                "commandId": payload["commandId"],
+                "clientOrderId": "client-1",
+                "instrumentId": INSTRUMENT_ID,
+                "status": status,
+                "cumulativeFilledDecimal": quantity,
+                "remainingDecimal": "0" if status == "FILLED" else "1",
+                "averageFillPriceDecimal": "59800" if quantity != "0" else None,
+                "eventTime": _time(),
+                "availableAt": _time(),
+            }
+
+    class CancelRepo(_Repository):
+        async def aggregate_fill_metrics(self, _order_id):
+            return None
+
+    repo = CancelRepo()
+    record = await repo.create(OrderRecord(
+        symbol="BTC/USDT:USDT", side=OrderSide.BUY, status=OrderStatus.SUBMITTED,
+        adapter_id="ccxt_crypto", adapter_order_id="perpetual-order-1",
+        quantity=1.0, remaining_quantity=1.0, asset_class="CRYPTO_PERPETUAL",
+        execution_target_id=TARGET_ID, instrument_id=INSTRUMENT_ID,
+    ))
+    service = OrderExecutionService(
+        repository=repo, settings=OrdersServiceSettings(), ib_client_factory=CancelClient,
+    )
+    if status == "SUBMITTED":
+        with pytest.raises(OrderExecutionError, match="awaits its terminal callback"):
+            await service._cancel_record(record)
+        assert record.remaining_quantity == 1.0
+    else:
+        await service._cancel_record(record)
+        assert record.remaining_quantity == 0.0
+        assert record.filled_quantity == float(quantity)
+        assert record.avg_fill_price == 59800
+    assert record.status.value == expected

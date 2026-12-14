@@ -10862,6 +10862,7 @@ class OrderExecutionService:
 
         client = await self._ensure_ib_client()
         native_terminal = None
+        crypto_terminal = None
         try:
             if is_crypto_v2:
                 method = getattr(client, "cancel_order_v2", None)
@@ -10898,9 +10899,9 @@ class OrderExecutionService:
                         "Broker V2 cancel acknowledgement target mismatch"
                     )
                 if update.status not in {"CANCELLED", "FILLED", "EXPIRED"}:
-                    raise OrderExecutionError(
-                        "Broker V2 cancellation is pending reconciliation"
-                    )
+                    raise OrderExecutionError("Broker V2 cancellation awaits its terminal callback")
+                crypto_terminal = update
+                event_time = datetime.fromisoformat(update.event_time.replace("Z", "+00:00"))
             else:
                 if not managed:
                     await client.cancel_order(identifier)
@@ -10921,12 +10922,17 @@ class OrderExecutionService:
             order = refreshed_order
         if order.adapter_id == 'alpaca_paper' and not managed:
             return order  # The cancel response acknowledges the request. The stream supplies the terminal state.
+        native_metadata = (order.adapter_metadata or {}).get("native")
+        if isinstance(native_metadata, Mapping) and native_metadata.get("executionMode") == "provider_api":
+            return order  # A ProjectX HTTP acknowledgement awaits its terminal User Hub update.
 
         aggregated = await self._repository.aggregate_fill_metrics(order.id)
         tolerance = 1e-9
         fill_total = self._safe_float(order.filled_quantity) or 0.0
         if native_terminal is not None:
             fill_total = max(fill_total, self._safe_float(native_terminal.filled) or 0.0)
+        if crypto_terminal is not None:
+            fill_total = max(fill_total, float(crypto_terminal.cumulative_filled_decimal))
         if aggregated:
             aggregated_fill = self._safe_float(aggregated.get("filled_quantity"))
             if aggregated_fill is not None:
@@ -10935,7 +10941,12 @@ class OrderExecutionService:
         is_effectively_filled = fill_total > tolerance and (
             quantity_total is None or fill_total >= max(quantity_total - tolerance, 0.0)
         )
-        if is_effectively_filled or (native_terminal is not None and native_terminal.status == "Filled"):
+        if (
+            is_effectively_filled
+            or order.status == OrderStatus.FILLED
+            or (native_terminal is not None and native_terminal.status == "Filled")
+            or (crypto_terminal is not None and crypto_terminal.status == "FILLED")
+        ):
             updates: dict[str, Any] = {
                 "status": OrderStatus.FILLED,
                 "filled_quantity": fill_total,
@@ -10947,6 +10958,13 @@ class OrderExecutionService:
                 updates["filled_quantity"] = fill_total
             if reason:
                 updates["rejection_reason"] = reason
+        if crypto_terminal is not None:
+            updates["filled_quantity"] = fill_total
+            updates["remaining_quantity"] = 0.0
+            if crypto_terminal.average_fill_price_decimal is not None and fill_total == float(
+                crypto_terminal.cumulative_filled_decimal
+            ):
+                updates["avg_fill_price"] = float(crypto_terminal.average_fill_price_decimal)
         merged_notes = self._merge_notes(order.notes, reason)
         if merged_notes is not None and merged_notes != (order.notes or "").strip():
             updates["notes"] = merged_notes
