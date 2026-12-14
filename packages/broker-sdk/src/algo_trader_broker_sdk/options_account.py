@@ -250,6 +250,7 @@ class OptionAccountState(OptionDTO):
     cash_executions: tuple[NativeCashExecution, ...] | None = field(default=None, metadata={"omit_if_none": True})
     stock_inventory: NativeStockInventory | None = field(default=None, metadata={"omit_if_none": True})
     advisory_quality_reasons: tuple[str, ...] | None = field(default=None, metadata={"omit_if_none": True})
+    result_source: Literal["ALPACA_TRADE_UPDATES"] | None = field(default=None, metadata={"omit_if_none": True})
 
     def __post_init__(self):
         OptionDTO.__post_init__(self)
@@ -261,6 +262,9 @@ class OptionAccountState(OptionDTO):
             decimal_wire(self.option_buying_power)
         check(self.bp_semantics != "UNKNOWN" or self.option_buying_power is None, "Unknown native buying power cannot produce option BP")
         check(timestamp(self.observed_at) <= timestamp(self.received_at), "Account received before broker observation")
+        if self.result_source == 'ALPACA_TRADE_UPDATES':
+            check(not any((self.positions_complete, self.orders_complete, self.executions_complete,
+                          self.lifecycle_complete, self.fees_complete)), 'Alpaca equity trading updates have no complete account snapshot')
         check(1 <= len(self.raw_buying_power) <= 100 and len({item.name for item in self.raw_buying_power}) == len(self.raw_buying_power), "Native BP fields must be present and unique")
         for rows in (self.positions, self.unresolved_positions, self.open_order_refs, self.activities, self.fees):
             check(len(rows) <= 10000, "Account evidence exceeds batch limit")

@@ -1,4 +1,4 @@
-"""Alpaca-specific native exercise and assignment revision state."""
+"""Resolve native Alpaca callback positions using retained contract metadata."""
 from ..base import OptionHostExtension
 
 
@@ -6,5 +6,6 @@ class AlpacaOptionHostExtension(OptionHostExtension):
     provider_id = 'ALPACA'
 
     def read_kwargs(self, archive, scope, method, resolve_contract):
-        from .options_lifecycle_revisions import LifecycleRevisions
-        return dict(lifecycle_state=LifecycleRevisions(archive.sessions,scope))
+        if method == 'option_account_state':
+            return {'resolve_contract': resolve_contract}
+        return {}

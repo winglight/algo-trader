@@ -49,7 +49,9 @@ class RunnerAccountEvidence:
             page = await self.client.option_lifecycle_events(ActivityQuery(**scope, since=None, cursor=cursor, limit=200))
             events.extend(lifecycle_evidence(page.events))
             if not page.next_cursor:
-                return events, bool(set(page.unresolved_refs) & {'IB_FLEX_PENDING', 'IB_FLEX_UNAVAILABLE'})
+                return events, bool(set(page.unresolved_refs) & {
+                    'IB_FLEX_PENDING', 'IB_FLEX_UNAVAILABLE', 'ALPACA_LIFECYCLE_STREAM_UNAVAILABLE',
+                })
             require(page.next_cursor != cursor, 'LIFECYCLE_CURSOR_INVALID', 'Broker activity cursor repeated.')
             cursor = page.next_cursor
         raise OptionDomainError('LIFECYCLE_ACTIVITY_LIMIT', 'Broker option activity exceeded the bounded collection.')
@@ -71,9 +73,7 @@ class RunnerAccountEvidence:
         # Wait before collecting financial facts. Concurrent qualification may
         # legitimately take longer than five seconds; the evidence's separate
         # five-second age limit still starts at its original native capture.
-        # Alpaca reads retain immutable contract identities and verify the
-        # connection again at completion. Its activity HTTP capture must not
-        # hold up independent quote reads behind the shared IBKR catalog lock.
+        # Alpaca projects the callback and retained qualification directly.
         coordination = (nullcontext() if target.broker == "ALPACA" else
             option_catalog_lock(account_key(target), target.profile_id, target.expected_generation, wait_seconds=30))
         async with coordination:
@@ -118,6 +118,7 @@ class RunnerAccountEvidence:
             positions_complete=result.positions_complete, orders_complete=result.orders_complete,
             executions_complete=result.executions_complete, lifecycle_complete=result.lifecycle_complete,
             quality_reasons=sorted(reasons),
+            result_source=result.result_source,
             advisory_quality_reasons=list(result.advisory_quality_reasons) if result.advisory_quality_reasons is not None else None, fees=[AccountFeeEvidence.model_validate(dataclass_to_payload(item)) for item in result.fees],
             fees_complete=result.fees_complete, fee_quality_reasons=list(result.fee_quality_reasons),
             cash_executions=[CashExecutionEvidence.model_validate(dataclass_to_payload(item)) for item in result.cash_executions or ()],
