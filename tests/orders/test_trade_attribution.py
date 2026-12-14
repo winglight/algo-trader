@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from datetime import datetime, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -53,6 +56,29 @@ def test_short_close_order_is_linked_to_latest_short_entry() -> None:
     assert len(attribution.entry_links) == 1
     assert attribution.entry_links[0].order_id == "5350"
     assert attribution.entry_links[0].quantity == 1.0
+
+
+@pytest.mark.asyncio
+async def test_exit_cleanup_uses_owned_orders_and_requires_a_terminal_result() -> None:
+    matched = OrderRecord(id=1, adapter_id='ibkr_paper', adapter_order_id='native-1', symbol='MNQ',
+        account='DU1', side=OrderSide.BUY, status=OrderStatus.SUBMITTED, sec_type='FUT',
+        position_effect=PositionEffect.CLOSE, contract_fingerprint='conid:770561201')
+    repository = SimpleNamespace(list_open_orders=AsyncMock(return_value=[matched,
+        replace(matched, id=2, account='DU2'), replace(matched, id=3, adapter_id='other'),
+        replace(matched, id=4, side=OrderSide.SELL), replace(matched, id=5, contract_fingerprint='conid:99'),
+        replace(matched, id=6, metrics_owner_id='delivery:separate-lot'), replace(matched, id=7, sec_type='OPT')]))
+    service = OrderExecutionService(repository=repository, settings=OrdersServiceSettings())
+    service._active_adapter_identity = AsyncMock(return_value=('ibkr_paper', 'PAPER'))
+    service._cancel_record = AsyncMock(side_effect=[matched, replace(matched, status=OrderStatus.API_CANCELLED)])
+    service._ensure_ib_client = AsyncMock(side_effect=AssertionError('Unexpected broker result read'))
+
+    scope = dict(symbol='MNQ', account='DU1', side=OrderSide.BUY, contract_id=770561201)
+    pending = await service.cancel_matching_broker_exit_orders(**scope)
+    assert pending.cancelled == 0 and pending.failed == [('native-1', 'exit_cancellation_unconfirmed')]
+    terminal = await service.cancel_matching_broker_exit_orders(**scope)
+    assert terminal.cancelled == 1 and terminal.failed == []
+    assert [call.args[0].id for call in service._cancel_record.await_args_list] == [1, 1]
+    service._ensure_ib_client.assert_not_awaited()
 
 
 @pytest.mark.asyncio

@@ -1,7 +1,6 @@
-"""Missing auxiliary cash history must never become positive release evidence."""
+"""Cash settlement and release depend only on retained order and execution callbacks."""
 
 import asyncio
-from copy import deepcopy
 from dataclasses import asdict
 from datetime import timedelta
 from types import SimpleNamespace
@@ -10,8 +9,6 @@ from unittest.mock import AsyncMock
 import pytest
 
 from algo_trader_broker_sdk.cash_control import CashOrderState
-from ati_shared_sdk.common.options.account_client import AccountEvidenceSnapshot
-from ati_shared_sdk.common.options.account_evidence import CashExecutionEvidence, reconcile_account
 from ati_shared_sdk.common.options.canonical import digest, utc_datetime, utc_string
 from ati_shared_sdk.common.options.cash_reduction import (
     CashCloseLot, CashCloseSettlement, CashFlatEvidence, CashFlatQuery, CashReductionAllocation,
@@ -25,13 +22,11 @@ from ati_shared_sdk.common.options.stock_control import (
     StockReflectionEvidence, StockTerminalQuery,
 )
 from src.risk_service.exposure_service import ExposureService
-from tests.account.test_options_repository_mariadb import copy, evidence
 
 
 NOW = utc_datetime("2026-10-26T14:00:00Z")
 TARGET = ExecutionTarget(broker="ALPACA", environment="PAPER", account_id="fixture-account",
                          profile_id="fixture-profile", expected_generation=1)
-MISSING_DETAIL = "CASH_EXECUTION_ORDER_DETAIL_UNAVAILABLE"
 
 
 def reflection(order_id, side):
@@ -59,33 +54,7 @@ def reflection(order_id, side):
         fills=fills, checked_at=utc_string(NOW))
 
 
-def booked(proof):
-    state, fill = proof.native_evidence.state, proof.fills[0]
-    return CashExecutionEvidence(source="broker-activities", activity_id=f"activity-{fill.fill_id}",
-        execution_id=fill.broker_execution_id, broker_order_id=state.broker_order_id,
-        instrument_id=state.query.instrument_id, symbol=state.query.symbol, side=state.query.side,
-        quantity=fill.quantity, price=fill.price, currency=fill.currency, effective_at=state.observed_at,
-        activity_ref=digest(f"activity-{fill.fill_id}"), order_ref=state.raw_hash)
-
-
-def account_snapshot(executions):
-    observation, ownership, capabilities = evidence(TARGET, NOW)
-    # This is a complete current account checkpoint with bounded history and an
-    # explicit advisory. Neither completeness nor terminal orders prove a fill.
-    observation = copy(observation, cash_executions=executions, executions_complete=False,
-        quality_reasons=[MISSING_DETAIL], advisory_quality_reasons=[MISSING_DETAIL])
-    reconciled = reconcile_account(observation, ownership)
-    snapshot = AccountEvidenceSnapshot(**{**reconciled.model_dump(mode="json"),
-        "capabilities": capabilities, "account_sequence": 1, "recorded_at": utc_string(NOW),
-        "checkpoint": digest(dict(evidence=reconciled.checkpoint,
-            capabilities=capabilities.model_dump(mode="json"), account_sequence=1,
-            blocking_reasons=reconciled.blocking_reasons))})
-    assert snapshot.complete and snapshot.observation.positions
-    assert not snapshot.observation.executions_complete
-    return snapshot
-
-
-def service_for(entry, snapshot, *, status):
+def service_for(entry, *, status):
     claim = AccountExposureClaim(execution_target=TARGET, owner_domain="LEGACY", owner_id="strategy",
         command_id="reserve-entry", opening_or_reducing="OPENING", required_cash="22",
         required_buying_power="22", incremental_max_loss_cash="22",
@@ -96,67 +65,61 @@ def service_for(entry, snapshot, *, status):
         reservation_id=entry.query.reservation_id, owner_domain=claim.owner_domain, owner_id=claim.owner_id,
         command_id=claim.command_id, claim_hash=entry.native_evidence.command.original.intent.claim_hash,
         status=status, held_bp_cash="22", held_risk_cash="22",
-        remaining_bp_cash="22" if status == "COMMITTED" else "0", bound_order_group_id=None,
+        remaining_bp_cash="22", bound_order_group_id=None,
         bound_legacy_order_id=str(entry.query.order_id), account_checkpoint=digest("before"),
         created_at=utc_string(NOW), expires_at=None, resource_version=2,
         order_payload_hash=entry.order_payload_hash, source_claim=claim.model_dump(mode="json"))
+    async def execute(scope, command_id, operation, body, action):
+        return await action(repository)
+
     repository = SimpleNamespace(clock=lambda: NOW, command_receipt=AsyncMock(return_value=None),
-        get=AsyncMock(return_value=row), public_command=AsyncMock(), refresh_account=AsyncMock(),
-        mark_reflected=AsyncMock(), release=AsyncMock())
-    account = SimpleNamespace(snapshot=AsyncMock(return_value=snapshot))
+        get=AsyncMock(return_value=row), public_command=AsyncMock(side_effect=execute),
+        reflect_cash_from_callbacks=AsyncMock(), release=AsyncMock())
+    account = SimpleNamespace(snapshot=AsyncMock(side_effect=AssertionError("Cash settlement queried Account")))
     service = ExposureService(repository, account=account, certified_sources={})
     service.terminal_orders = SimpleNamespace(exposure_reflection=AsyncMock(return_value=entry),
                                               cash_flat=AsyncMock())
     return service, repository, row
 
 
-def assert_no_mutation(repository, row, original):
-    assert row == original
-    repository.public_command.assert_not_awaited()
-    repository.refresh_account.assert_not_awaited()
-    repository.mark_reflected.assert_not_awaited()
-    repository.release.assert_not_awaited()
-
-
-@pytest.mark.parametrize("unrelated_booked", [False, True])
-def test_missing_cash_activity_keeps_committed_buying_power_and_risk(unrelated_booked):
+def test_cash_callback_settlement_preserves_original_hold_without_account_reads():
     async def scenario():
         entry = reflection(1, "BUY")
-        snapshot = account_snapshot([booked(reflection(3, "BUY"))] if unrelated_booked else [])
-        service, repository, row = service_for(entry, snapshot, status="COMMITTED")
-        original = deepcopy(row)
-        request = ExposureReflect(context=TARGET, command_id="reflect", expected_version=2,
-                                  orders_evidence_ref=entry.query.evidence_ref)
-        with pytest.raises(OptionDomainError, match="ACCOUNT_EXECUTIONS_UNREFLECTED"):
-            await service.reflect(entry.query.reservation_id, request)
-        service.account.snapshot.assert_awaited_once_with(TARGET, refresh=True)
-        assert_no_mutation(repository, row, original)
-        assert row["status"] == "COMMITTED" and row["remaining_bp_cash"] == row["held_risk_cash"] == "22"
-    asyncio.run(scenario())
+        service, repository, row = service_for(entry, status="COMMITTED")
+        reflected = {**row, "status": "REFLECTED", "resource_version": 3}
+        repository.reflect_cash_from_callbacks.return_value = reflected
 
-
-def test_unrelated_missing_detail_does_not_block_independently_booked_reflection():
-    async def scenario():
-        entry = reflection(1, "BUY")
-        snapshot = account_snapshot([booked(entry)])
-        service, repository, row = service_for(entry, snapshot, status="COMMITTED")
-        reflected = {**row, "status": "REFLECTED", "remaining_bp_cash": "0", "resource_version": 3}
-        repository.mark_reflected.return_value = reflected
-        async def execute(scope, command_id, operation, body, action):
-            return await action(repository)
-        repository.public_command.side_effect = execute
         result = await service.reflect(entry.query.reservation_id,
             ExposureReflect(context=TARGET, command_id="reflect", expected_version=2,
                             orders_evidence_ref=entry.query.evidence_ref))
-        assert result["status"] == "REFLECTED" and result["held_risk_cash"] == "22"
-        repository.mark_reflected.assert_awaited_once()
-        repository.refresh_account.assert_awaited_once_with(snapshot)
+
+        assert result["status"] == "REFLECTED"
+        assert result["remaining_bp_cash"] == result["held_risk_cash"] == "22"
+        repository.reflect_cash_from_callbacks.assert_awaited_once_with(
+            service.scope(TARGET), entry.query.reservation_id, expected_version=2, proof=entry)
         repository.release.assert_not_awaited()
+        service.account.snapshot.assert_not_awaited()
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("missing_side", ["BUY", "SELL", "BOTH"])
-def test_owned_cash_flat_rejects_missing_buy_or_sell_activity(missing_side):
+def test_missing_retained_entry_proof_leaves_reservation_untouched():
+    async def scenario():
+        entry = reflection(1, "BUY")
+        service, repository, _ = service_for(entry, status="COMMITTED")
+        service.terminal_orders.exposure_reflection.return_value = reflection(2, "BUY")
+        with pytest.raises(OptionDomainError, match="EXPOSURE_TERMINAL_INVALID"):
+            await service.reflect(entry.query.reservation_id,
+                ExposureReflect(context=TARGET, command_id="reflect", expected_version=2,
+                                orders_evidence_ref=entry.query.evidence_ref))
+        repository.public_command.assert_not_awaited()
+        repository.reflect_cash_from_callbacks.assert_not_awaited()
+        repository.release.assert_not_awaited()
+        service.account.snapshot.assert_not_awaited()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("close_status", ["COMMITTED", "REFLECTED"])
+def test_flat_release_requires_settled_owned_close_without_account_reads(close_status):
     async def scenario():
         entry, closing = reflection(1, "BUY"), reflection(2, "SELL")
         allocation = CashReductionAllocation(context=TARGET, order_id=closing.query.order_id,
@@ -165,21 +128,31 @@ def test_owned_cash_flat_rejects_missing_buy_or_sell_activity(missing_side):
                 fill_id=1, quantity="1", entry_reflection_ref=entry.query.evidence_ref)])
         flat = CashFlatEvidence(query=CashFlatQuery(context=TARGET, entry_order_id=1), entry=entry,
             settlements=[CashCloseSettlement(allocation=allocation, closing=closing)], checked_at=utc_string(NOW))
-        # Both terminal execution proofs are valid against the full account
-        # history; the only changed evidence below is the missing Account leg.
-        complete = account_snapshot([booked(entry), booked(closing)])
-        for proof in (entry, closing):
-            proof.require_account_executions(complete.observation)
-        executions = [booked(proof) for proof in (entry, closing)
-                      if missing_side not in {proof.native_evidence.state.query.side, "BOTH"}]
-        service, repository, row = service_for(entry, account_snapshot(executions), status="REFLECTED")
+        service, repository, row = service_for(entry, status="REFLECTED")
         service.terminal_orders.cash_flat.return_value = flat
-        original = deepcopy(row)
+        close_claim = row["source_claim"] | dict(opening_or_reducing="REDUCING",
+            estimation_source="cash-owned-close-v1", incremental_max_loss_cash="0",
+            contract_deltas=[dict(instrument_id="ALPACA:spy", asset_class="US_EQUITY", signed_quantity="-1")],
+            reduction_ref=allocation.reduction_ref)
+        close_row = row | dict(status=close_status, reservation_id=closing.query.reservation_id,
+            reflection_evidence_ref=closing.query.evidence_ref, order_payload_hash=allocation.order_payload_hash,
+            bound_legacy_order_id=str(closing.query.order_id), source_claim=close_claim)
+        repository.get.side_effect = [row, close_row]
+        repository.release.side_effect = [
+            close_row | dict(status="RELEASED", remaining_bp_cash="0"),
+            row | dict(status="RELEASED", remaining_bp_cash="0"),
+        ]
         request = ExposureRelease(context=TARGET, command_id="release-flat", expected_version=2,
                                   reason="OWNED_CASH_FLAT", orders_evidence_ref=flat.evidence_ref)
-        with pytest.raises(OptionDomainError, match="ACCOUNT_EXECUTIONS_UNREFLECTED"):
-            await service.release(entry.query.reservation_id, request)
-        service.account.snapshot.assert_awaited_once_with(TARGET, refresh=True)
-        assert_no_mutation(repository, row, original)
-        assert row["status"] == "REFLECTED" and row["held_risk_cash"] == "22"
+        if close_status == "COMMITTED":
+            with pytest.raises(OptionDomainError, match="CASH_OWNERSHIP_INVALID"):
+                await service.release(entry.query.reservation_id, request)
+            repository.release.assert_not_awaited()
+        else:
+            result = await service.release(entry.query.reservation_id, request)
+            assert result["status"] == "RELEASED" and result["remaining_bp_cash"] == "0"
+            assert [call.args[1] for call in repository.release.await_args_list] == [
+                closing.query.reservation_id, entry.query.reservation_id,
+            ]
+        service.account.snapshot.assert_not_awaited()
     asyncio.run(scenario())

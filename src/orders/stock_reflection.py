@@ -15,7 +15,9 @@ from .stock_control import CashControlRepository
 
 class CashReflectionRepository(CashControlRepository):
     async def _fills(self, session, command):
-        result = await session.execute("SELECT * FROM order_fills WHERE order_id=:order ORDER BY id LIMIT 10001",
+        result = await session.execute("""
+            SELECT *, JSON_VALUE(adapter_metadata, '$.extensions.accounting.executionEvidence.currency') AS execution_currency
+            FROM order_fills WHERE order_id=:order ORDER BY id LIMIT 10001""",
             {"order": command.original.intent.order_id})
         rows = list(result.mappings().all())
         require(0 < len(rows) <= 10000, "EXPOSURE_FILLS_INCOMPLETE", "Reflection requires all retained executions.")
@@ -31,9 +33,13 @@ class CashReflectionRepository(CashControlRepository):
             require(item["adapter_id"] == adapter and item["adapter_execution_id"] and
                     item["quantity"] is not None and item["price"] is not None,
                     "EXPOSURE_FILLS_INVALID", "Cash executions require retained native identities and quantities.")
+            # The execution's contract carries the trade currency before a
+            # separate commission arrives, and the two currencies can differ.
+            currency = item["execution_currency"] or item["currency"]
+            require(currency == "USD", "EXPOSURE_FILLS_INVALID", "Cash executions require verified USD currency.")
             fills.append(StockExecutionEvidence(fill_id=item["id"], broker_execution_id=item["adapter_execution_id"],
                 quantity=decimal_string(Decimal(str(item["quantity"]))), price=decimal_string(Decimal(str(item["price"]))),
-                currency=item["currency"]))
+                currency=currency))
         return fills
 
     async def _proof(self, session, stored):

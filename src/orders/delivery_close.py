@@ -89,6 +89,22 @@ class DeliveryCloseRepository:
     def __init__(self, dispatch):
         self.dispatch, self.sessions = dispatch, dispatch.sessions
 
+    async def matches_callback_account(self, order_id, account_id, native_account):
+        from src.broker_runner.account_security import account_ref_hash
+
+        async with self.sessions() as session:
+            stored = await row(session, 'SELECT * FROM order_delivery_close WHERE order_id=:order', {'order': order_id})
+            if stored is None:
+                return False
+            context = self.request(stored).context
+            if context.account_id != account_id:
+                return False
+            identity = await row(session, '''SELECT native_identity_hash FROM option_broker_account_identity
+                WHERE account_id=:account AND broker=:broker AND environment=:environment''',
+                {'account': account_id, 'broker': context.broker, 'environment': context.environment})
+        return identity is not None and identity['native_identity_hash'] == account_ref_hash(
+            f'options:{context.broker}:{context.environment}', native_account)
+
     @staticmethod
     def request(stored):
         require(stored is not None, 'DELIVERY_CLOSE_NOT_FOUND', 'Delivery exit request was not found.')
@@ -262,7 +278,8 @@ async def submit_delivery_close(lifecycle, orders, request):
         quantity=broker_number(str(request.quantity)), order_type=OrderType.LIMIT, limit_price=broker_number(request.limit_price),
         tif='DAY', exchange='SMART', currency='USD', sec_type='STK', command_id=request.command_id,
         client_order_id=str(uuid5(NAMESPACE_URL, request.request_ref)), order_source=OrderSource.MANUAL,
-        position_effect=PositionEffect.CLOSE, reduce_only=True, metrics_owner_id='delivery:' + request.round_id,
+        position_effect=PositionEffect.CLOSE, reduce_only=True, account=request.context.account_id,
+        metrics_owner_id='delivery:' + request.round_id,
         raw_payload={'reduce_only': True, 'delivery_event_id': lot.delivery_event_id, 'delivery_lot_id': lot.lot_id,
                      'delivery_request_ref': request.request_ref})
     await orders.submit_order(submission, resume_delivery=request)

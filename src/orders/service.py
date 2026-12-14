@@ -2481,7 +2481,12 @@ class OrderExecutionService:
                 except AssessmentError as error:
                     self._copilot_notifications.interception(submission.symbol, submission.side.value, error.code)
                     raise OrderExecutionError(error.code) from None
-            if submission.reduce_only:
+            if resume_delivery is not None:
+                # Delivery has a separate retained allocation and a native
+                # reduction gate. The ordinary close path cannot own this lot.
+                require(submission.reduce_only and self._exposure_admission is not None,
+                        "DELIVERY_CLOSE_INVALID", "Delivery requires separately guarded reduction.")
+            elif submission.reduce_only:
                 from .managed_stop import handoff
                 if extended_stock_close:
                     await replace_queued_market_close(self, pending_record)
@@ -3909,122 +3914,55 @@ class OrderExecutionService:
         reason: str | None = None,
         position_scope: str | None = None,
     ) -> BrokerExitCleanupResult:
-        """Cancel live broker-side exit orders that can conflict with a hard close."""
+        """Cancel matching exits owned by the local order ledger."""
 
-        normalized_symbol = str(symbol or "").strip().upper()
+        normalized_symbol = self._normalize_symbol_for_match(symbol)
         if not normalized_symbol:
             raise OrderExecutionError("symbol is required")
-        normalized_account = str(account or "").strip().upper()
-        normalized_local = str(local_symbol or "").strip().upper()
-        expected_side = side.value if isinstance(side, OrderSide) else str(side or "").strip().upper()
-        expected_contract_id = self._safe_int(contract_id)
+        expected_account = self._normalize_account(account)
+        expected_local = self._normalize_symbol_for_match(local_symbol)
+        expected_side = side if isinstance(side, OrderSide) else self._coerce_side_hint(side)
+        expected_contract = self._safe_int(contract_id)
+        from .managed_stop import scope_id
 
-        client = await self._ensure_ib_client()
-        poll_open = getattr(client, "request_open_orders", None)
-        if not callable(poll_open):
-            raise OrderExecutionError("broker open-order polling is unavailable")
-        try:
-            updates = await poll_open()
-        except Exception as exc:
-            raise OrderExecutionError("failed to poll broker open orders") from exc
+        candidates = [
+            order for order in await self._repository.list_open_orders()
+            if self._normalize_symbol_for_match(order.symbol) == normalized_symbol
+            and str(order.sec_type or "").upper() not in {"OPT", "FOP", "BAG"}
+            and not is_option_journal_order(order)
+            and not (order.metrics_owner_id or "").startswith("delivery:")
+            and self._order_is_exit_submission(order)
+            and (expected_side is None or (order.side or self._coerce_side_hint(order.action)) == expected_side)
+            and (expected_local is None or self._normalize_symbol_for_match(order.local_symbol) == expected_local)
+            and (expected_contract is None or self._contract_id_from_fingerprint(order.contract_fingerprint) == expected_contract)
+            and (position_scope is None or scope_id(order) == position_scope)
+        ]
+        if not candidates:
+            return BrokerExitCleanupResult(cancelled=0, failed=[])
 
+        adapter, _ = await self._active_adapter_identity()
         cancelled = 0
         failures: list[tuple[str, str]] = []
-        cancel_reason = reason or "Cancelled before risk hard close"
-        for update in updates or []:
-            message = update.message if isinstance(update.message, Mapping) else {}
-            order_payload = message.get("order")
-            order_payload = order_payload if isinstance(order_payload, Mapping) else {}
-            contract_payload = message.get("contract")
-            contract_payload = contract_payload if isinstance(contract_payload, Mapping) else {}
-
-            order_side = str(order_payload.get("action") or "").strip().upper()
-            if expected_side and order_side and order_side != expected_side:
+        for order in candidates:
+            if adapter != "broker_runner" and order.adapter_id != adapter:
                 continue
-            order_account = str(order_payload.get("account") or "").strip().upper()
-            if normalized_account and order_account and order_account != normalized_account:
+            order_account = self._normalize_account(order.account)
+            if expected_account and order_account and order_account != expected_account:
                 continue
-
-            contract_symbol = str(contract_payload.get("symbol") or "").strip().upper()
-            contract_local = str(contract_payload.get("localSymbol") or "").strip().upper()
-            contract_trading_class = str(contract_payload.get("tradingClass") or "").strip().upper()
-            broker_contract_id = self._safe_int(contract_payload.get("conId"))
-            if expected_contract_id is not None and broker_contract_id != expected_contract_id:
+            identifier = str(order.adapter_order_id or order.client_order_id or order.id)
+            if adapter == "broker_runner" or not expected_account or not order_account:
+                failures.append((identifier, "exit_order_scope_unconfirmed"))
                 continue
-            if normalized_local and contract_local and contract_local != normalized_local:
-                continue
-            if expected_contract_id is None and not normalized_local:
-                symbol_matches = normalized_symbol in {
-                    contract_symbol,
-                    contract_trading_class,
-                    "".join(ch for ch in contract_local if ch.isalpha()),
-                }
-                if not symbol_matches:
-                    continue
-
-            order_ref = str(order_payload.get("orderRef") or "").strip()
-            native_identifier = update.adapter_order_id or order_payload.get("orderId")
-            persisted = None
-            if native_identifier not in (None, ""):
-                persisted = await self._repository.get_by_adapter_order_id(
-                    update.adapter_id, str(native_identifier)
-                )
-            from .managed_stop import is_managed_stop, scope_id
-            if position_scope is not None and (persisted is None or scope_id(persisted) != position_scope):
-                continue
-            if persisted is not None and is_managed_stop(persisted):
-                try:
-                    await self._cancel_record(persisted, cancel_reason)
-                except Exception as exc:
-                    failures.append((str(native_identifier), str(exc)))
-                else:
-                    cancelled += 1
-                continue
-            effect = self._normalise_position_effect(
-                persisted.position_effect if persisted is not None else None
-            )
-            is_exit_order = effect in {
-                PositionEffect.CLOSE,
-                PositionEffect.REDUCE,
-                PositionEffect.REVERSE,
-            } or order_ref.startswith(("risk-", "risk:"))
-            if not is_exit_order:
-                continue
-
-            ib_identifier = update.adapter_order_id or order_payload.get("orderId")
-            if ib_identifier in (None, ""):
-                continue
-            identifier_text = str(ib_identifier)
             try:
-                await client.cancel_order(identifier_text)
-            except Exception as exc:
-                failures.append((identifier_text, str(exc) or exc.__class__.__name__))
+                result = await self._cancel_record(order, reason or "Cancelled before risk hard close",
+                                                   wait_for_identifier=False)
+            except (OrderExecutionError, BrokerError) as exc:
+                failures.append((identifier, str(exc)))
+                continue
+            if result.status not in {OrderStatus.CANCELLED, OrderStatus.API_CANCELLED, OrderStatus.REJECTED}:
+                failures.append((identifier, "exit_cancellation_unconfirmed"))
                 continue
             cancelled += 1
-            try:
-                await self.handle_trade_update(
-                    TradeUpdate(
-                        adapter_id=update.adapter_id,
-                        adapter_order_id=ib_identifier,
-                        status=OrderStatus.CANCELLED.value,
-                        filled=update.filled,
-                        remaining=update.remaining,
-                        event_time=datetime.now(timezone.utc),
-                        rejection_reason=cancel_reason,
-                        message={
-                            "source": "risk.exit_cleanup",
-                            "order": dict(order_payload),
-                            "contract": dict(contract_payload),
-                        },
-                        client_order_id=update.client_order_id,
-                    )
-                )
-            except Exception:
-                LOGGER.warning(
-                    "Cancelled broker exit order but failed to persist cleanup update",
-                    extra={"adapter_order_id": identifier_text},
-                    exc_info=True,
-                )
 
         return BrokerExitCleanupResult(cancelled=cancelled, failed=failures)
 
@@ -4281,10 +4219,20 @@ class OrderExecutionService:
         saved = (order.client_order_id, order.adapter_order_ref, order.adapter_order_id, order.execution_target_id)
         if any(incoming and retained and str(incoming) != str(retained) for incoming, retained in zip(supplied, saved)):
             return False
-        match_context = self._extract_trade_match_context(update)
+        match_context = self._extract_trade_match_context(update, preserve_account_case=True)
         native_account = match_context.account if match_context else None
-        if native_account and order.account and native_account != order.account:
-            return False
+        if native_account and order.account:
+            if (order.metrics_owner_id or '').startswith('delivery:'):
+                if self._exposure_admission is None:
+                    return False
+                from .delivery_close import DeliveryCloseRepository
+                deliveries = DeliveryCloseRepository(self._exposure_admission.repository)
+                if native_account.upper() != order.account and not await deliveries.matches_callback_account(
+                    order.id, order.account, native_account,
+                ):
+                    return False
+            elif native_account.upper() != order.account:
+                return False
         if not self._matches_managed_stop_update(order, update):
             return False
         previous_status = order.status
@@ -4309,6 +4257,8 @@ class OrderExecutionService:
             return
         if previous_status is OrderStatus.FILLED or updated.status is not OrderStatus.FILLED:
             return
+        if (updated.metrics_owner_id or "").startswith("delivery:"):
+            return  # A delivery exit owns a separate lot and cannot cancel ordinary exits.
         if not self._order_is_exit_submission(updated):
             return
         symbol = str(updated.symbol or "").strip().upper()
@@ -7883,7 +7833,7 @@ class OrderExecutionService:
         return recovered_fill_time or last_fill_time
 
     def _extract_trade_match_context(
-        self, update: TradeUpdate
+        self, update: TradeUpdate, *, preserve_account_case: bool = False,
     ) -> _TradeMatchContext | None:
         message = update.message if isinstance(update.message, Mapping) else None
         context = _TradeMatchContext()
@@ -7947,7 +7897,7 @@ class OrderExecutionService:
                 context.total_quantity = self._safe_float(
                     order_section.get("totalQuantity")
                 )
-                account = self._normalize_account(order_section.get("account"))
+                account = self._normalize_account(order_section.get("account"), preserve_case=preserve_account_case)
                 if account:
                     context.account = account
                 side_hint = self._coerce_side_hint(order_section.get("action"))
@@ -7990,7 +7940,7 @@ class OrderExecutionService:
                     side_hint = self._coerce_side_hint(execution.get("side"))
                     if side_hint is not None and context.side is None:
                         context.side = side_hint
-                    account = self._normalize_account(execution.get("acctNumber"))
+                    account = self._normalize_account(execution.get("acctNumber"), preserve_case=preserve_account_case)
                     if account and context.account is None:
                         context.account = account
 
@@ -8583,11 +8533,11 @@ class OrderExecutionService:
         return mapping.get(text)
 
     @staticmethod
-    def _normalize_account(value: Any) -> str | None:
+    def _normalize_account(value: Any, *, preserve_case: bool = False) -> str | None:
         if value in (None, ""):
             return None
-        text = str(value).strip().upper()
-        return text or None
+        text = str(value).strip()
+        return (text if preserve_case else text.upper()) or None
 
     @staticmethod
     def _normalize_symbol_for_match(value: Any) -> str | None:

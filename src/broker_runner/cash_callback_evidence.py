@@ -18,6 +18,15 @@ ALPACA_STATUS = {"new": "WORKING", "accepted": "WORKING", "partially_filled": "W
                  "rejected": "REJECTED", "filled": "FILLED"}
 
 
+def _event_time(envelope):
+    value = envelope["event_time"]
+    # Ordinary trade serialization uses datetime.isoformat(). Retain that
+    # original envelope and canonicalize UTC only for the proof timestamp.
+    if isinstance(value, str) and value.endswith("+00:00"):
+        value = value[:-6] + "Z"
+    return utc_datetime(value)
+
+
 def ib_cash_callback(query, native_account, record):
     raw = record["payload"].encode()
     require(sha256(raw).hexdigest() == record["payload_hash"], "CALLBACK_ARCHIVE_CONFLICT", "Retained cash callback changed.")
@@ -48,7 +57,7 @@ def ib_cash_callback(query, native_account, record):
                 or not filled.is_finite() or filled != filled.to_integral_value() or not 0 <= filled <= quantity
                 or status_code == "FILLED" and filled != quantity):
             return None
-        event_at = utc_datetime(envelope["event_time"])
+        event_at = _event_time(envelope)
         received = record["received_at"].replace(tzinfo=timezone.utc)
         if event_at > received:
             return None
@@ -84,7 +93,7 @@ def alpaca_cash_callback(query, native_account, record):
                 or not filled.is_finite() or filled != filled.to_integral_value() or not 0 <= filled <= quantity
                 or status_code == 'FILLED' and filled != quantity):
             return None
-        event_at = utc_datetime(envelope['event_time'])
+        event_at = _event_time(envelope)
         if event_at > record['received_at'].replace(tzinfo=timezone.utc):
             return None
     except (InvalidOperation, ValueError, TypeError, KeyError):

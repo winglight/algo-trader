@@ -472,11 +472,8 @@ class ExposureRepository:
         wire = strict_json_loads(budget.get('account_evidence') or '{}')
         require(digest(wire) == budget.get('account_evidence_hash'), 'ACCOUNT_EVIDENCE_UNAVAILABLE', 'Stock capacity requires retained Account evidence.')
         evidence = AccountEvidenceSnapshot.model_validate(wire)
-        stocks = evidence.observation.stock_inventory
-        require(stocks is not None and stocks.complete and not stocks.reason_codes
-                and 0 <= (self.clock() - utc_datetime(stocks.as_of)).total_seconds() <= 5,
-                'STOCK_INVENTORY_UNAVAILABLE', 'Native stock capacity must be complete and current.')
-        native = next((decimal_value(item.signed_quantity) for item in stocks.positions if item.instrument_id == instrument), Decimal(0))
+        from ati_shared_sdk.common.options.delivery_close import require_stock_position
+        native = require_stock_position(evidence, instrument, now=self.clock())
         quantities = [decimal_value(item.contract_deltas[0].signed_quantity) for item in closes + [claim]]
         require(all(native * quantity < 0 for quantity in quantities) and sum(abs(quantity) for quantity in quantities) <= abs(native),
                 'DELIVERY_REDUCE_ONLY_REQUIRED', 'Concurrent admitted stock exits exceed the current native inventory.')

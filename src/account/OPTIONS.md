@@ -28,7 +28,7 @@ Alpaca 已接入原生账户资金、期权持仓和开放订单读取；IB 映�
 
 开发验证使用显式 `ATI_OPTIONS_TEST_DB_URL`，数据库名必须以 `ati_options_test` 开头。API fixture 与 MariaDB 验证不属于券商 Paper/Live 认证。
 
-现金成交入账依据：Alpaca 在刷新资金前读取原生 FILL 活动，并用同账户原生订单核对股票资产、方向和精确数量/价格。完整 activity ID、执行 UUID 候选、订单/资产 ID、时间及两份原始字节 hash 随 `cash_executions` 保存在 Account 快照中。Risk 逐笔匹配 Orders 已保存执行后才允许消除重复现金预占；仅有更新的快照时间不足以证明入账。该字段缺失时保持原预占，不由账户余额差额推测成交，也不把分页读取结果声明为完整来源认证。
+现金成交使用 Runner 保存的原生回报。Orders 保留原生委托和执行标识，将成交写入该账户的订单账本。Risk 在终态、逐笔成交及获准的平仓数量证据齐全后释放普通现金仓位的资金预占。余额更新或缺少回报时继续保留预占。旧快照中的历史 `cash_executions` 保持可读。
 
 账户费用已接入：Alpaca 原生 USD `FEE` 经 Runner 原始字节 archive 进入 `option_account_fee`，以稳定账户、source、完整 activity ID 去重，并与 Account collection/outbox 同事务提交。保留费用子类、精确金额、原生时间或日期、可选执行引用和 raw hash。正费用/负返费来自原始现金变化的反号，不再次从账户余额扣除。后续空页不清除已保存费用，同一身份改变内容报告冲突，不能静默覆盖。
 

@@ -107,8 +107,10 @@ async def database(target_override=None, *, keep_account=False):
                         if table == 'option_order_account' and keep_account:
                             continue
                         await session.execute(f"DELETE FROM {table} WHERE account_key=:key", params)
-                    for table in ("option_account_snapshot", "option_account_cursor", "account_exposure_limits", "account_exposure_budget"):
-                        await session.execute(f"DELETE FROM {table} WHERE account_key=:key", params)
+                    if not keep_account:
+                        for table in ("option_account_lifecycle", "option_account_snapshot", "option_account_cursor",
+                                      "account_exposure_limits", "account_exposure_budget"):
+                            await session.execute(f"DELETE FROM {table} WHERE account_key=:key", params)
         finally:
             await engine.dispose()
 
