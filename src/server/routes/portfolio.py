@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import date, datetime, timedelta
+from hashlib import sha256
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -10,6 +11,7 @@ from ati_shared_sdk.common.http_security import get_current_user
 from ati_shared_sdk.common.market_data.equity_calendar import NEW_YORK
 from src.server.license import require_runtime_entitlement
 from src.server.portfolio_monthly import Fingerprint, MonthlyEvidence, PortfolioScope
+from src.server.routes.broker_accounts import _proxy as broker_runner_request
 
 
 router = APIRouter(prefix='/portfolio/monthly', tags=['portfolio monthly'])
@@ -81,3 +83,36 @@ async def read_report(month: date, environment: Environment, request: Request, r
         return {'status': 'READY', 'report': report}
     scope = await service.read(service.key(month, environment, 'scope'))
     return {'status': 'PENDING' if scope else 'SCOPE_REQUIRED', 'report': None}
+
+
+@router.get('/{month}')
+async def read_current_broker_report(month: date, request: Request, user=Depends(get_current_user)):
+    service = portfolio(request, user, month)
+    try:
+        async with asyncio.timeout(5):
+            _, binding, _ = await broker_runner_request(request, 'GET', '/broker/account/performance-scope')
+    except TimeoutError:
+        raise HTTPException(503, 'The current broker account is unavailable') from None
+    if not isinstance(binding, dict) or binding.get('schemaVersion') != 'performance-account-scope.v1':
+        raise HTTPException(503, 'The current broker account is unavailable')
+    account = binding.get('account')
+    adapter = binding.get('adapterId')
+    if not isinstance(account, str) or not account or not isinstance(adapter, str) or not adapter:
+        raise HTTPException(503, 'The current broker account is unavailable')
+    account_hash = sha256(account.encode()).hexdigest()
+    confirmed_environment = binding.get('brokerEnvironment')
+    environments = (confirmed_environment,) if confirmed_environment in ('PAPER', 'LIVE') else ('PAPER', 'LIVE')
+    matching = []
+    for environment in environments:
+        stored = await service.read(service.key(month, environment, 'scope'))
+        if stored is None:
+            continue
+        scope = PortfolioScope.model_validate(stored)
+        if all((item.account, item.adapter) == (account_hash, adapter) for item in scope.ordinary):
+            matching.append(environment)
+    if len(matching) > 1:
+        raise HTTPException(409, 'The current broker account has more than one matching report scope')
+    if not matching:
+        return {'status': 'SCOPE_REQUIRED', 'report': None}
+    report = await service.read(service.key(month, matching[0], 'report'))
+    return {'status': 'READY' if report else 'PENDING', 'report': report}

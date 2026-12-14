@@ -164,6 +164,46 @@ async def test_admin_seals_month_and_evidence_routes_remain_distinct(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_monthly_route_reads_only_the_current_runner_account(monkeypatch):
+    monkeypatch.setattr('src.server.routes.portfolio.require_runtime_entitlement', lambda *a, **kw: None)
+    binding = {
+        'schemaVersion': 'performance-account-scope.v1', 'adapterId': 'ib', 'account': 'ordinary-native-account',
+        'brokerEnvironment': 'LIVE',
+    }
+    lookup = AsyncMock(return_value=(200, binding, {}))
+    monkeypatch.setattr('src.server.routes.portfolio.broker_runner_request', lookup)
+    app = FastAPI()
+    app.include_router(router)
+    app.state.settings = SimpleNamespace(admin_username='owner')
+    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(username='owner', roles=('admin',))
+    paper = scope_for()
+    live = paper.model_copy(update={'environment': 'LIVE'})
+    entries = {
+        ('PAPER', 'scope'): paper.model_dump(mode='json'), ('PAPER', 'report'): {'revision': 1},
+        ('LIVE', 'scope'): live.model_dump(mode='json'), ('LIVE', 'report'): {'revision': 2},
+    }
+    read = AsyncMock(side_effect=entries.get)
+    app.state.monthly_portfolio = SimpleNamespace(key=lambda month, env, field: (env, field), read=read)
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://api') as client:
+        path = f'/portfolio/monthly/{MONTH}'
+        assert (await client.get(path)).json() == {'status': 'READY', 'report': {'revision': 2}}
+        assert lookup.await_args.args[1:] == ('GET', '/broker/account/performance-scope')
+        assert not any(call.args[0][0] == 'PAPER' for call in read.await_args_list)
+
+        binding.update(account='different-native-account')
+        assert (await client.get(path)).json() == {'status': 'SCOPE_REQUIRED', 'report': None}
+        binding.update(account='ordinary-native-account', adapterId='different-adapter')
+        assert (await client.get(path)).json() == {'status': 'SCOPE_REQUIRED', 'report': None}
+
+        binding.update(adapterId='ib')
+        binding.pop('brokerEnvironment')
+        assert (await client.get(path)).status_code == 409
+        del entries[('LIVE', 'scope')]
+        assert (await client.get(path)).json() == {'status': 'READY', 'report': {'revision': 1}}
+
+
+@pytest.mark.asyncio
 async def test_mariadb_monthly_report_preserves_prior_revisions_and_evidence():
     from ati_shared_sdk.database import DatabaseSettings, create_async_engine, create_session_factory
 
