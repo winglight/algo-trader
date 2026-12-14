@@ -34,6 +34,11 @@ def terminal_exit_reason(details, legs, *, day):
     return None
 
 
+def owned_option_legs(details):
+    owned = {leg.leg_id for leg in getattr(details.session, 'actual_legs', ()) if leg.signed_contracts}
+    return [leg for leg in details.spec.legs if leg.leg_id in owned] if owned else []
+
+
 @dataclass(frozen=True)
 class CloseWindow:
     checked_until: datetime
@@ -101,18 +106,17 @@ class ExitCalendar:
         return None, window.checked_until
 
     def closed_exit_reason(self, details, *, now):
-        """Classify an outstanding exit using the verified market boundary, without source IO."""
-        if not details.active_close_intent_id:
+        """Classify held expiry exposure or an outstanding exit using the cached market boundary."""
+        legs = owned_option_legs(details)
+        if not legs:
             return None
-        owned = {leg.leg_id for leg in details.session.actual_legs if leg.signed_contracts}
-        if not owned:
-            return None
-        legs = [leg for leg in details.spec.legs if leg.leg_id in owned]
         day = now.astimezone(NY).date()
         window = self.windows.get(self._key(details, details.spec.legs, now))
         if window and (window.market_closed_day or window.market_closes_at is not None and now >= window.market_closes_at):
             day += timedelta(days=1)
         reason = terminal_exit_reason(details, legs, day=day.isoformat())
+        if reason == EXIT_SESSION_EXPIRED and not details.active_close_intent_id:
+            return None
         return reason if reason not in details.health_reasons else None
 
     async def dispatch_wait(self, details, legs, *, now, cached_only=False):
@@ -123,7 +127,7 @@ class ExitCalendar:
             reason = terminal_exit_reason(details, legs, day=at.astimezone(NY).date().isoformat())
             if reason == EXIT_EXPIRY_SETTLEMENT_PENDING:
                 raise OptionDomainError(reason,
-                    'A closing leg is past its last broker trading window. Reconcile the original exposure with the native lifecycle.')
+                    'The last broker trading window ended. The remaining position awaits a native lifecycle event.')
             if reason == EXIT_SESSION_EXPIRED:
                 raise OptionDomainError(reason, 'The intraday exit expired. A new exit must be confirmed for the current session.')
 
@@ -176,11 +180,11 @@ class ExitCalendar:
             now = datetime.now(timezone.utc)
             if now.astimezone(NY).date().isoformat() != day:
                 return CloseWindow(now)
-            envelope_expires = utc_datetime(native.expires_at)
-            checked_until = utc_datetime(native.calendar.get('expires_at', native.expires_at))
+            checked_until = min(utc_datetime(native.expires_at),
+                                utc_datetime(native.calendar.get('expires_at', native.expires_at)))
             sessions = native.calendar['sessions']
             reasons = set(getattr(native, 'reason_codes', ()))
-            if utc_datetime(native.calendar['observed_at']) <= now < min(checked_until, envelope_expires):
+            if utc_datetime(native.calendar['observed_at']) <= now < checked_until:
                 if any(not row['is_trading_day'] and set(row.get('reason_codes', ())) <= _CLOSED_DAY_REASONS
                        for row in sessions):
                     window = CloseWindow(checked_until, closed_day=True, market_closed_day=reasons <= _CLOSED_DAY_REASONS and all(
@@ -202,7 +206,7 @@ class ExitCalendar:
                             for row in sessions
                         )
                     window = CloseWindow(checked_until, opens, closes, closed_day=opens >= closes,
-                        protection_at=protection if opens < closes and not reasons else None,
+                        protection_at=protection if opens < closes else None,
                         market_opens_at=min(utc_datetime(row['session_open_at']) for row in sessions),
                         market_closes_at=max(utc_datetime(row['session_close_at']) for row in sessions),
                         early_open_at=early[0] if early else None,
@@ -222,7 +226,8 @@ class ExitCalendar:
             if now < previous.checked_until:
                 window = previous
             else:
-                window = CloseWindow(window.checked_until, protection_at=previous.protection_at,
+                window = CloseWindow(window.checked_until, closes_at=previous.closes_at,
+                    protection_at=previous.protection_at,
                     market_opens_at=previous.market_opens_at, market_closes_at=previous.market_closes_at,
                     market_closed_day=previous.market_closed_day, early_open_at=previous.early_open_at,
                     early_close_at=previous.early_close_at)

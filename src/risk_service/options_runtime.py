@@ -12,7 +12,7 @@ from ati_shared_sdk.common.options.plan_streams import plan_market_changes
 from ati_shared_sdk.common.options.schedule import NY, entry_window, ny_date
 
 from .options_protection import quote_rule_eligible
-from .options_exit_session import EXIT_EXPIRY_SETTLEMENT_PENDING, EXIT_SESSION_UNAVAILABLE
+from .options_exit_session import EXIT_EXPIRY_SETTLEMENT_PENDING, EXIT_SESSION_UNAVAILABLE, owned_option_legs
 
 LOGGER = logging.getLogger(__name__)
 # Renew early enough to survive a busy account transaction. Orders still
@@ -351,9 +351,9 @@ class GuardianRuntime:
             self.schedule(identity, 'entry_expiry', utc_datetime(details.entry_authorization.command.expires_at))
         if details.close_authorization is not None:
             self.schedule(identity, 'close_expiry', utc_datetime(details.close_authorization.command.expires_at))
-        owned = {leg.leg_id for leg in getattr(state, 'actual_legs', ()) if leg.signed_contracts}
-        if owned:
-            first_expiry = min(leg.contract.expiry for leg in details.spec.legs if leg.leg_id in owned)
+        held = owned_option_legs(details)
+        if held:
+            first_expiry = min(leg.contract.expiry for leg in held)
             expiry_day = datetime.combine(date.fromisoformat(first_expiry), time.min, NY).astimezone(timezone.utc)
             self.schedule(identity, 'expiry_exit_check', expiry_day)
         if (EXIT_EXPIRY_SETTLEMENT_PENDING in getattr(details, 'health_reasons', ())
@@ -383,8 +383,10 @@ class GuardianRuntime:
             self.spawn(self.renew(identity, due_only=True))
         due = utc_datetime(details.effective_due_at or details.spec.exit_policy.due_at)
         self.schedule(identity, 'due', due)
-        if owned:
-            self.schedule_calendar(details, self.calendar_legs.get(identity, details.spec.legs), now=datetime.now(timezone.utc))
+        if held:
+            scheduled = self.calendar_legs.get(identity, held)
+            legs = scheduled if all(leg in held for leg in scheduled) else held
+            self.schedule_calendar(details, legs, now=datetime.now(timezone.utc))
         if details.entry_authorization is not None:
             calendar = details.entry_authorization.risk_evidence.calendar if details.entry_authorization.risk_evidence else None
             day = calendar.query.trade_date if calendar is not None else details.spec.entry_policy.trade_date
@@ -421,8 +423,16 @@ class GuardianRuntime:
                     self.schedule_calendar(self.details[identity], self.calendar_legs[identity], now=now,
                                            retry_floor=now+timedelta(seconds=2))
             current = self.details.get(identity)
-            if current is not None and EXIT_SESSION_UNAVAILABLE in current.health_reasons:
-                self.enqueue(identity)
+            if current is not None:
+                now = datetime.now(timezone.utc)
+                due, cutoff = await self.guardian.exit_calendar.expiry_deadline(
+                    current, owned_option_legs(current), now=now, cached_only=True)
+                if due is not None:
+                    self.schedule(identity, 'expiry_exit', due)
+                if cutoff is not None:
+                    self.schedule(identity, 'expiry_cutoff', cutoff)
+                if EXIT_SESSION_UNAVAILABLE in current.health_reasons:
+                    self.enqueue(identity)
         elif kind == 'exit_session':
             details = self.details[identity]
             # Waiting for the exchange calendar does not require an Orders

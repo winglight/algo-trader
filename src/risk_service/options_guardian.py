@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
-from ati_shared_sdk.common.options.schedule import within_entry_window
+from ati_shared_sdk.common.options.schedule import ny_date, within_entry_window
 from ati_shared_sdk.common.options.canonical import decimal_string, decimal_value, utc_datetime, utc_string
 from ati_shared_sdk.common.options.allocation_reconciliation import ALLOCATION_CHANGED
 from ati_shared_sdk.common.options.economics import conservative_limit, quote_value
@@ -22,7 +22,10 @@ from ati_shared_sdk.common.options.models import CommandAccepted
 from ati_shared_sdk.common.options.cancel import OptionCancelRequest
 from ati_shared_sdk.common.options.residual import close_selection
 from src.copilot_notifications import CopilotNotifications
-from .options_exit_session import EXIT_EXPIRY_SETTLEMENT_PENDING, EXIT_SESSION_CLOSED, EXIT_SESSION_EXPIRED, EXIT_SESSION_WAIT, ExitCalendar
+from .options_exit_session import (
+    EXIT_EXPIRY_SETTLEMENT_PENDING, EXIT_SESSION_CLOSED, EXIT_SESSION_EXPIRED, EXIT_SESSION_WAIT,
+    ExitCalendar, owned_option_legs,
+)
 from .options_protection import URGENT_CLOSE_REASONS, working_close
 
 LOGGER = logging.getLogger(__name__)
@@ -329,13 +332,14 @@ class OptionGuardian:
         state = details.session
         if EXIT_EXPIRY_SETTLEMENT_PENDING in getattr(details, 'health_reasons', ()):
             return details
-        owned = {leg.leg_id for leg in state.actual_legs if leg.signed_contracts}
-        if not owned:
+        legs = owned_option_legs(details)
+        if not legs:
             return details
-        legs = [leg for leg in details.spec.legs if leg.leg_id in owned]
         now = datetime.now(timezone.utc)
-        due, cutoff = await self.exit_calendar.expiry_deadline(details, legs, now=now,
-            cached_only=hasattr(self._runtime, 'schedule_calendar'))
+        preload = getattr(self._runtime, 'schedule_calendar', None)
+        due, cutoff = await self.exit_calendar.expiry_deadline(details, legs, now=now, cached_only=preload is not None)
+        if preload is not None and cutoff is None and any(leg.contract.expiry == ny_date(now) for leg in legs):
+            preload(details, legs, now=now)
         now = datetime.now(timezone.utc)
         if cutoff is not None:
             if now >= cutoff:

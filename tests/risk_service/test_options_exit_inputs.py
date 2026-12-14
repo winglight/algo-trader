@@ -157,9 +157,12 @@ async def test_intraday_exit_cannot_resume_in_the_next_broker_session(exit_scope
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('expiry, expected', [('2026-12-03','EXIT_EXPIRY_SETTLEMENT_PENDING'),
-    ('2026-12-11','EXIT_SESSION_EXPIRED')])
-async def test_paused_guardian_marks_exit_at_verified_close_without_dispatch(exit_scope, expiry, expected):
+@pytest.mark.parametrize('expiry, intent, expected', [
+    ('2026-12-03', 'old-exit', 'EXIT_EXPIRY_SETTLEMENT_PENDING'),
+    ('2026-12-03', None, 'EXIT_EXPIRY_SETTLEMENT_PENDING'),
+    ('2026-12-11', 'old-exit', 'EXIT_SESSION_EXPIRED'),
+])
+async def test_paused_guardian_marks_exit_at_verified_close_without_dispatch(exit_scope, expiry, intent, expected):
     from src.risk_service.options_exit_session import CloseWindow
 
     now = datetime(2026, 12, 3, 21, 1, tzinfo=timezone.utc)
@@ -167,7 +170,7 @@ async def test_paused_guardian_marks_exit_at_verified_close_without_dispatch(exi
     exit_scope.session.actual_legs = [N(leg_id='L1', signed_contracts=1)]
     exit_scope.spec.exit_policy.due_at = '2026-12-03T20:45:00Z'
     legs = exit_scope.spec.legs = [N(leg_id='L1', contract=N(contract_id='call', expiry=expiry))]
-    exit_scope.active_close_intent_id = 'old-exit'
+    exit_scope.active_close_intent_id = intent
     exit_scope.orders_evidence = None
     exit_scope.health_reasons = ['EXIT_SESSION_CLOSED']
     updated = N(**{**vars(exit_scope), 'health_reasons':[expected]})
@@ -185,6 +188,62 @@ async def test_paused_guardian_marks_exit_at_verified_close_without_dispatch(exi
     orders.submit_group.assert_not_awaited()
     market.snapshot.assert_not_awaited()
     market.calendar.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_half_day_preserves_expiry_cutoff_through_a_calendar_outage(exit_scope):
+    from src.risk_service.options_exit_session import ExitCalendar
+
+    observed = datetime(2026, 11, 27, 16, 45, tzinfo=timezone.utc)
+    envelope_expiry = observed + timedelta(seconds=5)
+    close = observed.replace(hour=18, minute=0)
+    cutoff = close - timedelta(minutes=2)
+    due = cutoff - timedelta(minutes=15)
+    legs = [N(leg_id='L1', contract=N(contract_id='call', expiry='2026-11-27'))]
+    exit_scope.spec.exit_policy.due_at = utc_string(close)
+    response = N(expires_at=utc_string(envelope_expiry), reason_codes=['ENTRY_WINDOW_CLOSED'], calendar={
+        'expires_at': utc_string(close), 'observed_at': utc_string(observed), 'sessions': [{
+            'is_trading_day': True, 'session_open_at': '2026-11-27T14:30:00Z',
+            'session_close_at': utc_string(close), 'broker_close_cutoff_at': utc_string(cutoff),
+        }],
+    })
+    calendar = ExitCalendar(N(calendar=AsyncMock(side_effect=[response, TimeoutError()])))
+    with patch('src.risk_service.options_exit_session.OptionMarketCalendarQuery',
+               return_value=N(close_buffer_seconds=900, broker_buffer_seconds=900)), \
+         patch('src.risk_service.options_exit_session.datetime', wraps=datetime) as clock:
+        clock.now.return_value = observed
+        assert await calendar.dispatch_wait(exit_scope, legs, now=observed) is None
+        assert await calendar.expiry_deadline(exit_scope, legs, now=observed, cached_only=True) == (due, cutoff)
+
+        clock.now.return_value = envelope_expiry
+        waiting = await calendar.dispatch_wait(exit_scope, legs, now=envelope_expiry, cached_only=True)
+        assert waiting[0] == 'EXIT_SESSION_UNAVAILABLE'
+        assert (await calendar.dispatch_wait(exit_scope, legs, now=envelope_expiry))[0] == 'EXIT_SESSION_UNAVAILABLE'
+        assert await calendar.expiry_deadline(exit_scope, legs, now=envelope_expiry, cached_only=True) == (due, cutoff)
+
+        clock.now.return_value = cutoff
+        with pytest.raises(OptionDomainError, match='EXIT_EXPIRY_SETTLEMENT_PENDING'):
+            await calendar.dispatch_wait(exit_scope, legs, now=cutoff, cached_only=True)
+
+
+@pytest.mark.asyncio
+async def test_partial_fill_requests_calendar_for_owned_expiring_leg(exit_scope):
+    now = datetime(2026, 11, 27, 16, 45, tzinfo=timezone.utc)
+    held = N(leg_id='long', contract=N(contract_id='long-call', expiry='2026-11-27'))
+    unfilled = N(leg_id='short', contract=N(contract_id='short-call', expiry='2026-11-27'))
+    exit_scope.spec.legs = [held, unfilled]
+    exit_scope.session.actual_legs = [N(leg_id='long', signed_contracts=1), N(leg_id='short', signed_contracts=0)]
+    exit_scope.active_close_intent_id = None
+    repository = N(evaluate=AsyncMock(), input_failure=AsyncMock())
+    market = N(calendar=AsyncMock())
+    guardian = OptionGuardian(repository, market=market, instance_id='guardian')
+    guardian._runtime = N(schedule_calendar=Mock(), schedule=Mock())
+    with patch('src.risk_service.options_guardian.datetime', wraps=datetime) as clock:
+        clock.now.return_value = now
+        assert await guardian.enforce_expiry_deadline(exit_scope) is exit_scope
+    guardian._runtime.schedule_calendar.assert_called_once_with(exit_scope, [held], now=now)
+    market.calendar.assert_not_awaited()
+    repository.evaluate.assert_not_awaited()
 
 
 @pytest.mark.asyncio

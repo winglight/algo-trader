@@ -92,6 +92,38 @@ async def test_closed_exit_deadline_refreshes_calendar_only_until_window_opens()
 
 
 @pytest.mark.asyncio
+async def test_owned_calendar_refresh_schedules_expiry_protection_before_any_exit_intent():
+    actor = runtime()
+    now = datetime.now(timezone.utc)
+    due, cutoff = now + timedelta(minutes=12), now + timedelta(minutes=27)
+    target = ExecutionTarget(account_id='account', broker='IBKR', environment='PAPER', profile_id='profile',
+                             expected_generation=1)
+    held = N(leg_id='long', contract=N(contract_id='held-call', expiry=ny_date(now)))
+    unfilled = N(leg_id='short', contract=N(contract_id='unfilled-call', expiry=ny_date(now)))
+    details = N(session=N(protection_session_id='session', execution_target=target,
+        actual_legs=[N(leg_id='long', signed_contracts=1), N(leg_id='short', signed_contracts=0)]),
+        spec=N(legs=[held, unfilled]), active_close_intent_id=None, health_reasons=[])
+    actor.details['session'] = details
+    actor.calendar_legs['session'] = [held]
+    calendar = actor.guardian.exit_calendar = ExitCalendar(None)
+
+    async def preload(scope, legs, *, now):
+        assert legs == [held]
+        calendar.windows[calendar._key(scope, legs, now)] = CloseWindow(
+            now+timedelta(minutes=1), opens_at=now-timedelta(hours=1), closes_at=cutoff, protection_at=due)
+
+    calendar.preload = AsyncMock(side_effect=preload)
+    actor.schedule_calendar = Mock()
+    actor.schedule = Mock()
+    try:
+        await actor.deadline('session', 'calendar_refresh')
+        assert actor.schedule.call_args_list[0].args == ('session', 'expiry_exit', due)
+        assert actor.schedule.call_args_list[1].args == ('session', 'expiry_cutoff', cutoff)
+    finally:
+        await actor.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('lane', ['price', 'renew'])
 @pytest.mark.parametrize('epoch_changed', [True, False])
 async def test_delayed_writer_failure_belongs_to_the_attempted_epoch(lane, epoch_changed):
