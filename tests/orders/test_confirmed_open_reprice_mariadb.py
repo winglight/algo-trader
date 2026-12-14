@@ -68,7 +68,9 @@ def test_confirmed_open_replace(case):
                 quote_as_of=utc_string(now - timedelta(seconds=2)), manual_override_reason="USER_FIXED_PER_LEG_LIMIT_PRICES")
             spec = OptionExecutionSpec.model_validate(wire)
             opening = ConfirmedOptionOpen(order_id=target.account_id, spec=spec)
-            service = OptionGroupService(repo, guard=SimpleNamespace(guard=AsyncMock()), risk=None)
+            account = SimpleNamespace(snapshot=AsyncMock(return_value=SimpleNamespace(
+                observation=SimpleNamespace(as_of=utc_string(now)))))
+            service = OptionGroupService(repo, guard=SimpleNamespace(guard=AsyncMock()), risk=None, account=account)
             service._confirmed_price = AsyncMock(return_value="alpaca_paper")
             receipt = await service.accept_confirmed_open(opening)
             original, scope = opening.command(1), opening.scope()

@@ -51,14 +51,16 @@ async def test_expired_queue_never_collects_new_funds_but_unknown_native_attempt
             account_id='account',broker='IBKR',environment='PAPER')))
     receipt=object()
     service=OptionGroupService(N(sessions=None,dispatch_state=AsyncMock(return_value={
-        'status':status,'admission_phase':'PENDING','receipt_missing':True})),guard=N(guard=AsyncMock()),
+        'status':status,'admission_phase':'PENDING','receipt_missing':True,'resource_version':1})),guard=N(guard=AsyncMock()),
         runner=N(submit_option_group=AsyncMock(return_value=receipt)),
         risk=N(entry_reservation=AsyncMock(),claim_entry=AsyncMock()))
     service.dispatches=N(begin=AsyncMock(),finish=AsyncMock())
     service.copilot=N(changed=AsyncMock())
+    service.current_opening_funds=AsyncMock()
+    service.retire_unsubmitted_open=AsyncMock()
     if status=='PENDING':
-        with pytest.raises(OptionDomainError,match='QUOTE_EXPIRED'):
-            await service.dispatch(command)
+        assert await service.dispatch(command) is None
+        service.retire_unsubmitted_open.assert_awaited_once_with(command,1,'EXPIRED_BEFORE_SEND')
         service.runner.submit_option_group.assert_not_awaited()
         service.dispatches.finish.assert_not_awaited()
     else:
@@ -66,6 +68,7 @@ async def test_expired_queue_never_collects_new_funds_but_unknown_native_attempt
         service.runner.submit_option_group.assert_awaited_once_with(command,recover=True)
         service.dispatches.finish.assert_awaited_once_with(command,receipt)
     service.guard.guard.assert_not_awaited()
+    service.current_opening_funds.assert_not_awaited()
     service.risk.entry_reservation.assert_not_awaited()
     service.risk.claim_entry.assert_not_awaited()
     service.dispatches.begin.assert_not_awaited()
@@ -101,8 +104,9 @@ async def test_failed_initial_send_recovers_same_attempt_once_without_a_second_s
     recovered = receipt if retained else OptionDomainError('OPTION_DISPATCH_NOT_FOUND', 'No native attempt.')
     runner = N(submit_option_group=AsyncMock(side_effect=[failure, recovered]))
     service = OptionGroupService(N(sessions=None, dispatch_state=AsyncMock(return_value={
-        'status': 'PENDING', 'admission_phase': 'PENDING'})),
+        'status': 'PENDING', 'admission_phase': 'PENDING', 'account_max_age_ms': 5000})),
         guard=N(guard=AsyncMock()), runner=runner, risk=None)
+    service.current_opening_funds=AsyncMock()
     service.dispatches = N(begin=AsyncMock(return_value=True), finish=AsyncMock(), expire_not_started=AsyncMock(),
         leases=N(get=AsyncMock(return_value=N(guardian_instance_id='guardian'))))
     if retained:
@@ -168,8 +172,9 @@ async def test_confirmed_open_dispatch_does_not_contact_risk():
         account_id='account',broker='ALPACA',environment='PAPER')))
     command.expires_at=utc_string(datetime.now(timezone.utc)+timedelta(minutes=1))
     service=OptionGroupService(N(sessions=None,dispatch_state=AsyncMock(return_value={
-        'status':'PENDING','admission_phase':'PENDING'})),
+        'status':'PENDING','admission_phase':'PENDING','account_max_age_ms':5000})),
         guard=N(guard=AsyncMock()),risk=None)
+    service.current_opening_funds=AsyncMock()
     approval, receipt = N(spec=N(confirmation=N(manual_override_reason=None))), object()
     service.dispatches=N(begin=AsyncMock(return_value=True),finish=AsyncMock(),
         authorize_confirmed_open=AsyncMock(return_value=approval))
@@ -179,6 +184,7 @@ async def test_confirmed_open_dispatch_does_not_contact_risk():
         return receipt
     service.runner=N(submit_option_group=AsyncMock(side_effect=runner))
     assert await service.dispatch(command) is receipt
+    service.current_opening_funds.assert_awaited_once_with(command.order_group.execution_target,5000)
     service.dispatches.begin.assert_awaited_once_with(command,None)
     service.dispatches.finish.assert_awaited_once_with(command,receipt)
 

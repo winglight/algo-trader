@@ -8,6 +8,7 @@ import asyncio
 from contextlib import asynccontextmanager
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,7 @@ import re
 from types import SimpleNamespace
 from urllib.parse import urlparse
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -488,10 +490,71 @@ def test_confirmed_open_admission_serializes_account_risk_and_rechecks_before_na
     asyncio.run(scenario())
 
 
+def test_confirmed_open_reserves_current_broker_cash_and_rechecks_before_sending():
+    from src.orders.options_dispatch import OptionGroupDispatchRepository
+
+    async def scenario():
+        async with database() as (repo, _, sessions, target):
+            now = datetime.now(timezone.utc)
+            candidates = []
+            for suffix in ('cash-first', 'cash-second'):
+                plan, command = inputs(target, suffix)
+                wire = plan.model_dump(mode='json')
+                start = now - timedelta(minutes=1)
+                wire['entry_policy'].update(valid_from=utc_string(start),
+                    entry_deadline=utc_string(now + timedelta(minutes=5)),
+                    trade_date=start.astimezone(ZoneInfo('America/New_York')).date().isoformat())
+                wire['exit_policy']['due_at'] = utc_string(now + timedelta(minutes=10))
+                wire['confirmation'].update(confirmed_at=utc_string(now - timedelta(seconds=1)),
+                    quote_as_of=utc_string(now - timedelta(seconds=2)))
+                plan = OptionExecutionSpec.model_validate(wire)
+                command_wire = confirmed_open(command).model_dump(mode='json')
+                command_wire['order_group']['plan_hash'] = content_hash('OptionExecutionSpec', wire)
+                candidates.append((plan, rehash(command_wire)))
+            first = candidates[0][1].order_group
+            funding = Decimal(first.signed_limit) * first.groups * candidates[0][0].legs[0].contract.multiplier
+            assert funding > 0
+
+            async def funds(amount, buying_power=100000000):
+                async with sessions() as session:
+                    await session.execute("""UPDATE option_account_snapshot SET cash_available=:cash,
+                        option_buying_power=:bp,as_of=UTC_TIMESTAMP(6) WHERE account_key=:key""",
+                        {'key': account_key(target), 'cash': amount, 'bp': buying_power})
+
+            await funds(funding)
+            results = await asyncio.gather(*(prepare(repo, sessions, plan, command, confirmed=True)
+                                             for plan, command in candidates), return_exceptions=True)
+            refused = [item.code for item in results if isinstance(item, OptionDomainError)]
+            assert refused == ['ACCOUNT_CASH_EXCEEDED']
+            accepted = next(command for (_, command), result in zip(candidates, results)
+                            if not isinstance(result, BaseException))
+            dispatch = OptionGroupDispatchRepository(sessions)
+            assert await dispatch.begin(accepted, None)
+            await funds(funding - Decimal('0.01'))
+            with pytest.raises(OptionDomainError, match='ACCOUNT_CASH_EXCEEDED'):
+                await dispatch.authorize_confirmed_open(accepted)
+            await funds(funding, buying_power=0)
+            with pytest.raises(OptionDomainError, match='ACCOUNT_BP_EXCEEDED'):
+                await dispatch.authorize_confirmed_open(accepted)
+            await funds(funding)
+            async with sessions() as session:
+                await session.execute("""UPDATE option_account_snapshot SET as_of=UTC_TIMESTAMP(6)-INTERVAL 6 SECOND
+                    WHERE account_key=:key""", {'key': account_key(target)})
+            with pytest.raises(OptionDomainError, match='ACCOUNT_SNAPSHOT_STALE'):
+                await dispatch.authorize_confirmed_open(accepted)
+            await funds(funding)
+            assert (await dispatch.authorize_confirmed_open(accepted)).command_hash == accepted.payload_hash
+
+    asyncio.run(scenario())
+
+
 def test_dispatch_recovery_pages_past_failed_queue_head_in_original_queue_order():
     async def scenario():
         async with database() as (repository, _, sessions, target):
             for index in range(101):
+                async with sessions() as session:
+                    await session.execute("""UPDATE option_account_snapshot SET as_of=UTC_TIMESTAMP(6)
+                        WHERE account_key=:key""", {'key': account_key(target)})
                 spec, command = inputs(target, suffix=f'{index:03}')
                 await prepare(repository, sessions, spec, confirmed_open(command), confirmed=True)
             async with sessions() as session:

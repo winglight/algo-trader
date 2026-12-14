@@ -115,7 +115,8 @@ def check_instruction(instruction, group_id, request, issuer="options"):
         "IDEMPOTENCY_CONFLICT", "Replacement ID already has another price instruction.")
 
 
-async def finish_confirmed_open(repository, ownership, group_id, request, *, adapter, abandon=False, on_admitted=None):
+async def finish_confirmed_open(repository, ownership, group_id, request, *, adapter, abandon=False,
+                                on_admitted=None, refresh_funds=None):
     from ati_shared_sdk.common.options.confirmed_open import ConfirmedOptionOpen
     from ati_shared_sdk.common.options.contract import content_hash
     from ati_shared_sdk.common.options.protection import require_terminal_orders
@@ -229,14 +230,16 @@ async def finish_confirmed_open(repository, ownership, group_id, request, *, ada
         return initial
     adapter_id = await adapter(target)
     try:
+        if refresh_funds is not None:
+            await refresh_funds(target, spec.risk_policy.account_snapshot_max_age_ms)
         async with repository.sessions() as session:
             return await resolve(session, observed=observed, adapter_id=adapter_id)
     except OptionDomainError as error:
-        if error.code != "ORDER_EVIDENCE_PENDING":
+        from .confirmed_option_exposure import OPEN_FUNDING_REFUSALS
+        if error.code not in OPEN_FUNDING_REFUSALS | {'ORDER_EVIDENCE_PENDING'}:
             raise
-        # The final account-wide gate found an unresolved broker callback.
-        # The transaction rolled back, so the same price instruction can
-        # resume when the original journal has a resolved ownership view.
+        # The same bounded instruction can resume on subsequent native
+        # evidence. The failed transaction never commits a successor.
         return result("WAITING", reason=error.code)
 
 
