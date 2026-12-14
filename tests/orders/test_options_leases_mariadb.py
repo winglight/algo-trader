@@ -342,11 +342,20 @@ def test_http_client_and_restarted_repository_share_the_same_writer_authority():
                 updated = await client.renew_writer(identity, renew(targets[0]))
                 assert updated.resource_version == 2
                 assert await client.writer_lease(identity, targets[0]) == updated
-                assert guard.calls == 6  # Reading the committed lease does not invoke Runner.
+                assert guard.calls == 4
                 guard.target = None
+                offline = await client.renew_writer(identity, renew(targets[0], command_id="offline-renew"))
+                assert offline.guardian_epoch == receipt.guardian_epoch and offline.resource_version == 3
+                await expire(sessions, identity)
+                recovered = await client.claim_writer(identity, claim(targets[0], command_id="offline-reclaim",
+                    guardian_instance_id="replacement", expected_epoch=offline.guardian_epoch))
+                assert recovered.guardian_epoch == offline.guardian_epoch + 1
+                with pytest.raises(OptionDomainError, match="WRITER_FENCED"):
+                    await client.renew_writer(identity, renew(targets[0], command_id="old-owner"))
+                assert guard.calls == 4
                 with pytest.raises(OptionDomainError, match="CONNECTION_FENCED"):
-                    await client.renew_writer(identity, renew(targets[0], command_id="stale"))
-                assert await counts(sessions, targets[0]) == [1, 2, 2]
+                    await client.claim_writer(identity, claim(targets[0], command_id="unverified-bootstrap"))
+                assert await counts(sessions, targets[0]) == [1, 4, 4]
     asyncio.run(scenario())
 
 
