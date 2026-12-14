@@ -283,12 +283,12 @@ def test_ib_opt_and_bag_retain_native_identity_before_socket_send(monkeypatch):
 
 
 async def flex_cancellation_flow(journal, normalizer, collector, groups, sessions, target, group_id):
-    """Continue the existing corrected execution through official XML import."""
-    import base64
+    """Replay retained XML evidence linked to an existing corrected execution."""
     from hashlib import sha256
     from xml.etree import ElementTree as ET
-    from ati_shared_sdk.common.options.flex import FlexCoverageQuery, FlexStatementImport
+    from ati_shared_sdk.common.options.flex import FlexCoverageQuery
     from src.broker_runner.options_lifecycle import OptionLifecycleArchive
+    from tests.account.ib_flex_fixture import retain_flex_fixture
     from tests.orders.test_options_groups_mariadb import lots
     from algo_trader_broker_adapter_ibkr_paper import IBKRPaperAdapter
     from algo_trader_broker_sdk.options import ActivityQuery, OptionVerifiedAccount
@@ -336,7 +336,14 @@ async def flex_cancellation_flow(journal, normalizer, collector, groups, session
         return adapter, adapter._option_account_binding
     runtime = SimpleNamespace(guard=guard, current_account=verified, normalizer=normalizer)
     before = (await journal.page(query(target))).head_sequence
-    request = FlexStatementImport(context=target, file_hash=sha256(raw).hexdigest(), xml_base64=base64.b64encode(raw).decode())
+    file_hash = sha256(raw).hexdigest()
+
+    async def retain_statement(data):
+        async def resolve(native_id, symbol):
+            return await normalizer._resolve(target, adapter.adapter_id, native_id, symbol)
+
+        return await retain_flex_fixture(archive, scope, data, native["native_account_ref"], resolve)
+
     async with runner_http(journal, runtime, role="account") as (client, _, app):
         app.state.option_lifecycle_archive = archive
         coverage_query = FlexCoverageQuery(context=target, from_date="2026-10-07", to_date="2026-10-07")
@@ -373,17 +380,17 @@ async def flex_cancellation_flow(journal, normalizer, collector, groups, session
             proceeds="-248", netCash="-248.6")
         async def import_fee(tree):
             data = ET.tostring(tree)
-            body = FlexStatementImport(context=target, file_hash=sha256(data).hexdigest(), xml_base64=base64.b64encode(data).decode())
-            pending = await client.import_option_flex_statement(body)
+            fee_hash = sha256(data).hexdigest()
+            pending = await retain_statement(data)
             assert not pending.complete and any(item.startswith("FLEX_FEE_PENDING:") for item in pending.unresolved_refs)
-            assert await coverage_file() != body.file_hash
+            assert await coverage_file() != fee_hash
             retained_coverage = await client.option_flex_coverage(coverage_query)
             assert not retained_coverage.complete and any(item.startswith("FLEX_FEE_PENDING:") for item in retained_coverage.unresolved_refs)
-            assert retained_coverage.days == empty_coverage.days or retained_coverage.days[0].file_hash != body.file_hash
+            assert retained_coverage.days == empty_coverage.days or retained_coverage.days[0].file_hash != fee_hash
             await RunnerOptionNormalizer(journal).replay(adapter, target)
-            await resume_coverage(body.file_hash)
-            settled = await client.import_option_flex_statement(body)
-            assert settled.complete and await client.import_option_flex_statement(body) == settled
+            await resume_coverage(fee_hash)
+            settled = await retain_statement(data)
+            assert settled.complete and await retain_statement(data) == settled
             await collector.ingest(await journal.page(query(target)))
             await collector.replay(target)
         await import_fee(fee_tree)
@@ -398,18 +405,18 @@ async def flex_cancellation_flow(journal, normalizer, collector, groups, session
             assert count["n"] == 2
         assert sum(abs(item["signed_remaining_contracts"]) for item in await lots(sessions, target)) == 2
         before = (await journal.page(query(target))).head_sequence
-        receipt = await client.import_option_flex_statement(request)
+        receipt = await retain_statement(raw)
         assert not receipt.complete and any(item.startswith("FLEX_TRADE_CANCEL_PENDING:") for item in receipt.unresolved_refs)
         assert any(item.startswith("FLEX_FEE_PENDING:") for item in receipt.unresolved_refs)
-        assert await coverage_file() != request.file_hash
+        assert await coverage_file() != file_hash
         await RunnerOptionNormalizer(journal).replay(adapter, target)
-        await resume_coverage(request.file_hash)
-        receipt = await client.import_option_flex_statement(request)
+        await resume_coverage(file_hash)
+        receipt = await retain_statement(raw)
         assert receipt.complete
         # Both independent receipts retain their raw source and normalized fact.
         assert (await journal.page(query(target))).head_sequence == before + 4
         await RunnerOptionNormalizer(journal).replay(adapter, target)
-        assert await client.import_option_flex_statement(request) == receipt
+        assert await retain_statement(raw) == receipt
     page = await journal.page(query(target, after=before))
     bust = next(event.fact for event in page.events if event.kind == "NORMALIZED"
         and event.fact.kind == "EXECUTION" and event.fact.is_bust)

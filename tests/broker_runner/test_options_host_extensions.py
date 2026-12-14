@@ -56,30 +56,20 @@ def test_invalid_native_preparation_does_not_reach_transport(monkeypatch,wire):
 
 
 @pytest.mark.asyncio
-async def test_native_statement_route_rejects_undeclared_format_after_verifying_account():
-    import base64
-    from hashlib import sha256
+async def test_options_reconciliation_and_statement_upload_routes_are_absent():
     import httpx
     from fastapi import FastAPI
-    from ati_shared_sdk.common.options.http_errors import option_error_response
-    from ati_shared_sdk.common.options.models import ExecutionTarget
-    from ati_shared_sdk.common.options.service_auth import OptionServiceAuth
-    from src.broker_runner.options_routes import router
-    target=ExecutionTarget(broker='provider-v3',environment='LIVE',account_id='account',profile_id='profile',expected_generation=1)
-    adapter=N(adapter_id='provider-v3',manifest=lambda:N(provider_id='provider-v3'),bind_option_account=lambda _:None,
-        import_option_flex_statement=AsyncMock())
-    runtime=N(current_account=AsyncMock(return_value=(adapter,N(broker=target.broker))),normalizer=N(_resolve=AsyncMock()))
+    from src.account.routes.options import router as account_router
+    from src.broker_runner.options_routes import router as runner_router
+
     app=FastAPI()
-    app.state.options_service_auth=OptionServiceAuth({'account':'a'*32})
-    app.state.option_context=runtime
-    app.state.option_lifecycle_archive=N(retain=AsyncMock())
-    app.add_exception_handler(OptionDomainError,option_error_response)
-    app.include_router(router)
-    raw=b'<original-native-format/>'
+    app.include_router(account_router)
+    app.include_router(runner_router)
+    paths = {route.path for route in app.routes}
+    assert not any(path.endswith('/lifecycle/flex/import') for path in paths)
+    assert not any('/reconciliations/' in path for path in paths)
+    assert '/broker/options/v1/lifecycle/flex/coverage' in paths
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='http://fixture') as http:
-        response=await http.post('/broker/options/v1/lifecycle/flex/import',json=dict(context=target.model_dump(mode='json'),
-            file_hash=sha256(raw).hexdigest(),xml_base64=base64.b64encode(raw).decode()),headers={'authorization':'Bearer '+'a'*32})
-    assert response.status_code==422 and response.json()['error']['code']=='FLEX_BROKER_INVALID',response.text
-    runtime.current_account.assert_awaited_once()
-    adapter.import_option_flex_statement.assert_not_awaited()
-    app.state.option_lifecycle_archive.retain.assert_not_awaited()
+        assert (await http.post('/broker/options/v1/lifecycle/flex/import', json={})).status_code == 404
+        assert (await http.post('/internal/options/v1/accounts/fixture/lifecycle/flex/import', json={})).status_code == 404
+        assert (await http.get('/internal/options/v1/accounts/fixture/reconciliations/checkpoint')).status_code == 404

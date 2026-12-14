@@ -422,7 +422,8 @@ def test_http_refresh_collects_separate_ports_persists_and_reads_same_checkpoint
                 assert position["cost_basis_cash"] == "480.000000000002"
                 assert positions.json()["checkpoint"] == snapshot["checkpoint"]
                 historical = await client.get(base + "/reconciliations/" + snapshot["checkpoint"], params=query)
-                assert historical.status_code == 200 and historical.json() == snapshot
+                assert historical.status_code == 404
+                assert await repo.by_checkpoint(target, snapshot["checkpoint"]) == snapshot
                 capability = await client.get(base + "/capabilities", params=query)
                 assert capability.status_code == 200 and capability.json() == caps.model_dump(mode="json")
                 unknown = await client.get(base + "/reconciliations/" + "0" * 64, params=query)
@@ -446,7 +447,7 @@ def test_http_refresh_collects_separate_ports_persists_and_reads_same_checkpoint
                 now[0] += timedelta(seconds=6)
                 stale = await client.get(base + "/positions", params=query)
                 assert stale.status_code == 409 and stale.json()["error"]["code"] == "ACCOUNT_SNAPSHOT_STALE"
-                assert (await client.get(base + "/reconciliations/" + snapshot["checkpoint"], params=query)).status_code == 200
+                assert await repo.by_checkpoint(target, snapshot["checkpoint"]) == snapshot
     asyncio.run(scenario())
 
 

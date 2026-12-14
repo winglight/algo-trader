@@ -117,21 +117,3 @@ async def positions(request: Request, target: ExecutionTarget = Depends(query_ta
 async def lifecycle_events(request: Request, target: ExecutionTarget = Depends(query_target),
                            after_cursor: int = Query(default=0, ge=0), limit: int = Query(default=100, ge=1, le=200)):
     return await service(request).activities(target, cursor=after_cursor, limit=limit)
-
-
-@router.post("/lifecycle/flex/import")
-async def import_flex_statement(request: Request, account_id: str):
-    from ati_shared_sdk.common.options.flex import read_flex_upload
-    request.app.state.options_service_auth.authenticate(request.headers.get("authorization"), allowed=frozenset({"options"}))
-    require(not request.query_params, "FLEX_FILE_INVALID", "Statement imports have no query overrides.")
-    try:
-        upload = await read_flex_upload(request.stream())
-    except ValidationError as exc:
-        raise OptionDomainError("FLEX_FILE_INVALID", "A scoped original XML file and hash are required.") from exc
-    require(upload.context.account_id == account_id, "EXECUTION_TARGET_CHANGED", "Account URL and statement target differ.")
-    return await service(request).import_flex_statement(upload)
-
-
-@router.get("/reconciliations/{checkpoint}")
-async def reconciliation(checkpoint: str, request: Request, target: ExecutionTarget = Depends(query_target)):
-    return await service(request).checkpoint(target, checkpoint)

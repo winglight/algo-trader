@@ -7,7 +7,6 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from dataclasses import asdict
 from hashlib import sha256
-import base64
 from xml.etree import ElementTree as ET
 
 import httpx
@@ -17,8 +16,6 @@ from decimal import Decimal
 from algo_trader_broker_sdk.options import BrokerOptionBinding, OptionContract, OptionContractKey, QualificationResult, OptionVerifiedAccount, ActivityQuery
 from algo_trader_broker_adapter_ibkr_paper import IBKRPaperAdapter
 from ati_shared_sdk.common.broker.client import BrokerRunnerClient
-from ati_shared_sdk.common.options.account_client import OptionAccountClient
-from ati_shared_sdk.common.options.flex import FlexStatementImport
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.http_errors import option_error_response
 from ati_shared_sdk.common.options.service_auth import OptionServiceAuth
@@ -29,7 +26,20 @@ from src.account.options_projection import RunnerAccountEvidence
 from src.broker_runner.options_lifecycle import OptionLifecycleArchive
 
 
-async def assignment(target, short, sessions, observed, *, account_http, broker, contracts=1, canceled=False, expected_revision=None):
+async def retain_flex_fixture(archive, scope, raw, native_account, resolve_contract):
+    from algo_trader_broker_adapter_ibkr_paper.options_lifecycle import parse
+
+    store = FlexRequestState(archive.sessions, scope)
+
+    async def retain(value):
+        return await archive.retain(scope, value)
+
+    await parse(raw, account=native_account, accounts=frozenset({native_account}),
+        resolve_contract=resolve_contract, retain=retain, statement_store=store)
+    return await store.receipt(sha256(raw).hexdigest())
+
+
+async def assignment(target, short, sessions, observed, *, broker, contracts=1, canceled=False, expected_revision=None):
     path = Path(__file__).resolve().parents[2] / "adapters/packages/ibkr-paper/tests/test_options_reads.py"
     spec = importlib.util.spec_from_file_location("ib_flex_native_fixture", path)
     module = importlib.util.module_from_spec(spec)
@@ -82,15 +92,14 @@ async def assignment(target, short, sessions, observed, *, account_http, broker,
         runner = BrokerRunnerClient(object(), options_service_token="a" * 32)
         async def connected(): return http
         runner._ensure_client = connected
-        broker.import_flex_statement = runner.import_option_flex_statement
-        options_account = OptionAccountClient("http://account", service_token="s" * 32, client=account_http)
-        request = FlexStatementImport(context=target, file_hash=sha256(raw).hexdigest(),
-            xml_base64=base64.b64encode(raw).decode())
-        receipt = await options_account.import_flex_statement(request)
+        async def resolve(native, contract_symbol):
+            return await runtime.normalizer._resolve(target, adapter.adapter_id, native, contract_symbol)
+
+        receipt = await retain_flex_fixture(archive, scope, raw, native_account, resolve)
         assert receipt.complete and receipt.event_count == 1
         assert receipt.from_date == receipt.to_date == "2026-10-07"
-        assert await options_account.import_flex_statement(request) == receipt
-        # With no web token, a fresh adapter reads the imported durable source.
+        assert await retain_flex_fixture(archive, scope, raw, native_account, resolve) == receipt
+        # A fresh adapter reads the retained durable source through the ordinary port.
         page = await runner.option_lifecycle_events(ActivityQuery(**asdict(scope), since=None, cursor=None, limit=200))
         assert page.complete and len(page.events) == 1
         item = page.events[0]
@@ -101,7 +110,7 @@ async def assignment(target, short, sessions, observed, *, account_http, broker,
         saved = (await session.execute("SELECT file_hash FROM broker_option_flex_day WHERE account_key=:key AND trade_date='2026-10-07'",
             {"key": scope.execution_target})).mappings().first()
         if expected_revision is None:
-            assert saved["file_hash"] == request.file_hash
+            assert saved["file_hash"] == sha256(raw).hexdigest()
     await FlexRequestState(archive.sessions,scope).save(source_key, None)
     assert await FlexRequestState(archive.sessions,scope).load(source_key) is None
     from algo_trader_broker_adapter_ibkr_paper.options_cash_fees import parse as parse_cash_fees

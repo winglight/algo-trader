@@ -363,7 +363,7 @@ def test_full_account_refresh_and_checkpoint_recovery_use_orders_authority_and_b
                         cash = str(Decimal(short.contract.strike) * 100)
                         if broker_name == "IBKR":
                             from tests.account.ib_flex_fixture import assignment
-                            event = await assignment(target, short, account_sessions, observed.as_of, account_http=http, broker=broker)
+                            event = await assignment(target, short, account_sessions, observed.as_of, broker=broker)
                             observed = copy(observed, fees=[fee.model_dump(mode="json") for fee in broker.fixture_flex_fees],
                                 fees_complete=False, fee_quality_reasons=["IB_COMMISSION_RECONCILIATION_REQUIRED"])
                         else:
@@ -431,7 +431,7 @@ def test_full_account_refresh_and_checkpoint_recovery_use_orders_authority_and_b
                         assert not allocated.unallocated_lifecycle
                         if broker_name == "IBKR":
                             corrected = await assignment(target, short, account_sessions, observed.as_of,
-                                account_http=http, broker=broker, contracts=2)
+                                broker=broker, contracts=2)
                         else:
                             corrected = await alpaca_assignment(target, short, account_sessions, status="correct", contracts=2)
                         revised_positions = [copy(p, signed_contracts=0, cost_basis_cash="0")
@@ -469,9 +469,9 @@ def test_full_account_refresh_and_checkpoint_recovery_use_orders_authority_and_b
                         previous_event = corrected
                         if broker_name == "IBKR":
                             canceled = await assignment(target, short, account_sessions, observed.as_of,
-                                account_http=http, broker=broker, contracts=2, canceled=True)
+                                broker=broker, contracts=2, canceled=True)
                             assert await assignment(target, short, account_sessions, observed.as_of,
-                                account_http=http, broker=broker, expected_revision=3) == canceled
+                                broker=broker, expected_revision=3) == canceled
                         else:
                             canceled = await alpaca_assignment(target, short, account_sessions, status="canceled", contracts=2)
                             # Re-reading original executed bytes after cancel must

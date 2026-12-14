@@ -23,7 +23,6 @@ class BrokerAccountEvidencePort(Protocol):
     async def guard_target(self, target: ExecutionTarget) -> None: ...
     async def option_account_capabilities(self, target: ExecutionTarget) -> OptionAccountCapabilities: ...
     async def option_account_observation(self, target: ExecutionTarget) -> BrokerAccountObservation: ...
-    async def import_flex_statement(self, request): ...
 
 
 class OrdersOwnershipPort(Protocol):
@@ -195,24 +194,8 @@ class OptionAccountEvidenceService:
             except TimeoutError:
                 raise exc from None
 
-    async def checkpoint(self, target: ExecutionTarget, checkpoint: str) -> dict:
-        await self.guard(target)
-        result = await self.repository.by_checkpoint(target, checkpoint)
-        if result is None:
-            raise OptionDomainError("RECONCILIATION_NOT_FOUND", "Account reconciliation not found.", status=404)
-        await self.guard(target)
-        return result
-
     async def activities(self, target: ExecutionTarget, *, cursor: int, limit: int):
         await self.guard(target)
         result = await self.repository.lifecycle_events(target, after_cursor=cursor, limit=limit)
         await self.guard(target)
         return result
-
-    async def import_flex_statement(self, request):
-        await self.guard(request.context)
-        result = await self.broker.import_flex_statement(request)
-        require(result.context == request.context and result.file_hash == request.file_hash,
-                "FLEX_RECEIPT_INVALID", "Statement receipt changed context or file.")
-        await self.guard(request.context)
-        return result.model_dump(mode="json")
