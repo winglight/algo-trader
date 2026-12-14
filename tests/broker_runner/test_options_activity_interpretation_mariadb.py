@@ -235,21 +235,22 @@ def test_cached_native_order_tampering_remains_pending_without_another_financial
     asyncio.run(scenario())
 
 
-def test_interpretation_http_cannot_inject_native_facts_skip_cursors_or_bypass_service_roles():
+def test_retired_interpretation_rejects_before_reading_archives_or_broker_orders():
     async def scenario():
-        async with database() as (journal, target, _, context, selection):
-            spec, command = bound_inputs(target)
-            _, _, calls, *_ = await setup(journal, target, context, selection, spec, command)
-            from tests.broker_runner.test_options_journal_mariadb import TOKENS
-            async with runner_http(journal, context) as (_, http, app):
-                path = "/broker/options/v1/activities/interpret"
-                wire = ActivityInterpretRequest(context=target, limit=1).model_dump(mode="json")
-                assert (await http.post(path, json=wire)).status_code == 401
-                assert (await http.post(path, json=wire, headers={"Authorization": "Bearer " + TOKENS["market"]})).status_code == 403
-                headers = {"Authorization": "Bearer " + TOKENS["account"]}
-                assert (await http.post(path, json=wire, headers=headers)).status_code == 503
-                app.state.option_activity_interpreter = RunnerOptionActivityInterpreter(journal)
-                for change in ({"limit": 11}, {"limit": True}, {"fact": {}}, {"after_work_id": 999}, {"context": {}}):
-                    assert (await http.post(path, json={**wire, **change}, headers=headers)).status_code == 422
-                assert not calls
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from tests.broker_runner.test_options_journal_mariadb import TOKENS
+
+        replay = AsyncMock(side_effect=AssertionError('The retired route cannot acquire broker order evidence'))
+        async with runner_http(None, object()) as (_, http, app):
+            app.state.option_activity_interpreter = SimpleNamespace(replay=replay)
+            path = '/broker/options/v1/activities/interpret'
+            assert (await http.post(path)).status_code == 401
+            assert (await http.post(path, headers={'Authorization': 'Bearer ' + TOKENS['market']})).status_code == 403
+            for principal in ('account', 'orders'):
+                retired = await http.post(path, content=b'invalid JSON', headers={'Authorization': 'Bearer ' + TOKENS[principal]})
+                assert retired.status_code == 410
+                assert retired.json()['error']['code'] == 'OPTION_ACTIVITY_INTERPRET_RETIRED'
+        replay.assert_not_awaited()
     asyncio.run(scenario())

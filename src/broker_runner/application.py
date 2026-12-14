@@ -46,7 +46,6 @@ from src.broker_runner.options_calendar_rules import BrokerCalendarRules
 from src.broker_runner.options_lifecycle import OptionLifecycleArchive
 from src.broker_runner.underlying_reference_store import UnderlyingReferenceStore
 from src.broker_runner.options_normalization import RunnerOptionNormalizer
-from src.broker_runner.options_activity_interpretation import RunnerOptionActivityInterpreter
 from src.broker_runner.options_activity_worker import RunnerOptionActivityWorker
 from src.broker_runner.options_context_repository import OptionContextRepository
 from src.broker_runner.options_journal import RunnerOptionJournal
@@ -878,7 +877,6 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             app.state.option_lifecycle_archive = OptionLifecycleArchive(create_session_factory(database_engine))
             app.state.underlying_reference_store = UnderlyingReferenceStore(create_session_factory(database_engine))
             await app.state.underlying_reference_store.initialize()
-            app.state.option_activity_interpreter = RunnerOptionActivityInterpreter(app.state.option_journal)
         if database_engine is not None and broker_account_profile_service is not None:
             option_selection = RedisActiveAdapterSelectionStore(redis_manager, settings.active_adapter_redis_key)
             option_gate = BrokerSwitchGateReader(redis_manager, enabled=True)
@@ -1034,7 +1032,6 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             if app.state.underlying_reference_store is not None:
                 await app.state.underlying_reference_store.aclose()
                 app.state.underlying_reference_store = None
-            app.state.option_activity_interpreter = None
             if app.state.option_context is not None:
                 try:
                     await app.state.option_context.close()
@@ -1083,7 +1080,6 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
     app.state.option_journal = None
     app.state.option_lifecycle_archive = None
     app.state.underlying_reference_store = None
-    app.state.option_activity_interpreter = None
     app.state.options_service_auth = OptionServiceAuth.from_json(env_map.get("ATI_OPTIONS_SERVICE_TOKENS"))
     from .options_references import configured_collector
     app.state.option_reference_collector = configured_collector(env_map)
