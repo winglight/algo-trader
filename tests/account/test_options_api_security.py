@@ -1,6 +1,6 @@
 import asyncio
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -9,6 +9,7 @@ import httpx
 import pytest
 
 from ati_shared_sdk.common.options.account_evidence import account_key
+from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, utc_string
 from ati_shared_sdk.common.audit_middleware import install_audit_http_middleware
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.models import ExecutionTarget
@@ -159,3 +160,38 @@ def test_account_app_registers_private_options_routes_without_legacy_auth_bypass
     app = create_app(AccountServiceSettings(service_registry_enabled=False), AccountServiceResources(options_service_tokens={}))
     assert "/internal/options/v1/accounts/{account_id}/snapshots" in {route.path for route in app.routes}
     assert app.state.option_account_service is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('callback_inventory', [False, True])
+async def test_retained_account_read_honors_native_position_callback_clocks(callback_inventory):
+    from tests.account.test_options_repository_mariadb import copy, evidence
+
+    @asynccontextmanager
+    async def sessions():
+        yield None
+
+    now = datetime(2026, 12, 14, 14, 50, tzinfo=timezone.utc)
+    target = copy(TARGET, broker='IBKR')
+    observation, ownership, capabilities = evidence(target, now)
+    position_clock = utc_string(now - timedelta(minutes=5))
+    position = copy(observation.positions[0], broker_as_of=position_clock, received_at=position_clock)
+    inventory = dict(provider_id='IBKR', source='IB_ACCOUNT_PORTFOLIO_STREAM', as_of=utc_string(now),
+                     received_at=utc_string(now), complete=True, positions=[], reason_codes=[],
+                     raw_ref=digest('native-portfolio-fixture')) if callback_inventory else None
+    observation = copy(observation, positions=[position], stock_inventory=inventory)
+    payload = dict(observation=observation.model_dump(mode='json'), ownership=ownership.model_dump(mode='json'),
+                   capabilities=capabilities.model_dump(mode='json'))
+    repository = OptionAccountRepository(sessions, clock=lambda: now)
+    repository._row = AsyncMock(return_value=dict(account_key=account_key(target), payload=canonical_bytes(payload).decode()))
+
+    if not callback_inventory:
+        with pytest.raises(OptionDomainError, match='POSITION_SNAPSHOT_STALE'):
+            await repository.latest(target, exact_context=True)
+        return
+
+    result = await repository.latest(target, exact_context=True)
+    assert result['observation']['positions'][0]['broker_as_of'] == position_clock
+    now += timedelta(seconds=6)
+    with pytest.raises(OptionDomainError, match='ACCOUNT_SNAPSHOT_STALE'):
+        await repository.latest(target, exact_context=True)

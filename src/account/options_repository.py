@@ -179,16 +179,20 @@ class OptionAccountRepository:
                     next_action="Wait for a committed Account observation or explicitly request a fresh snapshot.")
             self._scope(row, target)
             payload = self._payload(row["payload"])
+            observation = BrokerAccountObservation.model_validate(payload['observation'])
             if exact_context:
-                require(payload['observation']['execution_target'] == target.model_dump(mode='json'),
+                require(observation.execution_target == target,
                     'EXECUTION_TARGET_CHANGED', 'The cached source differs from the requested option context.')
             now = self.clock()
-            require(0 <= (now - utc_datetime(payload["observation"]["as_of"])).total_seconds() * 1000 <= max_age_ms,
+            require(0 <= (now - utc_datetime(observation.as_of)).total_seconds() * 1000 <= max_age_ms,
                     "ACCOUNT_SNAPSHOT_STALE", "Stored account snapshot needs broker refresh.")
             require(0 <= (now - utc_datetime(payload["ownership"]["as_of"])).total_seconds() * 1000 <= max_age_ms,
                     "OWNERSHIP_STALE", "Orders ownership checkpoint needs refresh.")
-            require(all(0 <= (now - utc_datetime(p["broker_as_of"])).total_seconds() * 1000 <= max_age_ms
-                        for p in payload["observation"]["positions"]), "POSITION_SNAPSHOT_STALE", "Broker positions need refresh.")
+            # A verified callback inventory retains each unchanged position's
+            # event time. Account and Orders observations still need to be fresh.
+            if not observation.uses_broker_callbacks:
+                require(all(0 <= (now - utc_datetime(p.broker_as_of)).total_seconds() * 1000 <= max_age_ms
+                            for p in observation.positions), "POSITION_SNAPSHOT_STALE", "Broker positions need refresh.")
             require(now < utc_datetime(payload["capabilities"]["valid_until"]), "ACCOUNT_CAPABILITIES_EXPIRED", "Stored account permissions need refresh.")
             return payload
 
