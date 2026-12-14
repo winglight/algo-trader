@@ -9512,9 +9512,9 @@ class OrderExecutionService:
     async def _apply_trade_update(
         self, order: OrderRecord, update: TradeUpdate
     ) -> OrderRecord:
+        _require_legacy_order(order)
         if _option_trade_update(update) or not self._matches_managed_stop_update(order, update):
             return order
-        _require_legacy_order(order)
         # Aggregated snapshots below may mutate `order` before buffering. Keep
         # the true pre-callback state for change detection and fill deltas.
         previous_record = self._snapshot_order(order)

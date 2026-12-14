@@ -12,12 +12,16 @@ def test_native_worker_can_consume_once_after_async_authority_check():
         gate = SubmissionGate(validate, check)
         with pytest.raises(BrokerOrderError): gate.consume()
         await gate.prepare()
+        assert gate.send_boundary is None
         await asyncio.to_thread(gate.consume)
         assert gate.consumed
+        boundary = gate.send_boundary
+        assert boundary is not None and boundary[0] > 0 and boundary[1].utcoffset().total_seconds() == 0
         validate.assert_awaited_once()
         check.assert_called_once()
         with pytest.raises(BrokerOrderError): await gate.prepare()
         with pytest.raises(BrokerOrderError): gate.consume()
+        assert gate.send_boundary == boundary
     asyncio.run(scenario())
 
 
@@ -53,7 +57,7 @@ def test_failed_final_check_cannot_be_reused_after_connection_recovers():
         gate = SubmissionGate(AsyncMock(), Mock(side_effect=ValueError("changed connection")))
         await gate.prepare()
         with pytest.raises(ValueError): gate.consume()
-        assert not gate.consumed
+        assert not gate.consumed and gate.send_boundary is None
         gate.check_current = Mock()
         with pytest.raises(BrokerOrderError): gate.consume()
     asyncio.run(scenario())

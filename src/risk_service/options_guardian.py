@@ -11,12 +11,14 @@ from ati_shared_sdk.common.options.canonical import decimal_string, decimal_valu
 from ati_shared_sdk.common.options.allocation_reconciliation import ALLOCATION_CHANGED
 from ati_shared_sdk.common.options.economics import conservative_limit, quote_value
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
+from ati_shared_sdk.common.options.latency import exit_trace, mark, order_attempt, record
 from ati_shared_sdk.common.options.orders_control import WriterLeaseClaim, WriterLeaseRenew
 from ati_shared_sdk.common.options.protection import (
     ProtectionOrdersQuery, ProtectionTerminalRequest, ProtectionReplacementRequest,
     require_current_round_orders,
 )
 from ati_shared_sdk.common.options.market import OptionMarketQuery
+from ati_shared_sdk.common.options.models import CommandAccepted
 from ati_shared_sdk.common.options.cancel import OptionCancelRequest
 from ati_shared_sdk.common.options.residual import close_selection
 from src.copilot_notifications import CopilotNotifications
@@ -372,7 +374,32 @@ class OptionGuardian:
         from ati_shared_sdk.common.options.account_evidence import account_key
         key = account_key(details.session.execution_target)
         async with self._exit_locks.setdefault(key, asyncio.Lock()):
-            return await self._close_current(details)
+            try:
+                return await self._close_current(details)
+            except (OptionDomainError, TimeoutError) as error:
+                if details.active_close_intent_id:
+                    record(LOGGER, exit_trace(details.active_close_intent_id), 'EXIT_ATTEMPT_FAILED', mark(),
+                           lane='EXIT', environment=details.session.execution_target.environment,
+                           outcome=getattr(error, 'code', 'EXIT_TIMEOUT'))
+                raise
+
+    async def submit_close(self, authority):
+        command = authority.command
+        group = command.order_group
+        trace = exit_trace(group.intent_id)
+        facts = {'attempt_id': order_attempt(group.order_group_id), 'lane': 'EXIT',
+                 'environment': group.execution_target.environment}
+        orders = self._orders()
+        record(LOGGER, trace, 'EXIT_ORDERS_CALL_STARTED', mark(), **facts)
+        try:
+            receipt = await orders.submit_group(command)
+        except (OptionDomainError, TimeoutError) as error:
+            record(LOGGER, trace, 'EXIT_ORDERS_RESULT', mark(), **facts,
+                   outcome=getattr(error, 'code', 'ORDERS_OUTCOME_UNKNOWN'))
+            raise
+        status = receipt.status if isinstance(receipt, CommandAccepted) else 'RECEIPT_STATUS_UNAVAILABLE'
+        record(LOGGER, trace, 'EXIT_ORDERS_RESULT', mark(), **facts, outcome=status)
+        return receipt
 
     async def _close_current(self, details):
         state = details.session
@@ -399,7 +426,7 @@ class OptionGuardian:
             break
         # An ambiguous Orders result retains the original command and permit.
         # Only the local preparation above may reacquire evidence.
-        return await self._orders().submit_group(authority.command)
+        return await self.submit_close(authority)
 
     async def finalize(self, details, *, abort_unaccepted=False):
         state = details.session
@@ -497,7 +524,7 @@ class OptionGuardian:
                     raise
                 details = await self.repository.get(state.protection_session_id, state.execution_target)
         # An uncertain transport outcome belongs to this exact command.
-        return await self._orders().submit_group(authority.command)
+        return await self.submit_close(authority)
 
     async def complete_partial_close(self,details,group_id,*,canceled=False):
         state=details.session

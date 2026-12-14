@@ -410,7 +410,7 @@ class RunnerOptionContext:
             await self.repository.invalidate(self._bound[0].connection_id)
 
     async def guarded_option_order(self, scope, request, *, authorize, check_authority, cancel_original=None,
-                                   retain_native=None, option_shape=None, on_unconsumed=None):
+                                   retain_native=None, option_shape=None, on_unconsumed=None, on_send_boundary=None):
         active, verified = await self.current_account(scope)
         require(scope == self.scope(self._bound[1]) or cancel_original is not None
             or bool(request.legs) and all(leg.position_effect == 'CLOSE' for leg in request.legs),
@@ -457,3 +457,9 @@ class RunnerOptionContext:
             raise
         finally:
             gate.cancel()
+            if on_send_boundary is not None and gate.send_boundary is not None:
+                try:
+                    on_send_boundary(*gate.send_boundary)
+                except Exception:
+                    import logging
+                    logging.getLogger(__name__).exception('Could not log option submission timing')

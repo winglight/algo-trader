@@ -6,8 +6,10 @@ the actual native send, after their connection/qualification/queue waits.
 """
 
 import json
+from datetime import datetime, timezone
 from hashlib import sha256
 from threading import Lock
+from time import monotonic_ns
 from typing import Awaitable, Callable, Protocol
 
 from .dto import OrderResult, StockOrderRequest
@@ -32,6 +34,7 @@ class SubmissionGate:
         self._native_retained = False
         self._lock = Lock()
         self._state = "NEW"
+        self._send_boundary = None
 
     async def prepare(self):
         with self._lock:
@@ -55,6 +58,7 @@ class SubmissionGate:
                 raise BrokerOrderError("Submission gate is unavailable or already consumed", code="broker_submission_fenced")
             self._state = "CANCELLED"
             self.check_current()
+            self._send_boundary = (monotonic_ns(), datetime.now(timezone.utc))
             self._state = "CONSUMED"
 
     async def record_native(self, payload: bytes):
@@ -75,6 +79,11 @@ class SubmissionGate:
         except BaseException:
             self.cancel()
             raise
+
+    @property
+    def send_boundary(self) -> tuple[int, datetime] | None:
+        with self._lock:
+            return self._send_boundary
 
     @property
     def consumed(self):

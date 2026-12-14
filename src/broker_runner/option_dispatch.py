@@ -12,6 +12,7 @@ from ati_shared_sdk.common.change_workers import notify_committed
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import canonical_bytes, decimal_value, digest, strict_json_loads, utc_datetime, utc_string
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
+from ati_shared_sdk.common.options.latency import CLOCK_ID, exit_trace, mark, order_attempt, record
 from ati_shared_sdk.common.options.models import EconomicLeg, OptionOrderGroupCommand
 from ati_shared_sdk.common.options.option_dispatch import (
     OptionDispatchNoEffect, OptionDispatchReceipt, native_no_effect_snapshot_hash,
@@ -371,6 +372,10 @@ class GuardedOptionDispatch:
                 check()
             await self.repository.begin(command, approval, native)
             started = True
+        attempt_id = order_attempt(group.order_group_id)
+        trace_id = exit_trace(group.intent_id) if closing else attempt_id
+        timing = {'attempt_id': attempt_id, 'lane': 'EXIT' if closing else 'OPEN',
+                  'environment': group.execution_target.environment}
         try:
             native_options = {}
             if isinstance(self.context, RunnerOptionContext):
@@ -378,6 +383,10 @@ class GuardedOptionDispatch:
                     nonlocal not_sent
                     not_sent = await self.repository.no_effect(command, 'RUNNER_UNCONSUMED_GATE_V1', {'gate_consumed':False})
                 native_options['on_unconsumed'] = unconsumed
+                def send_boundary(monotonic_ns, observed_at):
+                    record(LOGGER, trace_id, 'NATIVE_SEND_GATE_CONSUMED',
+                           {'clock_id': CLOCK_ID, 'monotonic_ns': monotonic_ns, 'observed_at': utc_string(observed_at)}, **timing)
+                native_options['on_send_boundary'] = send_boundary
             if native_preparation:
                 async def retain_native(payload):
                     from src.broker_adapters.options import state_extension
@@ -390,8 +399,11 @@ class GuardedOptionDispatch:
             receipt = OptionDispatchReceipt(command_hash=command.payload_hash, native=dataclass_to_payload(result))
             receipt.check(command)
             await self.repository.finish(command, receipt)
+            record(LOGGER, trace_id, 'NATIVE_DISPATCH_RESULT', mark(), **timing, outcome=result.status)
             return receipt
         except BaseException as exc:
+            record(LOGGER, trace_id, 'NATIVE_DISPATCH_RESULT', mark(), **timing,
+                   outcome='OPTION_DISPATCH_UNKNOWN' if started and not not_sent else getattr(exc, 'code', type(exc).__name__))
             if started and not not_sent:
                 try:
                     await self.repository.finish(command)

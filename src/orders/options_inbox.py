@@ -5,6 +5,7 @@ payloads have credentials removed by their source adapter before receipt. No
 HTTP ingress, broker writer or reconciliation-complete assertion is provided.
 """
 
+import logging
 from hashlib import sha256
 from uuid import uuid4
 
@@ -12,6 +13,7 @@ from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, utc_datetime
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.execution_identity import option_execution_key
+from ati_shared_sdk.common.options.latency import mark, order_attempt, record as record_timing
 from ati_shared_sdk.common.options.models import ExecutionTarget, FeeRevision, Fill, OptionExecutionSpec
 from ati_shared_sdk.common.options.order_events import BROKER_FACT, BrokerOrderLinkFact
 
@@ -20,6 +22,9 @@ from .options_ownership import payload, project_ownership, rows
 from .options_progress import ensure_client_reference
 from .options_store import lock_account, row
 from .options_execution_alias import resolve_execution_alias
+
+
+LOGGER = logging.getLogger(__name__)
 
 
 def _reference(value, *, nullable=False):
@@ -217,6 +222,11 @@ class OptionEventInbox:
                 price=fact.price if fact.price is not None else ancestor.price, multiplier=fact.multiplier,
                 effective_at=fact.effective_at, source=target.broker, is_bust=fact.is_bust)
             await self.fills.record_fill_in_transaction(session, target, account, order_id=leg["order_id"], fill=fill, raw_ref=record["receipt_id"])
+            if not fill.is_bust and (previous is None or previous.is_bust):
+                timestamp = mark()
+                attempt_id = order_attempt(state['group_id'])
+                session.after_commit(lambda: record_timing(LOGGER, attempt_id, 'EXECUTION_RETAINED', timestamp,
+                    attempt_id=attempt_id, environment=target.environment, source_at=fill.effective_at))
             from .options_paper_fees import apply_paper_fee
             order = await row(session, 'SELECT adapter_id FROM orders WHERE id=:id', dict(id=leg['order_id']))
             await apply_paper_fee(self.fills, session, target, account, fill, adapter_id=order['adapter_id'])

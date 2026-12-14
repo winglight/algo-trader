@@ -16,6 +16,7 @@ from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, strict_json_loads, utc_datetime, utc_string
 from ati_shared_sdk.common.options.contract import content_hash
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
+from ati_shared_sdk.common.options.latency import exit_trace, mark, order_attempt, record
 from ati_shared_sdk.common.options.exit_evaluator import ExitState, tighten_stop
 from ati_shared_sdk.common.options.canonical import decimal_string, decimal_value
 from ati_shared_sdk.common.options.models import ExecutionTarget, ProtectionSession
@@ -232,6 +233,26 @@ class OptionProtectionRepository:
 
     async def _save(self, session, details, kind, *, create=False):
         started = perf_counter()
+        timing = None
+        if details.active_close_intent_id and kind in {'REQUEST_CLOSE', 'RESIDUAL_EXIT_REQUESTED',
+                'LATE_EXPOSURE_RESTORED', 'PROTECTION_EXIT_TRIGGERED', 'CLOSE_PERMIT_ISSUED', 'CLOSE_REPLACEMENT_AUTHORIZED'}:
+            price = kind in {'CLOSE_PERMIT_ISSUED', 'CLOSE_REPLACEMENT_AUTHORIZED'}
+            point = 'EXIT_PRICE_AUTHORIZED' if price else 'EXIT_TRIGGER'
+            trace = exit_trace(details.active_close_intent_id)
+            timestamp = mark()
+            facts = {'lane': 'EXIT', 'outcome': 'PRICED' if price else details.close_reason,
+                     'environment': details.session.execution_target.environment}
+            if price:
+                command = details.close_authorization.command
+                facts['attempt_id'] = order_attempt(command.order_group.order_group_id)
+                quotes = details.close_authorization.market.quotes if details.close_authorization.market else []
+                if quotes:
+                    facts['quote_age_ms'] = max(int((utc_datetime(timestamp['observed_at']) - utc_datetime(quote.as_of))
+                                                    .total_seconds() * 1000) for quote in quotes)
+            timing = {'trace_id': trace, 'point': point, **timestamp, **facts}
+            after_commit = getattr(session, 'after_commit', None)
+            if after_commit is not None:
+                after_commit(lambda: record(LOGGER, trace, point, timestamp, **facts))
         # Validation is pure, but large immutable proofs can occupy the event
         # loop for hundreds of milliseconds. Keep current authority reads and
         # lease heartbeats responsive; all DB writes and fences stay here.
@@ -256,8 +277,11 @@ class OptionProtectionRepository:
         self._remember(params['id'], params['hash'], params['payload'], details)
         written = perf_counter()
         if kind not in PROTECTION_OBSERVATIONS:
+            event = {"session_id": params["id"], "resource_version": params["version"], "state": wire}
+            if timing is not None:
+                event['latency_sample'] = timing
             await self.exposure._event(session, params["key"], params["id"], kind,
-                {"session_id": params["id"], "resource_version": params["version"], "state": wire})
+                event)
         if kind in {'CLOSE_PERMIT_ISSUED', 'CLOSE_REPLACEMENT_AUTHORIZED'}:
             LOGGER.warning('Option close persistence timing kind=%s validation_ms=%s encoding_ms=%s write_ms=%s event_ms=%s bytes=%s',
                 kind, int((validated-started)*1000), int((serialized-validated)*1000),
