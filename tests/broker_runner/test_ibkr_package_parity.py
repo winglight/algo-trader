@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib
 import importlib.util
 from pathlib import Path
 
@@ -72,6 +73,7 @@ def test_external_normalizers_match_core_provider() -> None:
 @pytest.mark.asyncio
 async def test_native_ib_account_read_flow_projects_into_account(monkeypatch):
     from types import SimpleNamespace
+    import sys
     from unittest.mock import AsyncMock
     from ati_shared_sdk.common.options.models import ExecutionTarget
     from ati_shared_sdk.common.options.order_events import native_order_reference
@@ -79,15 +81,21 @@ async def test_native_ib_account_read_flow_projects_into_account(monkeypatch):
 
     # Reuse the adapter's single native read walkthrough rather than maintain
     # another fabricated Account DTO or a second acceptance scenario matrix.
-    path = PACKAGE_ROOT.parent.parent / "tests" / "test_options_reads.py"
-    spec = importlib.util.spec_from_file_location("ib_options_read_walkthrough", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    fixture_path = PACKAGE_ROOT.parent.parent / "tests"
+    fixture_package = "ati_ib_options_fixtures"
+    spec = importlib.util.spec_from_file_location(fixture_package, fixture_path / "__init__.py",
+        submodule_search_locations=[str(fixture_path)])
+    assert spec is not None and spec.loader is not None
+    package = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, fixture_package, package)
+    spec.loader.exec_module(package)
+    module = importlib.import_module(f"{fixture_package}.test_options_reads")
     target = ExecutionTarget(broker="IBKR", environment="PAPER", account_id="fixture-account",
                              profile_id="fixture-profile", expected_generation=1)
 
     async def project(state):
-        client = SimpleNamespace(option_account_state=AsyncMock(return_value=state))
+        client = SimpleNamespace(option_account_state=AsyncMock(return_value=state),
+                                 option_recovery_context=AsyncMock(return_value=None))
         observation = await RunnerAccountEvidence(client).option_account_observation(target)
         assert observation.execution_target == target
         assert observation.option_buying_power == "8000" and observation.bp_semantics == "AVAILABLE_FUNDS"
@@ -96,11 +104,8 @@ async def test_native_ib_account_read_flow_projects_into_account(monkeypatch):
         assert [(p.cost_basis_cash, p.average_premium_per_unit) for p in observation.positions] == [("480", "2.4"), ("-180", "0.9")]
         assert all(p.cost_basis_unit == "CASH_TOTAL" for p in observation.positions)
         assert observation.open_order_refs == [native_order_reference(target, "IBKR_PERM_ID", "19001")]
-        assert observation.orders_complete and not observation.quality_reasons
-        assert len(observation.cash_executions) == 1
-        booked = observation.cash_executions[0]
-        assert (booked.source, booked.execution_id, booked.broker_order_id, booked.price) == (
-            "IB_ACCOUNT_EXECUTION", "0001.fixture.980.02", "IBKR_PERM_ID:20980", "19.5")
+        assert observation.positions_complete and not observation.orders_complete
+        assert not observation.executions_complete and not observation.cash_executions
         assert not observation.lifecycle_events and not observation.fees
 
     async def project_snapshot(adapter, scope, contracts, bindings, snapshot):
@@ -123,6 +128,7 @@ async def test_native_ib_account_read_flow_projects_into_account(monkeypatch):
             qualify_option_contracts=AsyncMock(return_value=QualificationBatch(tuple(
                 QualificationResult(contract.canonical_id, "EXACT", binding, contract, ())
                 for contract, binding in zip(contracts, bindings)), snapshot.observed_at)),
+            option_recovery_context=AsyncMock(return_value=None),
             option_snapshot=AsyncMock(return_value=snapshot))
         market = await OptionMarketService(runner).snapshot(query)
         assert len(market.native_greeks) == 2 and not market.executable
