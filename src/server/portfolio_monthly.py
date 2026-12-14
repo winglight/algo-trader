@@ -358,17 +358,18 @@ class MonthlyPortfolio(BaseRepository):
     async def run(self):
         while True:
             self.changed.clear()
+            started = datetime.now(NEW_YORK)
+            deadline = datetime.combine(started.date(), time(8), NEW_YORK)
+            if started >= deadline:
+                deadline += timedelta(days=1)
             try:
                 await self.process()
             except Exception as error:
                 LOGGER.warning('Portfolio review pass failed (%s)', type(error).__name__)
             try:
-                # Revisit closed months at the next accounting deadline for late fees.
-                now = datetime.now(NEW_YORK)
-                deadline = datetime.combine(now.date(), time(8, 15), NEW_YORK)
-                if now >= deadline:
-                    deadline += timedelta(days=1)
-                await asyncio.wait_for(self.changed.wait(), timeout=(deadline.astimezone(UTC) - now.astimezone(UTC)).total_seconds())
+                # If this pass crossed the cutoff, immediately pick up the newly due month.
+                remaining = (deadline.astimezone(UTC) - datetime.now(UTC)).total_seconds()
+                await asyncio.wait_for(self.changed.wait(), timeout=max(0, remaining))
             except TimeoutError:
                 pass
 

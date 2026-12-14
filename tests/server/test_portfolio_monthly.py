@@ -96,6 +96,12 @@ def test_combined_report_counts_idle_half_day_and_preserves_independent_costs():
     result = monthly_report(MONTH, scope, missing_costs, ledger(executions), option_reports())
     assert result['average_net'] == Decimal(200) and result['average_after_all_costs'] is None
 
+    unattributed = order(5, last, 'SELL', 150, 1, package_version_id=None,
+                         entry_order_links=[{'order_id': 999, 'quantity': 1}])
+    report = monthly_report(MONTH, scope, evidence, ledger([*executions, unattributed]), option_reports())
+    assert report['planned_days'] == 3 and report['known_net'] == Decimal(600)
+    assert report['incomplete_days'] == 1 and report['meets_target'] is None
+
 
 def test_previous_close_sets_opening_inventory_without_counting_prior_month():
     previous_day, closing = date(2026, 11, 30), date(2026, 12, 1)
@@ -134,6 +140,30 @@ async def test_monthly_worker_uses_source_contracts_and_reads_only_completed_mon
     args = service.publish.await_args.args
     assert args[:2] == (MONTH, 'PAPER')
     assert args[2]['incomplete_days'] == 3 and args[2]['known_net'] == Decimal(554)
+
+
+@pytest.mark.asyncio
+async def test_monthly_worker_rechecks_if_initial_pass_crosses_the_eight_am_cutoff(monkeypatch):
+    clock = iter((datetime.fromisoformat('2026-12-01T07:59:59-05:00'),
+                  datetime.fromisoformat('2026-12-01T13:00:01+00:00')))
+
+    class ReviewClock(datetime):
+        @classmethod
+        def now(cls, tz):
+            return next(clock).astimezone(tz)
+
+    async def stop_before_waiting(awaitable, *, timeout):
+        awaitable.close()
+        assert timeout == 0
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr('src.server.portfolio_monthly.datetime', ReviewClock)
+    monkeypatch.setattr('src.server.portfolio_monthly.asyncio.wait_for', stop_before_waiting)
+    service = MonthlyPortfolio(None, None)
+    service.process = AsyncMock()
+    with pytest.raises(asyncio.CancelledError):
+        await service.run()
+    service.process.assert_awaited_once()
 
 
 @pytest.mark.asyncio
