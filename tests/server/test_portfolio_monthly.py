@@ -5,14 +5,16 @@ import os
 from datetime import date, datetime
 from decimal import Decimal
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
 from fastapi import FastAPI
 
-from ati_shared_sdk.common.accounting.performance import PerformanceLedger
+from ati_shared_sdk.common.accounting.performance import PerformanceLedger, VERSION
 from ati_shared_sdk.common.http_security import get_current_user
+from src.orders.models import OrderFillRecord
+from src.orders.repository import OrderRepository
 from src.server.portfolio_monthly import MonthlyEvidence, MonthlyPortfolio, PortfolioScope, month_due, monthly_report
 from src.server.routes.portfolio import router
 
@@ -143,6 +145,79 @@ async def test_monthly_worker_uses_source_contracts_and_reads_only_completed_mon
 
 
 @pytest.mark.asyncio
+async def test_monthly_worker_preserves_fast_source_when_peer_times_out(monkeypatch):
+    monkeypatch.setattr('src.server.portfolio_monthly.SOURCE_TIMEOUT_SECONDS', 0.01)
+    blocked = asyncio.Event()
+
+    async def slow_orders(**_kwargs):
+        await blocked.wait()
+
+    state = SimpleNamespace(settings=SimpleNamespace(admin_username='owner'),
+                            orders_client=SimpleNamespace(get_scoped_performance_ledger=slow_orders))
+    service = MonthlyPortfolio(None, SimpleNamespace(state=state))
+    service.fetch_all = AsyncMock(return_value=[
+        {'config_key': service.key(month, 'PAPER', 'scope'), 'config_value': scope_for().model_dump_json()}
+        for month in (date(2026, 10, 1), MONTH)
+    ])
+    service.read = AsyncMock(return_value=None)
+    service.read_options = AsyncMock(return_value=option_reports())
+    service.publish = AsyncMock()
+
+    await service.process(from_month=MONTH)
+
+    service.read_options.assert_awaited_once_with(MONTH, 'owner')
+    assert service.publish.await_count == 1
+    report = service.publish.await_args.args[2]
+    assert report['known_net'] == Decimal(554)
+    assert report['average_net'] is None and len(report['unavailable_sources']) == 1
+
+
+@pytest.mark.asyncio
+async def test_monthly_worker_reacts_to_committed_source_hints_without_waiting_for_clock():
+    hints, completed = asyncio.Queue(), asyncio.Queue()
+    cursor = SimpleNamespace(wait=hints.get)
+    service = MonthlyPortfolio(None, None, signals=SimpleNamespace(open=AsyncMock(return_value=cursor)))
+
+    async def process(*, from_month):
+        completed.put_nowait(from_month)
+
+    service.process = process
+    task = asyncio.create_task(service.run())
+    try:
+        assert await asyncio.wait_for(completed.get(), timeout=2) is None
+        hints.put_nowait([('orders.portfolio.month', '2026-12-01'),
+                          ('options.portfolio.month', '2026-11-01'),
+                          ('orders.portfolio.month', '2026-09-01'),
+                          ('orders.cash.native', '2026-01-01')])
+        # Startup and the new cursor may each request durable replay once.
+        while (earliest := await asyncio.wait_for(completed.get(), timeout=2)) is None:
+            pass
+        assert earliest == date(2026, 9, 1)
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+
+@pytest.mark.asyncio
+async def test_ordinary_fee_revision_notifies_its_fill_month_after_storage():
+    repo = OrderRepository(None)
+    repo.signals = SimpleNamespace(notify=Mock())
+    repo._get_fill_table_columns = AsyncMock(return_value={'commission', 'fill_time'})
+    fill = OrderFillRecord(adapter_id='ib', adapter_execution_id='fixture-fill',
+        adapter_metadata={'extensions': {'accounting': {'performanceVersion': VERSION}}},
+        fill_time=datetime.fromisoformat('2026-12-01T00:30:00+00:00'))
+    repo.get_fill_by_adapter_execution_id = AsyncMock(return_value=fill)
+
+    async def committed(*_args):
+        repo.signals.notify.assert_not_called()
+
+    repo.execute = AsyncMock(side_effect=committed)
+    assert await repo.update_fill_fields('ib', 'fixture-fill', commission='1') is fill
+    repo.signals.notify.assert_called_once_with('orders.portfolio.month', '2026-11-01')
+
+
+@pytest.mark.asyncio
 async def test_monthly_worker_rechecks_if_initial_pass_crosses_the_eight_am_cutoff(monkeypatch):
     clock = iter((datetime.fromisoformat('2026-12-01T07:59:59-05:00'),
                   datetime.fromisoformat('2026-12-01T13:00:01+00:00')))
@@ -243,6 +318,15 @@ async def test_mariadb_monthly_report_preserves_prior_revisions_and_evidence():
     engine = create_async_engine(DatabaseSettings(dsn=dsn))
     settings = SimpleNamespace(admin_username='portfolio-mariadb-test')
     service = MonthlyPortfolio(create_session_factory(engine), SimpleNamespace(state=SimpleNamespace(settings=settings)))
+    committed = []
+
+    async def checked_push(event, payload, *, username, require_authenticated):
+        assert event == 'strategy_spec.reports' and payload == {'month': MONTH.isoformat(), 'reportType': 'portfolio-monthly'}
+        assert username == settings.admin_username and require_authenticated
+        row = await service.read(service.key(MONTH, 'PAPER', 'report'))
+        committed.append(row['revision'] if row else None)
+
+    service.app.state.websocket_hub = SimpleNamespace(broadcast_to_user=checked_push)
     try:
         await service.execute('''CREATE TABLE IF NOT EXISTS config (
             config_key VARCHAR(191) PRIMARY KEY, config_value LONGTEXT
@@ -268,6 +352,7 @@ async def test_mariadb_monthly_report_preserves_prior_revisions_and_evidence():
         await service.publish(MONTH, 'PAPER', latest | {'unavailable_sources': ['network']}, '2026-12-03T13:15:00+00:00')
         report = await service.read(service.key(MONTH, 'PAPER', 'report'))
         assert report['revision'] == 2 and report['average_after_all_costs'] is None
+        assert committed == [None, 1, 2]
         assert await service.read(service.key(MONTH, 'PAPER', 'revision.1')) == old
         assert await service.read(service.key(MONTH, 'PAPER', 'evidence.' + old['evidence_fingerprint'])) == (
             evidence.model_dump(mode='json')

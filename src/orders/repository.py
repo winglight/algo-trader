@@ -9,7 +9,9 @@ from typing import Any, List, Mapping, Sequence
 
 import asyncio
 import logging
+from ati_shared_sdk.common.accounting.performance import VERSION as PERFORMANCE_VERSION
 from ati_shared_sdk.common.accounting.rounding import MoneyRoundingPolicy
+from ati_shared_sdk.common.market_data.equity_calendar import NEW_YORK
 from ati_shared_sdk.common.schemas import FundingLedgerEntryV1, canonical_decimal_string
 from enum import Enum
 
@@ -53,6 +55,22 @@ class OrderRepository(BaseRepository):
         signals = getattr(self, 'signals', None)
         if signals is not None:
             signals.notify('orders.cash.record', str(order_id))
+
+    def _portfolio_fill_changed(self, fill, *, timestamp_changed=False):
+        signals = getattr(self, 'signals', None)
+        if signals is None or fill is None:
+            return
+        extensions = (fill.adapter_metadata or {}).get('extensions')
+        accounting = extensions.get('accounting') if isinstance(extensions, Mapping) else None
+        if not isinstance(accounting, Mapping) or accounting.get('performanceVersion') != PERFORMANCE_VERSION:
+            return
+        if timestamp_changed or fill.fill_time is None:
+            signals.notify('orders.portfolio.month', '*')
+            return
+        stamp = fill.fill_time
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=timezone.utc)
+        signals.notify('orders.portfolio.month', stamp.astimezone(NEW_YORK).date().replace(day=1).isoformat())
 
     async def deactivate_unidentified(self, order_id, *, cutoff):
         # Legacy databases may not have durable exit flags. Never weaken the
@@ -1345,7 +1363,9 @@ class OrderRepository(BaseRepository):
         if row is None:
             raise RuntimeError("Failed to fetch persisted order fill")
         stored = OrderFillRecord.from_row(row)
-        if not inserted:
+        if inserted:
+            self._portfolio_fill_changed(stored)
+        else:
             merge_updates: dict[str, Any] = {}
             for field_name in (
                 "fill_time",
@@ -2375,7 +2395,9 @@ class OrderRepository(BaseRepository):
         values.extend((adapter_id, adapter_execution_id))
         sql = f"UPDATE order_fills SET {', '.join(assignments)} WHERE adapter_id = ? AND adapter_execution_id = ?"
         await self.execute(sql, values)
-        return await self.get_fill_by_adapter_execution_id(adapter_id, adapter_execution_id)
+        updated = await self.get_fill_by_adapter_execution_id(adapter_id, adapter_execution_id)
+        self._portfolio_fill_changed(updated, timestamp_changed=fields.get('fill_time') is not None)
+        return updated
 
     async def move_fill_to_order(
         self,
@@ -2404,6 +2426,7 @@ class OrderRepository(BaseRepository):
         updated = await self.get_fill_by_adapter_execution_id(
             adapter_id, adapter_execution_id
         )
+        self._portfolio_fill_changed(updated)
         return current, updated
 
     @staticmethod

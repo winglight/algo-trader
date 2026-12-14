@@ -1384,7 +1384,8 @@ def create_app(
         if session_factory is not None:
             from src.server.portfolio_monthly import MonthlyPortfolio
 
-            app.state.monthly_portfolio = MonthlyPortfolio(session_factory, app)
+            portfolio_signals = ChangeSignals(resources.redis_manager) if resources.redis_manager is not None else None
+            app.state.monthly_portfolio = MonthlyPortfolio(session_factory, app, signals=portfolio_signals)
             monthly_portfolio_task = asyncio.create_task(app.state.monthly_portfolio.run(), name="monthly-portfolio-review")
         try:
             yield

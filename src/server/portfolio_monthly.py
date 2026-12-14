@@ -15,6 +15,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstrai
 from ati_shared_sdk.common.accounting.execution_sessions import ClosingPrice, ExecutionSession, ledger_session_series
 from ati_shared_sdk.common.accounting.performance import PerformanceLedger
 from ati_shared_sdk.common.accounting.session_pnl import SessionPnl, SessionSeries, daily_portfolio_pnl
+from ati_shared_sdk.common.change_workers import run_change_worker
 from ati_shared_sdk.common.http_security import create_access_token
 from ati_shared_sdk.common.market_data.equity_calendar import NEW_YORK, cash_sessions
 from ati_shared_sdk.database import BaseRepository
@@ -23,6 +24,8 @@ from ati_shared_sdk.shared.service_config import ServiceConfigResolver
 
 LOGGER = logging.getLogger(__name__)
 PREFIX = 'portfolio.monthly.v1.'
+SOURCE_TOPICS = {'orders.portfolio.month', 'options.portfolio.month'}
+SOURCE_TIMEOUT_SECONDS = 25
 Fingerprint = Annotated[str, StringConstraints(pattern=r'^[0-9a-f]{64}$')]
 Reference = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=191)]
 Cash = Annotated[Decimal, Field(allow_inf_nan=False, max_digits=36, decimal_places=12)]
@@ -249,10 +252,13 @@ def monthly_report(month, scope, evidence, orders, options, previous=None):
 
 
 class MonthlyPortfolio(BaseRepository):
-    def __init__(self, session_factory, app):
+    def __init__(self, session_factory, app, *, signals=None):
         super().__init__(session_factory)
         self.app = app
         self.changed = asyncio.Event()
+        self.signals = signals
+        self.pending_months = set()
+        self.rescan_all = True
         self.options_resolver = None
 
     def prefix(self):
@@ -269,11 +275,12 @@ class MonthlyPortfolio(BaseRepository):
     async def seal(self, month, scope):
         key = self.key(month, scope.environment, 'scope')
         value = scope.model_dump(mode='json')
-        await self.execute('INSERT IGNORE INTO config (config_key,config_value) VALUES (?,?)',
-                           (key, canonical(value)))
+        result = await self.execute('INSERT IGNORE INTO config (config_key,config_value) VALUES (?,?)',
+                                    (key, canonical(value)))
         matches = await self.read(key) == value
-        if matches:
-            self.changed.set()
+        if result.rowcount:
+            self.request_scan(month)
+            await self.notify_month(month)
         return matches
 
     async def save_evidence(self, month, environment, evidence):
@@ -286,7 +293,7 @@ class MonthlyPortfolio(BaseRepository):
                 ON DUPLICATE KEY UPDATE config_value=VALUES(config_value)''',
                 (self.key(month, environment, 'evidence'), payload))
             await session.commit()
-        self.changed.set()
+        self.request_scan(month)
 
     async def previous(self, month, environment):
         prior = (month - timedelta(days=1)).replace(day=1)
@@ -313,6 +320,18 @@ class MonthlyPortfolio(BaseRepository):
                                   (self.key(month, environment, f'revision.{revision}'), report))
             await session.execute('UPDATE config SET config_value=? WHERE config_key=?', (report, key))
             await session.commit()
+        await self.notify_month(month)
+
+    async def notify_month(self, month):
+        hub = getattr(self.app.state, 'websocket_hub', None)
+        if hub is None:
+            return
+        try:
+            await hub.broadcast_to_user('strategy_spec.reports',
+                {'reportType': 'portfolio-monthly', 'month': month.isoformat()},
+                username=self.app.state.settings.admin_username, require_authenticated=True)
+        except Exception as error:
+            LOGGER.warning('Portfolio month %s notification unavailable (%s)', month, type(error).__name__)
 
     async def read_options(self, month, owner):
         if self.options_resolver is None:
@@ -327,14 +346,15 @@ class MonthlyPortfolio(BaseRepository):
             response.raise_for_status()
             return response.json()['items']
 
-    async def process(self):
+    async def process(self, *, from_month=None):
         as_of = datetime.now(UTC)
         owner = self.app.state.settings.admin_username
         rows = await self.fetch_all('SELECT config_key,config_value FROM config WHERE config_key LIKE ?',
                                     (f'{self.prefix()}%.scope',))
         for row in rows:
             month = date.fromisoformat(row['config_key'].split('.')[-2])
-            if month >= as_of.astimezone(NEW_YORK).date().replace(day=1) or as_of < month_due(month):
+            if (from_month is not None and month < from_month
+                    or month >= as_of.astimezone(NEW_YORK).date().replace(day=1) or as_of < month_due(month)):
                 continue
             try:
                 scope = PortfolioScope.model_validate_json(row['config_value'])
@@ -343,11 +363,12 @@ class MonthlyPortfolio(BaseRepository):
                 cutoff = max((session.closes_at for item in scope.ordinary for session in item.sessions()),
                              default=month_due(month))
                 orders_client = getattr(self.app.state, 'orders_client', None)
-                async with asyncio.timeout(25):
-                    orders, options = await asyncio.gather(
-                        orders_client.get_scoped_performance_ledger(as_of=cutoff.isoformat()) if orders_client else no_data(),
-                        self.read_options(month, owner), return_exceptions=True,
-                    )
+                orders_read = orders_client.get_scoped_performance_ledger(as_of=cutoff.isoformat()) if orders_client else no_data()
+                orders, options = await asyncio.gather(
+                    asyncio.wait_for(orders_read, timeout=SOURCE_TIMEOUT_SECONDS),
+                    asyncio.wait_for(self.read_options(month, owner), timeout=SOURCE_TIMEOUT_SECONDS),
+                    return_exceptions=True,
+                )
                 value = await asyncio.to_thread(monthly_report, month, scope, evidence,
                     None if isinstance(orders, Exception) else orders, None if isinstance(options, Exception) else options,
                     previous)
@@ -355,15 +376,47 @@ class MonthlyPortfolio(BaseRepository):
             except Exception as error:
                 LOGGER.warning('Portfolio month %s awaits evidence (%s)', month, type(error).__name__)
 
+    def request_scan(self, month=None):
+        if month is None:
+            self.rescan_all = True
+        else:
+            self.pending_months.add(month)
+        self.changed.set()
+
+    async def source_changed(self, subjects):
+        if subjects is None:
+            self.request_scan()
+            return
+        current = datetime.now(NEW_YORK).date().replace(day=1)
+        for subject in subjects:
+            try:
+                month = date.fromisoformat(subject)
+            except ValueError:
+                continue
+            if month.day == 1 and month < current:
+                self.request_scan(month)
+
     async def run(self):
+        if self.signals is None:
+            await self.run_calendar()
+            return
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(run_change_worker(self.signals, self.source_changed, topics=SOURCE_TOPICS, logger=LOGGER))
+            await self.run_calendar()
+
+    async def run_calendar(self):
         while True:
             self.changed.clear()
+            from_month = None if self.rescan_all else min(self.pending_months, default=None)
+            self.pending_months.clear()
+            self.rescan_all = False
             started = datetime.now(NEW_YORK)
             deadline = datetime.combine(started.date(), time(8), NEW_YORK)
             if started >= deadline:
                 deadline += timedelta(days=1)
             try:
-                await self.process()
+                # Later months may need the revised opening valuation.
+                await self.process(from_month=from_month)
             except Exception as error:
                 LOGGER.warning('Portfolio review pass failed (%s)', type(error).__name__)
             try:
@@ -371,7 +424,7 @@ class MonthlyPortfolio(BaseRepository):
                 remaining = (deadline.astimezone(UTC) - datetime.now(UTC)).total_seconds()
                 await asyncio.wait_for(self.changed.wait(), timeout=max(0, remaining))
             except TimeoutError:
-                pass
+                self.rescan_all = True
 
 
 async def no_data():
