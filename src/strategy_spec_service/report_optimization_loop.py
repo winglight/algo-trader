@@ -755,16 +755,17 @@ class OptimizationLoop:
             if not already and (d['deployment_version']!=expected or d['version_id']!=p['currentVersionId']
                                 or input_digest(d.get('runtime_override',{}))!=p['currentOverrideHash']):
                 raise ValueError('APPLICATION_DEPLOYMENT_CHANGED')
-            # Unknown/truncated ownership is not treated as flat.
-            groups=await self.svc.spec_repo.list_position_groups(deployment_id=identity,limit=1000)
-            orders=await self.svc.spec_repo.list_orders_for_spec(deployment_id=identity,limit=5000)
-            if len(groups)>=1000 or len(orders)>=5000: raise ValueError('APPLICATION_OWNERSHIP_SCAN_TRUNCATED')
-            terminal={'filled','cancelled','canceled','apicancelled','rejected','inactive','expired'}
-            pending=[o for o in orders if str(o.get('status','')).replace(' ','').lower() not in terminal]
-            open_groups=[g for g in groups if abs(float(g.get('net_quantity') or 0))>1e-9]
-            if pending or open_groups:
+            if not already and not await self.svc.spec_repo.deployment_is_flat_for_version_switch(identity):
+                # Bounded sample counts are for display. The storage fence checks
+                # the complete journal, including unresolved intents and fills.
+                groups=await self.svc.spec_repo.list_position_groups(deployment_id=identity,limit=1000)
+                orders=await self.svc.spec_repo.list_orders_for_spec(deployment_id=identity,limit=5000)
+                terminal={'filled','cancelled','canceled','apicancelled','rejected','inactive','expired'}
+                pending=[o for o in orders if str(o.get('status','')).replace(' ','').lower() not in terminal]
+                open_groups=[g for g in groups if abs(float(g.get('net_quantity') or 0))>1e-9]
                 waiting={'pendingOrderCount':len(pending),'openPositionCount':len(open_groups),
-                         'policy':p['policy']}
+                         'countsTruncated':len(groups)>=1000 or len(orders)>=5000,
+                         'unsettledExecution':True,'policy':p['policy']}
                 if task.get('applicationWaiting')!=waiting:
                     return await self.save(task,'apply-wait-'+input_digest(waiting)[:45],
                         'application_waiting_flat',lambda t:{**t,'applicationWaiting':waiting})
@@ -783,8 +784,15 @@ class OptimizationLoop:
                     'previous_application_effect_frozen',lambda t:{**t,'applicationCommit':{**t['applicationCommit'],'previous':prior}})
                 commit=task['applicationCommit']
             if not already:
-                await self.spec.update_deployment(identity,StrategySpecDeploymentUpdateRequest(
-                    versionId=target,runtimeOverride=target_override,expectedDeploymentVersion=expected))
+                try:
+                    await self.spec.update_deployment(identity,StrategySpecDeploymentUpdateRequest(
+                        versionId=target,runtimeOverride=target_override,expectedDeploymentVersion=expected),
+                        _run_lock_held=True)
+                except ValueError as error:
+                    if str(error) != 'strategy_deployment_version_has_unsettled_execution':
+                        raise
+                    # A fact committed during cutover will be read on the next turn.
+                    return
                 d=await self.svc.spec_repo.get_deployment(identity)
             elif str(d['status']).lower()=='running':
                 bundle=await self.spec._get_version_bundle_or_raise(target)

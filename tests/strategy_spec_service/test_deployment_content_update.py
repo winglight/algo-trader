@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import sqlite3
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI
@@ -8,6 +10,7 @@ from httpx import ASGITransport, AsyncClient
 
 from src.server.risk import RiskServiceResponseError
 from src.strategy_spec_service.api import router
+from src.strategy_spec_service.repository import _DEPLOYMENT_CUTOVER_FILTER
 from src.strategy_spec_service.schemas import StrategySpecDeploymentUpdateRequest
 from src.strategy_spec_service.service import StrategySpecService
 
@@ -38,6 +41,7 @@ class _DeploymentUpdateRepository:
         self.updated_runtime_state: dict[str, object] | None = None
         self.updated_validation: dict[str, object] | None = None
         self.events: list[dict] = []
+        self.flat = True
 
     async def get_deployment(self, deployment_id: int):  # type: ignore[no-untyped-def]
         return dict(self.deployment) if deployment_id == 9 else None
@@ -45,12 +49,17 @@ class _DeploymentUpdateRepository:
     async def get_version(self, version_id: int):  # type: ignore[no-untyped-def]
         return {"id": version_id, "package_id": 7} if version_id in {8, 20, 22} else None
 
+    async def deployment_is_flat_for_version_switch(self, deployment_id: int) -> bool:
+        assert deployment_id == 9
+        return self.flat
+
     async def update_deployment(self, deployment_id: int, **kwargs):  # type: ignore[no-untyped-def]
         self.updated_runtime_state = dict(kwargs["runtime_state"])
         self.updated_validation = dict(kwargs["deployment_validation"])
         self.deployment = {
             **self.deployment,
             **kwargs,
+            "entries_paused": kwargs.get("pause_entries_on_cutover", False) or self.deployment.get("entries_paused", False),
             "deployment_version": 3,
         }
         return dict(self.deployment)
@@ -209,6 +218,7 @@ async def test_update_replaces_target_without_validating_old_versions_or_reloadi
     assert repository.deployment["symbol_override"] == symbol
     assert repository.deployment["runtime_override"] == override
     assert repository.updated_validation["validationSource"] == "installed_spec"
+    assert repository.deployment["entries_paused"] is True
     assert calls == ["register", "recover", "wake", "publish"]
     assert not any(e["event_name"] == "spec_runtime.reload_failed" for e in repository.events)
 
@@ -220,3 +230,99 @@ async def test_rules_deployment_rejects_stale_revision_before_any_validation_or_
     with pytest.raises(ValueError,match="strategy_deployment_revision_conflict"):
         await service.update_deployment(9,StrategySpecDeploymentUpdateRequest(versionId=8,expectedDeploymentVersion=1))
     assert repository.updated_runtime_state is None and repository.events==[]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target_hash,expected_error", [
+    ("replacement", "strategy_deployment_version_has_unsettled_execution"),
+    ("obsolete", "strategy_deployment_target_hash_conflict"),
+])
+async def test_active_deployment_keeps_original_risk_registration_when_cutover_is_denied(target_hash, expected_error):
+    repository = _DeploymentUpdateRepository()
+    repository.deployment["status"] = "running"
+    repository.flat = False
+    service = StrategySpecService(repository=repository)
+    service._get_version_bundle_or_raise = AsyncMock(
+        return_value=SimpleNamespace(release_metadata=SimpleNamespace(spec_hash="replacement"))
+    )
+    service._register_risk_spec_runtime = AsyncMock()
+    service._save_deployment_runtime_baseline_from_bundle = AsyncMock()
+    service._subscription_recovery_states[9] = {"attemptCount": 3}
+    app = FastAPI()
+    app.state.strategy_spec_service = service
+    app.include_router(router)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.put("/spec/deployments/9", json={
+            "versionId": 20, "expectedDeploymentVersion": 2, "expectedSpecHash": target_hash,
+        })
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == expected_error
+    assert repository.deployment["version_id"] == 8 and repository.deployment["status"] == "running"
+    assert repository.updated_runtime_state is None and repository.events == []
+    assert service._subscription_recovery_states[9] == {"attemptCount": 3}
+    service._register_risk_spec_runtime.assert_not_awaited()
+    service._save_deployment_runtime_baseline_from_bundle.assert_not_awaited()
+
+
+@pytest.mark.parametrize("evidence,can_switch", [
+    ("settled", True), ("open_position", False), ("pending_order", False),
+    ("unknown_submission", False), ("blocked_before_send", True),
+    ("late_terminal_callback", True), ("orphaned_fill", False), ("changed_hash", False),
+    ("filled_status_without_executions", False), ("cancelled_partial_without_executions", False),
+    ("changed_status", False),
+])
+def test_storage_cutover_filters_live_evidence_in_the_version_update(evidence, can_switch):
+    db = sqlite3.connect(":memory:")
+    db.create_function("CONCAT", 2, lambda left, right: left + str(right))
+    try:
+        db.executescript("""
+            CREATE TABLE strategy_deployments (id INTEGER PRIMARY KEY, package_id, version_id, status);
+            CREATE TABLE strategy_package_versions (id INTEGER PRIMARY KEY, package_id, spec_hash);
+            CREATE TABLE position_groups (id INTEGER PRIMARY KEY, deployment_id, net_quantity, status);
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, deployment_id, metrics_owner_id, position_group_id,
+                                 status, filled_quantity, intent_id, quantity_decimal, quantity);
+            CREATE TABLE order_fills (order_id, adapter_execution_id, quantity, price);
+            CREATE TABLE spec_runtime_events (id INTEGER PRIMARY KEY, deployment_id, trace_type, trace_id, event_name);
+            INSERT INTO strategy_deployments VALUES (9, 7, 8, 'running'), (10, 7, 8, 'running');
+            INSERT INTO strategy_package_versions VALUES (8, 7, 'previous'), (20, 7, 'replacement');
+            INSERT INTO position_groups VALUES (101, 9, 0, 'closed'), (102, 10, 2, 'open');
+            INSERT INTO orders VALUES (1, 9, 'spec-deployment:9', 101, 'Filled', 1, 'closed-entry', NULL, 1);
+            INSERT INTO order_fills VALUES (1, 'native-1', 1, 101);
+            INSERT INTO orders VALUES (2, 10, 'spec-deployment:10', 102, 'Submitted', 0, 'another-deployment', NULL, 1);
+        """)
+        if evidence == "open_position":
+            db.execute("UPDATE position_groups SET net_quantity=1, status='open' WHERE id=101")
+        if evidence == "pending_order":
+            db.execute("INSERT INTO orders VALUES (3,NULL,'spec-deployment:9',NULL,'Unknown',0,'pending',NULL,1)")
+        if evidence in {"unknown_submission", "blocked_before_send", "late_terminal_callback"}:
+            db.execute("INSERT INTO spec_runtime_events VALUES (1,9,'order_intent','entry','order.intent.submitted')")
+        if evidence == "blocked_before_send":
+            db.execute("INSERT INTO spec_runtime_events VALUES (2,9,'order_intent','entry','order.submit_blocked')")
+        if evidence == "late_terminal_callback":
+            db.execute("INSERT INTO orders VALUES (3,9,'spec-deployment:9',101,'Cancelled',0,'entry',NULL,1)")
+        if evidence == "orphaned_fill":
+            db.execute("INSERT INTO orders VALUES (3,9,'spec-deployment:9',NULL,'Filled',1,'orphan',NULL,1)")
+            db.execute("INSERT INTO order_fills VALUES (3, 'native-3', 1, 102)")
+        if evidence == "filled_status_without_executions":
+            db.execute("UPDATE orders SET filled_quantity=0 WHERE id=1")
+            db.execute("DELETE FROM order_fills WHERE order_id=1")
+        if evidence == "cancelled_partial_without_executions":
+            db.execute("UPDATE orders SET status='Cancelled' WHERE id=1")
+            db.execute("DELETE FROM order_fills WHERE order_id=1")
+        if evidence == "changed_hash":
+            db.execute("UPDATE strategy_package_versions SET spec_hash='different' WHERE id=20")
+        if evidence == "changed_status":
+            db.execute("UPDATE strategy_deployments SET status='stopped' WHERE id=9")
+
+        updated = db.execute(
+            f"UPDATE strategy_deployments SET version_id=20 WHERE id=9 {_DEPLOYMENT_CUTOVER_FILTER}",
+            ("running", 20, "replacement"),
+        )
+        assert updated.rowcount == int(can_switch)
+        assert db.execute("SELECT version_id FROM strategy_deployments WHERE id=9").fetchone()[0] == (
+            20 if can_switch else 8
+        )
+    finally:
+        db.close()

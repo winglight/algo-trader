@@ -89,6 +89,10 @@ class _DeploymentRepository:
     async def get_version(self, version_id: int):  # type: ignore[no-untyped-def]
         return {"id": version_id, "package_id": 7} if version_id in {11, 12} else None
 
+    async def deployment_is_flat_for_version_switch(self, deployment_id: int) -> bool:
+        assert deployment_id == 41
+        return True
+
     async def update_deployment(self, deployment_id: int, **kwargs):  # type: ignore[no-untyped-def]
         if deployment_id != 41:
             return None

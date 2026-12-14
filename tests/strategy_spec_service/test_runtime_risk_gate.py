@@ -58,16 +58,17 @@ def _open_market_window(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class _FakeRepository:
-    def __init__(self) -> None:
+    def __init__(self, *, position_group_version: int = 17) -> None:
         self.events: list[dict] = []
         self.runtime_state: dict = {}
         self.entry_order_count = 0
         self.filled_order_count = 0
         self.completed_trade_count = 0
         self.position_snapshots: list[dict] = []
+        self.position_group_version = position_group_version
 
     async def get_position_group_by_key(self, _key: str):
-        return {"position_group_id": 7}
+        return {"position_group_id": 7, "version_id": self.position_group_version}
 
     async def runtime_event_exists(self, **_kwargs):
         return False
@@ -2065,7 +2066,7 @@ async def test_new_entry_cycle_gets_a_new_position_group_after_close() -> None:
     repository = _FakeRepository()
     repository.get_active_position_group_for_deployment_symbol = AsyncMock(return_value=None)
     repository.get_position_group_by_key = AsyncMock(
-        return_value={"position_group_id": 5, "status": "closed"}
+        return_value={"position_group_id": 5, "status": "closed", "version_id": 17}
     )
     repository.create_position_group = AsyncMock(
         return_value={"position_group_id": 6, "status": "pending"}
@@ -2094,7 +2095,7 @@ async def test_new_entry_cycle_gets_a_new_position_group_after_close() -> None:
 @pytest.mark.asyncio
 async def test_spec_runtime_keeps_existing_position_group_behavior() -> None:
     repository = _FakeRepository()
-    closed_group = {"position_group_id": 5, "status": "closed"}
+    closed_group = {"position_group_id": 5, "status": "closed", "version_id": 17}
     repository.get_active_position_group_for_deployment_symbol = AsyncMock()
     repository.get_position_group_by_key = AsyncMock(return_value=closed_group)
     repository.create_position_group = AsyncMock()
@@ -2114,6 +2115,25 @@ async def test_spec_runtime_keeps_existing_position_group_behavior() -> None:
     assert group == closed_group
     repository.get_active_position_group_for_deployment_symbol.assert_not_awaited()
     repository.create_position_group.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_version_cutover_allocates_a_distinct_group_from_the_previous_version() -> None:
+    repository = _FakeRepository()
+    old_group = {"position_group_id": 5, "status": "closed", "version_id": 16}
+    new_group = {"position_group_id": 6, "status": "open", "version_id": 17}
+    repository.get_position_group_by_key = AsyncMock(side_effect=[old_group, None, old_group, new_group])
+    repository.create_position_group = AsyncMock(return_value=new_group)
+    service = StrategySpecService(repository=repository)
+    deployment = {"deployment_id": 8, "package_id": 7, "version_id": 17, "runtime_override": {}}
+
+    for _ in range(2):
+        assert await service._ensure_position_group(deployment, symbol="TNON", signal_node_id="entry") == new_group
+
+    repository.create_position_group.assert_awaited_once()
+    args = repository.create_position_group.await_args.kwargs
+    assert args["version_id"] == 17 and args["group_key"] != "spec:8:TNON"
+    assert repository.get_position_group_by_key.await_args.args == (args["group_key"],)
 
 
 @pytest.mark.asyncio
@@ -3420,7 +3440,7 @@ async def test_record_workflow_runtime_events_trace_id_includes_timestamp_and_un
 async def test_runtime_order_intent_carries_strategy_name_for_display(
     monkeypatch, entries_paused: bool, intent_type: str, should_submit: bool,
 ) -> None:
-    repository = _FakeRepository()
+    repository = _FakeRepository(position_group_version=3)
     risk_client = _FakeRiskClient(True)
     orders_client = _FakeOrdersClient()
     service = StrategySpecService(

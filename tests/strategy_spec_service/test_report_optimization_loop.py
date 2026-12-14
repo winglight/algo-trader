@@ -46,6 +46,7 @@ async def configured(monkeypatch):
     svc.spec_repo.get_deployment=AsyncMock(side_effect=lambda _:copy.deepcopy(d))
     svc.spec_repo.list_position_groups=AsyncMock(return_value=[])
     svc.spec_repo.list_orders_for_spec=AsyncMock(return_value=[])
+    svc.spec_repo.deployment_is_flat_for_version_switch=AsyncMock(return_value=True)
     svc.spec_repo.get_package.return_value.update(package_key='momentum')
     b=bundle(); workflow=engine._workflow(b).model_dump(mode='json',by_alias=True)
     fees=resolve_fee_profile('fee_profile.ibkr_default.v1')
@@ -145,6 +146,7 @@ async def test_application_waits_for_flat_cas_and_recovers_committed_update(monk
     t=await cmd(svc,t,'preview_apply',ApplyPreview)
     svc.loop.import_candidate=AsyncMock(return_value=9)
     svc.spec_repo.list_position_groups.return_value=[{'net_quantity':1}]
+    svc.spec_repo.deployment_is_flat_for_version_switch.return_value=False
     p=ApplyConfiguration(expectedRevision=t['revision'],requestId='authorized-apply-request',previewHash=t['applyPreview']['previewHash'],authorization='Synthetic engineering test only')
     t=await svc.command(t['id'],'apply_configuration',p)
     svc.spec.update_deployment=AsyncMock()
@@ -152,8 +154,13 @@ async def test_application_waits_for_flat_cas_and_recovers_committed_update(monk
     assert waiting['applicationWaiting']['openPositionCount']==1
     svc.spec.update_deployment.assert_not_awaited()
     svc.spec_repo.list_position_groups.return_value=[]
-    async def update(identity,request):
-        assert request.expected_deployment_version==2
+    await svc.loop.tick(waiting)
+    waiting=await repo.get(t['id'])
+    assert waiting['applicationWaiting']['openPositionCount']==0
+    assert waiting['applicationWaiting']['unsettledExecution'] and not waiting.get('applicationCommit')
+    svc.spec_repo.deployment_is_flat_for_version_switch.return_value=True
+    async def update(identity,request,*,_run_lock_held):
+        assert request.expected_deployment_version==2 and _run_lock_held
         d.update(version_id=9,deployment_version=3,runtime_override=request.runtime_override)
         raise RuntimeError('lost acknowledgement after DB commit')
     svc.spec.update_deployment.side_effect=update
@@ -181,7 +188,8 @@ async def test_actual_activation_owns_review_clock_and_due_review_is_new_task(mo
     t=await repo.command(t['id'],request_id='synthetic-application-record',expected_revision=t['revision'],payload={},
         transform=lambda t:{**t,'application':application,'state':'APPLIED_WAITING_ACTIVATION'})
     metrics={'netRealizedPnl':'12.50','tradeCount':2,'currency':'USD'}
-    ledger=SimpleNamespace(events=[{'deploymentId':8,'versionId':9,'at':activated,'entryId':None,'openOnly':True}],
+    ledger=SimpleNamespace(revision='new-facts',reporting_policy='STRICT',issues=[],
+        events=[{'deploymentId':8,'versionId':9,'at':activated,'entryId':None,'openOnly':True}],
         snapshot=lambda **kw:{'ledgerRevision':'new-facts','metrics':metrics,'quality':{'status':'COMPLETE','issues':[]},'events':[]})
     svc.spec._orders_client=SimpleNamespace(get_performance_ledger=AsyncMock(return_value=ledger))
     svc.loop.clock=lambda:datetime(2026,4,5,tzinfo=UTC)
@@ -324,7 +332,8 @@ async def test_rollback_preserves_previous_effect_and_prepared_cutover_cannot_be
         transform=lambda t:{**t,'application':old,'applications':[old],
             'forward':{'state':'COMPLETED','verdict':{'status':'PASSED'}},'comparison':{'status':'COMPLETE','economicGate':'PASSED'}})
     svc.loop.clock=lambda:datetime(2026,1,20,15,tzinfo=UTC)
-    ledger=SimpleNamespace(events=[],snapshot=lambda **kw:{'ledgerRevision':'closing-facts','metrics':{'netRealizedPnl':'12.50'},'quality':{'status':'COMPLETE','issues':[]}})
+    ledger=SimpleNamespace(revision='closing-facts',reporting_policy='STRICT',issues=[],
+        events=[],snapshot=lambda **kw:{'ledgerRevision':'closing-facts','metrics':{'netRealizedPnl':'12.50'},'quality':{'status':'COMPLETE','issues':[]}})
     svc.spec._orders_client=SimpleNamespace(get_performance_ledger=AsyncMock(return_value=ledger))
     t=await cmd(svc,t,'preview_apply',ApplyPreview,rollback=True)
     t=await cmd(svc,t,'apply_configuration',ApplyConfiguration,previewHash=t['applyPreview']['previewHash'],authorization='Synthetic rollback authorization')
@@ -333,8 +342,8 @@ async def test_rollback_preserves_previous_effect_and_prepared_cutover_cannot_be
     with pytest.raises(ValueError,match='APPLICATION_RECONCILIATION_REQUIRED'):
         await cmd(svc,prepared,'abort_operation')
     assert d['version_id']==9 and (await repo.get(t['id']))['loopIntent']
-    async def update(identity,p):
-        assert p.expected_deployment_version==3
+    async def update(identity,p,*,_run_lock_held):
+        assert p.expected_deployment_version==3 and _run_lock_held
         d.update(version_id=p.version_id,deployment_version=4,runtime_override=p.runtime_override)
     svc.spec.update_deployment=AsyncMock(side_effect=update)
     await svc.loop.tick(await repo.get(t['id']))

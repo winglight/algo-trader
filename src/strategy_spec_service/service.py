@@ -2478,7 +2478,6 @@ class StrategySpecService:
             task = self._deployment_tasks.pop(deployment_id, None)
             bar_task = self._deployment_bar_wakeup_tasks.pop(deployment_id, None)
             self._deployment_wakeup_events.pop(deployment_id, None)
-            self._deployment_run_locks.pop(deployment_id, None)
             self._deployment_last_bar_wakeup_keys.pop(deployment_id, None)
         if bar_task is not None:
             bar_task.cancel()
@@ -7062,6 +7061,7 @@ class StrategySpecService:
     ) -> dict[str, Any]:
         identity_token = self._contract_identity_token(contract_identity) or symbol
         deployment_id = int(deployment["deployment_id"])
+        version_id = int(deployment["version_id"])
         screener_deployment = self._is_screener_deployment(
             self._normalize_runtime_override(deployment.get("runtime_override"))
         )
@@ -7077,11 +7077,23 @@ class StrategySpecService:
                     symbol=symbol,
                 )
                 if active is not None:
+                    if int(active["version_id"]) != version_id:
+                        raise RuntimeError("strategy_deployment_position_version_conflict")
                     return active
         base_group_key = f"spec:{deployment_id}:{identity_token}"
         group_key = base_group_key
         existing = await self.repository.get_position_group_by_key(group_key)
+        if existing is not None and int(existing["version_id"]) != version_id:
+            if str(existing.get("status") or "").lower() == "pending" or existing.get("net_quantity"):
+                raise RuntimeError("strategy_deployment_position_version_conflict")
+            # A flat handoff keeps the previous version's group and history.
+            identity = f"{deployment_id}:{version_id}:{identity_token}"
+            base_group_key = f"spec-v:{hashlib.sha256(identity.encode()).hexdigest()[:32]}"
+            group_key = base_group_key
+            existing = await self.repository.get_position_group_by_key(group_key)
         if existing is not None:
+            if int(existing["version_id"]) != version_id:
+                raise RuntimeError("strategy_deployment_position_version_conflict")
             if (
                 not screener_deployment
                 or str(existing.get("status") or "open").lower() != "closed"
@@ -7091,7 +7103,7 @@ class StrategySpecService:
         return await self.repository.create_position_group(
             group_key=group_key,
             package_id=int(deployment["package_id"]),
-            version_id=int(deployment["version_id"]),
+            version_id=version_id,
             deployment_id=deployment_id,
             symbol=symbol,
             metadata={
@@ -11498,6 +11510,28 @@ class StrategySpecService:
         *,
         _ml_activation_event_name: str = "ml.deployment.version.switched",
         _ml_activation_event_severity: str = "info",
+        _run_lock_held: bool = False,
+    ) -> StrategySpecDeploymentSummary:
+        if _run_lock_held:
+            # The optimizer already has authorization for this exact apply or rollback.
+            return await self._update_deployment_locked(
+                deployment_id, request, _ml_activation_event_name, _ml_activation_event_severity,
+                pause_entries_on_cutover=False,
+            )
+        async with self._deployment_run_locks.setdefault(deployment_id, asyncio.Lock()):
+            return await self._update_deployment_locked(
+                deployment_id, request, _ml_activation_event_name, _ml_activation_event_severity,
+                pause_entries_on_cutover=True,
+            )
+
+    async def _update_deployment_locked(
+        self,
+        deployment_id: int,
+        request: StrategySpecDeploymentUpdateRequest,
+        _ml_activation_event_name: str,
+        _ml_activation_event_severity: str,
+        *,
+        pause_entries_on_cutover: bool,
     ) -> StrategySpecDeploymentSummary:
         current = await self.repository.get_deployment(deployment_id)
         if current is None:
@@ -11521,6 +11555,9 @@ class StrategySpecService:
         version_id = (
             request.version_id if request.version_id is not None else int(current["version_id"])
         )
+        version_changed = version_id != int(current["version_id"])
+        if version_changed and str(current.get("status") or "").lower() == "starting":
+            raise ValueError("strategy_deployment_revision_conflict")
         if (
             is_ml_package
             and version_id != int(current["version_id"])
@@ -11549,7 +11586,13 @@ class StrategySpecService:
         # User overrides belong to the deployment, not the installed version.
         # Preserve them when switching to the replacement Studio version.
         bundle = await self._get_version_bundle_or_raise(version_id)
+        target_hash = bundle.release_metadata.spec_hash
+        if ((request.expected_spec_hash is not None and request.expected_spec_hash != target_hash)
+                or (version_changed and version.get("spec_hash") not in (None, target_hash))):
+            raise ValueError("strategy_deployment_target_hash_conflict")
         self._require_trading_execution_capabilities(bundle)
+        if version_changed and not await self.repository.deployment_is_flat_for_version_switch(deployment_id):
+            raise ValueError("strategy_deployment_version_has_unsettled_execution")
         ml_runtime = self._require_verified_ml_runtime_spec(bundle) if is_ml_package else None
         if ml_runtime is not None:
             runtime_override = self._ml_runtime_override(ml_runtime)
@@ -11619,19 +11662,6 @@ class StrategySpecService:
         # must get a fresh subscription check and bar-processing wakeup.
         runtime_state.pop(_SUBSCRIPTION_RECOVERY_STATE_KEY, None)
         runtime_state.pop("subscriptionsEnsuredAt", None)
-        recovery_task = self._subscription_recovery_tasks.pop(deployment_id, None)
-        if recovery_task is not None and not recovery_task.done():
-            recovery_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await recovery_task
-        for states in (
-            self._subscription_recovery_states,
-            self._subscription_recovery_queued_at,
-            self._subscription_recovery_force_existing,
-            self._subscription_recovery_subscription_ids,
-            self._deployment_unprocessed_live_push_recovery_at,
-        ):
-            states.pop(deployment_id, None)
         compatibility_snapshot = {
             "runtimeProfileKey": runtime_profile_key,
             "subscriptionBindingCount": len(subscription_bindings),
@@ -11664,7 +11694,7 @@ class StrategySpecService:
                 else {}
             ),
         }
-        ml_version_changed = is_ml_package and version_id != int(current["version_id"])
+        ml_version_changed = is_ml_package and version_changed
         if ml_version_changed:
             expected_deployment_version = request.expected_deployment_version
             if expected_deployment_version is None:
@@ -11687,6 +11717,8 @@ class StrategySpecService:
                 compatibility_snapshot=compatibility_snapshot,
                 deployment_validation=deployment_validation,
                 expected_deployment_version=expected_deployment_version,
+                cutover_target_hash=target_hash,
+                cutover_source_status=str(current["status"]),
                 event_name=_ml_activation_event_name,
                 event_type="ml_activation",
                 event_severity=_ml_activation_event_severity,
@@ -11709,14 +11741,34 @@ class StrategySpecService:
                 subscription_bindings=subscription_bindings,
                 compatibility_snapshot=compatibility_snapshot,
                 deployment_validation=deployment_validation,
-                expected_deployment_version=request.expected_deployment_version,
+                expected_deployment_version=(int(current["deployment_version"]) if version_changed
+                                             else request.expected_deployment_version),
+                cutover_target_hash=target_hash if version_changed else None,
+                cutover_source_status=str(current["status"]) if version_changed else None,
+                pause_entries_on_cutover=(version_changed and pause_entries_on_cutover
+                                          and str(current["status"]).lower() == "running"),
             )
         if row is None:
+            if version_changed and not await self.repository.deployment_is_flat_for_version_switch(deployment_id):
+                raise ValueError("strategy_deployment_version_has_unsettled_execution")
             if request.expected_deployment_version is not None:
                 raise ValueError("ml_strategy_deployment_revision_conflict" if is_ml_package else "strategy_deployment_revision_conflict")
-            if is_ml_package and version_id != int(current["version_id"]):
-                raise ValueError("ml_strategy_deployment_revision_conflict")
+            if version_changed:
+                raise ValueError("ml_strategy_deployment_revision_conflict" if is_ml_package else "strategy_deployment_revision_conflict")
             raise KeyError("deployment not found")
+        recovery_task = self._subscription_recovery_tasks.pop(deployment_id, None)
+        if recovery_task is not None and not recovery_task.done():
+            recovery_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await recovery_task
+        for states in (
+            self._subscription_recovery_states,
+            self._subscription_recovery_queued_at,
+            self._subscription_recovery_force_existing,
+            self._subscription_recovery_subscription_ids,
+            self._deployment_unprocessed_live_push_recovery_at,
+        ):
+            states.pop(deployment_id, None)
         await self._save_deployment_runtime_baseline_from_bundle(row, bundle)
         if not ml_version_changed:
             await self.repository.record_event(
@@ -11731,7 +11783,9 @@ class StrategySpecService:
                 severity="info",
                 payload={
                     "deploymentId": deployment_id,
+                    "previousVersionId": int(current["version_id"]),
                     "versionId": version_id,
+                    "specHash": target_hash,
                     "runtimeProfileKey": runtime_profile_key,
                     "symbolOverride": symbol_override,
                 },

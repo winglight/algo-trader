@@ -20,6 +20,57 @@ __all__ = ["StrategySpecRepository"]
 
 _RUNTIME_EVENT_RETENTION_LIMIT = 5_000
 _RUNTIME_EVENT_PRUNE_INTERVAL = 200
+_DEPLOYMENT_FLAT = """
+    NOT EXISTS (
+        SELECT 1 FROM position_groups AS pg
+        WHERE pg.deployment_id = strategy_deployments.id
+          AND (pg.net_quantity <> 0 OR pg.status = 'pending')
+    )
+    AND NOT EXISTS (
+        SELECT 1 FROM orders AS o
+        WHERE (o.deployment_id = strategy_deployments.id
+               OR o.metrics_owner_id = CONCAT('spec-deployment:', strategy_deployments.id)
+               OR o.position_group_id IN (
+                   SELECT pg.id FROM position_groups AS pg WHERE pg.deployment_id = strategy_deployments.id
+               ))
+          AND (LOWER(REPLACE(COALESCE(o.status, ''), ' ', '')) NOT IN (
+                   'filled', 'cancelled', 'canceled', 'apicancelled', 'rejected', 'inactive', 'expired'
+               )
+               OR (LOWER(o.status) = 'filled' AND COALESCE(o.quantity_decimal, o.quantity, o.filled_quantity, 0) <= 0)
+               OR (CASE WHEN LOWER(o.status) = 'filled'
+                   THEN COALESCE(o.quantity_decimal, o.quantity, o.filled_quantity, 0)
+                   ELSE COALESCE(o.filled_quantity, 0)
+               END > COALESCE((
+                   SELECT SUM(f.quantity) FROM order_fills AS f WHERE f.order_id = o.id
+                   AND f.adapter_execution_id <> '' AND f.quantity > 0 AND f.price IS NOT NULL
+               ), 0) + 0.000000000001)
+               OR (o.filled_quantity > 0 AND NOT EXISTS (
+                   SELECT 1 FROM position_groups AS pg
+                   WHERE pg.id = o.position_group_id AND pg.deployment_id = strategy_deployments.id
+               )))
+    )
+    AND NOT EXISTS (
+        SELECT 1 FROM spec_runtime_events AS intent
+        WHERE intent.deployment_id = strategy_deployments.id
+          AND intent.trace_type = 'order_intent' AND intent.event_name = 'order.intent.submitted'
+          AND NOT EXISTS (
+              SELECT 1 FROM orders AS o
+              WHERE o.intent_id = intent.trace_id AND o.deployment_id = intent.deployment_id
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM spec_runtime_events AS outcome
+              WHERE outcome.trace_type = intent.trace_type AND outcome.trace_id = intent.trace_id
+                AND outcome.deployment_id = intent.deployment_id AND outcome.id > intent.id
+                AND outcome.event_name IN ('order.submit_blocked', 'order.submit_skipped')
+          )
+    )
+"""
+_DEPLOYMENT_CUTOVER_FILTER = f"""
+    AND status = ? AND ({_DEPLOYMENT_FLAT}) AND EXISTS (
+        SELECT 1 FROM strategy_package_versions AS target WHERE target.id = ?
+        AND target.package_id = strategy_deployments.package_id AND target.spec_hash = ?
+    )
+"""
 
 
 class StrategySpecRepository(BaseRepository):
@@ -1618,6 +1669,14 @@ class StrategySpecRepository(BaseRepository):
             return None
         return await self.get_deployment(deployment_id)
 
+    async def deployment_is_flat_for_version_switch(self, deployment_id: int) -> bool:
+        """Read the local order journal and position projection without querying a broker."""
+        row = await self.fetch_one(
+            f"SELECT ({_DEPLOYMENT_FLAT}) AS is_flat FROM strategy_deployments WHERE id = ?",
+            (deployment_id,),
+        )
+        return row is not None and bool(row["is_flat"])
+
     async def update_deployment(
         self,
         deployment_id: int,
@@ -1631,6 +1690,9 @@ class StrategySpecRepository(BaseRepository):
         compatibility_snapshot: dict[str, Any],
         deployment_validation: dict[str, Any],
         expected_deployment_version: int | None = None,
+        cutover_target_hash: str | None = None,
+        cutover_source_status: str | None = None,
+        pause_entries_on_cutover: bool = False,
     ) -> dict[str, Any] | None:
         where = "WHERE id = ?"
         parameters: list[Any] = [
@@ -1642,11 +1704,15 @@ class StrategySpecRepository(BaseRepository):
             self._dump_json(subscription_bindings),
             self._dump_json(compatibility_snapshot),
             self._dump_json(deployment_validation),
+            int(pause_entries_on_cutover),
             deployment_id,
         ]
         if expected_deployment_version is not None:
             where += " AND deployment_version = ?"
             parameters.append(expected_deployment_version)
+        if cutover_target_hash is not None:
+            where += _DEPLOYMENT_CUTOVER_FILTER
+            parameters.extend((cutover_source_status, version_id, cutover_target_hash))
         affected = await self._execute_change(
             f"""
             UPDATE strategy_deployments
@@ -1658,6 +1724,7 @@ class StrategySpecRepository(BaseRepository):
                 subscription_bindings_json = ?,
                 compatibility_snapshot_json = ?,
                 deployment_validation_json = ?,
+                entries_paused = CASE WHEN ? = 1 THEN 1 ELSE entries_paused END,
                 deployment_version = COALESCE(deployment_version, 1) + 1,
                 updated_at = CURRENT_TIMESTAMP
             {where}
@@ -1688,13 +1755,20 @@ class StrategySpecRepository(BaseRepository):
         event_type: str,
         event_severity: str,
         event_payload: dict[str, Any],
+        cutover_target_hash: str | None = None,
+        cutover_source_status: str | None = None,
     ) -> dict[str, Any] | None:
         """Atomically move an ML version pointer and persist its audit receipt."""
 
         occurred_at = self._format_datetime(datetime.now(timezone.utc))
+        where = "WHERE id = ? AND deployment_version = ?"
+        cutover_parameters: tuple[Any, ...] = ()
+        if cutover_target_hash is not None:
+            where += _DEPLOYMENT_CUTOVER_FILTER
+            cutover_parameters = (cutover_source_status, version_id, cutover_target_hash)
         async with self.session_factory() as session:
             affected = await session.execute(
-                """
+                f"""
                 UPDATE strategy_deployments
                 SET version_id = ?,
                     runtime_profile_key = ?,
@@ -1706,7 +1780,7 @@ class StrategySpecRepository(BaseRepository):
                     deployment_validation_json = ?,
                     deployment_version = COALESCE(deployment_version, 1) + 1,
                     updated_at = CURRENT_TIMESTAMP
-                WHERE id = ? AND deployment_version = ?
+                {where}
                 """,
                 (
                     version_id,
@@ -1719,6 +1793,7 @@ class StrategySpecRepository(BaseRepository):
                     self._dump_json(deployment_validation),
                     deployment_id,
                     expected_deployment_version,
+                    *cutover_parameters,
                 ),
             )
             if int(getattr(affected, "rowcount", 0) or 0) != 1:

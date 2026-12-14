@@ -923,6 +923,9 @@ async def update_deployment(
                 in {
                     "ml_strategy_deployment_revision_conflict",
                     "ml_strategy_version_change_requires_stopped_deployment",
+                    "strategy_deployment_revision_conflict",
+                    "strategy_deployment_version_has_unsettled_execution",
+                    "strategy_deployment_target_hash_conflict",
                 }
                 else status.HTTP_400_BAD_REQUEST
             ),

@@ -516,6 +516,7 @@ class StrategySpecDeploymentUpdateRequest(BaseModel):
     expected_deployment_version: int | None = Field(
         default=None, alias="expectedDeploymentVersion", ge=1
     )
+    expected_spec_hash: str | None = Field(default=None, alias="expectedSpecHash", min_length=1, max_length=128)
 
 
 class StrategySpecDeploymentSummary(BaseModel):
