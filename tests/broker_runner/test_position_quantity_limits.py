@@ -88,3 +88,16 @@ async def test_qqq_close_uses_the_native_reducing_direction_without_an_option_ca
     request.side=opening
     with pytest.raises(OptionDomainError,match='POSITION_REDUCTION_UNCONFIRMED'):
         await verify_quantity(control,adapter,request,target)
+
+
+@pytest.mark.asyncio
+async def test_stock_callback_quantity_keeps_unobserved_distinct_from_flat():
+    control, adapter, request, target, _ = fixture('QQQ', 40)
+    adapter.observed_stock_quantity = AsyncMock(side_effect=[None, 0, 1])
+    with pytest.raises(OptionDomainError, match='POSITION_QUANTITY_UNAVAILABLE'):
+        await verify_quantity(control, adapter, request, target)
+    assert await verify_quantity(control, adapter, request, target) == target
+    with pytest.raises(OptionDomainError, match='MAX_SYMBOL_POSITION'):
+        await verify_quantity(control, adapter, request, target)
+    adapter.observed_stock_quantity.assert_awaited_with('QQQ')
+    adapter.get_positions.assert_not_awaited()

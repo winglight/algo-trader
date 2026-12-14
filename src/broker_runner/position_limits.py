@@ -82,18 +82,28 @@ async def verify_quantity(control, active, request, target):
         return target
     started=monotonic()
     orders=await read_open_orders()
-    positions=await active.get_positions()
-    require(isinstance(positions,list) and isinstance(orders,list), 'POSITION_QUANTITY_UNAVAILABLE', 'Complete native snapshots are required.')
+    require(isinstance(orders,list), 'POSITION_QUANTITY_UNAVAILABLE', 'Native working orders are unavailable.')
     held,signed=Decimal(0),Decimal(0)
-    for row in positions:
-        if row.symbol != request.symbol or row.account not in {None,'',native}:
-            continue
-        require(row.sec_type not in {None,''}, 'POSITION_QUANTITY_UNAVAILABLE', 'Native asset type is unavailable.')
-        if exact_stock_close and (row.account != native or row.contract_id != request.contract_id):
-            continue
-        if row.sec_type==sec_type:
-            held+=abs(amount(row.position))
-            signed+=amount(row.position)
+    read_quantity = getattr(active, 'observed_stock_quantity', None)
+    if sec_type == 'STK' and callable(read_quantity):
+        require(not exact_stock_close, 'POSITION_QUANTITY_UNAVAILABLE',
+                'This broker supplies stock position callbacks keyed by symbol.')
+        observed = await read_quantity(request.symbol)
+        require(observed is not None, 'POSITION_QUANTITY_UNAVAILABLE', 'Await the broker position callback for this symbol.')
+        signed = amount(observed)
+        held = abs(signed)
+    else:
+        positions=await active.get_positions()
+        require(isinstance(positions,list), 'POSITION_QUANTITY_UNAVAILABLE', 'Native positions are unavailable.')
+        for row in positions:
+            if row.symbol != request.symbol or row.account not in {None,'',native}:
+                continue
+            require(row.sec_type not in {None,''}, 'POSITION_QUANTITY_UNAVAILABLE', 'Native asset type is unavailable.')
+            if exact_stock_close and (row.account != native or row.contract_id != request.contract_id):
+                continue
+            if row.sec_type==sec_type:
+                held+=abs(amount(row.position))
+                signed+=amount(row.position)
     already_filled=Decimal(0)
     for update in orders:
         message=update.message or {}
