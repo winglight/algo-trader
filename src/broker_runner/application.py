@@ -15,7 +15,7 @@ from uuid import uuid4
 from algo_trader_broker_sdk.submission_gate import FUTURE_PRE_SEND_SECONDS, FUTURE_SEND_DEADLINE_PARAM
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError
+from pydantic import AliasChoices, AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
 from ati_shared_sdk.app_logging.environment import build_logging_config
 from ati_shared_sdk.app_logging.setup import setup_logging
@@ -2108,6 +2108,38 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             await _active_adapter().get_historical_data(**_market_kwargs(payload))
         )
 
+    async def read_ibkr_history(name: str, contract: _IbkrHistoryContract, **options: Any) -> Any:
+        active = _active_adapter()
+        reader = getattr(active, name, None)
+        if not callable(reader):
+            raise HTTPException(503, detail={"code": "IBKR_HISTORY_RUNNER_UNAVAILABLE"})
+        result = await reader(contract.model_dump(exclude_none=True), **options)
+        if _active_adapter() is not active:
+            raise HTTPException(503, detail={"code": "IBKR_HISTORY_RUNNER_CHANGED"})
+        return result
+
+    @app.get("/broker/market/ibkr-research/ready")
+    async def ibkr_research_readiness() -> dict[str, bool | None]:
+        active = _active_adapter()
+        if not callable(getattr(active, "research_history_contracts", None)):
+            return {"connected": None}
+        return {"connected": bool(active.connection_state_snapshot().connected)}
+
+    @app.post("/broker/market/ibkr-research/contracts")
+    async def ibkr_research_contracts(payload: _IbkrResearchContract) -> dict[str, Any]:
+        return {"items": await read_ibkr_history("research_history_contracts", payload.contract)}
+
+    @app.post("/broker/market/ibkr-research/bars")
+    async def ibkr_research_bars(payload: _IbkrResearchBars) -> dict[str, Any]:
+        if payload.contract.conId is None:
+            raise HTTPException(422, detail={"code": "IBKR_HISTORY_QUALIFIED_CONTRACT_REQUIRED"})
+        items = await read_ibkr_history(
+            "research_history_bars", payload.contract, end=payload.end,
+            duration=payload.duration, bar_size=payload.bar_size,
+            what_to_show=payload.what_to_show, use_rth=payload.use_rth,
+        )
+        return {"items": dataclass_to_payload(items)}
+
     @app.post("/broker/market/historical-ticks")
     async def historical_ticks(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
         return dataclass_to_payload(
@@ -2275,6 +2307,33 @@ def _profile_private_reads_enabled(manifest: Mapping[str, Any]) -> bool:
     return not (
         isinstance(native, Mapping) and native.get("privateReadEnabled") is False
     )
+
+
+class _IbkrHistoryContract(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    secType: Literal['STK', 'FUT'] | None = None
+    symbol: str | None = Field(default=None, min_length=1, max_length=32)
+    currency: str | None = Field(default=None, pattern=r'^[A-Z]{3}$')
+    exchange: str = Field(min_length=1, max_length=32)
+    conId: int | None = Field(default=None, gt=0)
+    tradingClass: str | None = Field(default=None, min_length=1, max_length=32)
+    includeExpired: bool = False
+    localSymbol: str | None = Field(default=None, min_length=1, max_length=40)
+    primaryExchange: str | None = Field(default=None, min_length=1, max_length=32)
+    lastTradeDateOrContractMonth: str | None = Field(default=None, pattern=r'^\d{6}(?:\d{2})?$')
+
+
+class _IbkrResearchContract(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    contract: _IbkrHistoryContract
+
+
+class _IbkrResearchBars(_IbkrResearchContract):
+    end: AwareDatetime
+    duration: str = Field(pattern=r'^[1-9][0-9]{0,8} [SDWMY]$')
+    bar_size: str = Field(pattern=r'^[1-9][0-9]? (?:secs?|mins?|hours?|days?|weeks?|months?)$')
+    what_to_show: Literal['TRADES', 'MIDPOINT', 'BID', 'ASK', 'BID_ASK', 'ADJUSTED_LAST'] = 'TRADES'
+    use_rth: bool = True
 
 
 def _market_kwargs(payload: Mapping[str, Any]) -> dict[str, Any]:

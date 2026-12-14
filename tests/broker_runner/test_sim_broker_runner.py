@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 
 from src.broker_adapters.sim import create_adapter
 from src.broker_runner.application import _start_adapter_with_recovery, create_app
+from src.broker_runner.settings import BrokerRunnerSettings
 from ati_shared_sdk.common.broker.dto import FutureOrderRequest
 from ati_shared_sdk.common.broker.client import BrokerRunnerClient
 from ati_shared_sdk.common.broker.errors import BrokerCapabilityError, BrokerConnectionError, BrokerOrderError
@@ -84,6 +85,24 @@ def test_broker_runner_sim_capabilities_exclude_dom() -> None:
     assert payload["adapter_name"] == "sim"
     assert "dom" not in payload["market_data_streams"]
     assert "historical_bars" in payload["market_data_streams"]
+
+
+def test_ibkr_history_routes_never_select_or_connect_a_second_broker() -> None:
+    settings = BrokerRunnerSettings(
+        adapter_entrypoint="src.broker_adapters.sim:create_adapter",
+        profile_registry_enabled=False,
+        service_registry_enabled=False,
+    )
+    with TestClient(create_app(settings)) as client:
+        route = "/broker/market/ibkr-research"
+        assert client.get(f"{route}/ready").json() == {"connected": None}
+        contract = {"symbol": "QQQ", "secType": "STK", "exchange": "SMART", "currency": "USD"}
+        assert client.post(f"{route}/contracts", json={"contract": contract}).status_code == 503
+        assert client.post(f"{route}/contracts", json={"contract": contract, "host": "other"}).status_code == 422
+        response = client.post(f"{route}/bars", json={
+            "contract": contract, "end": "2026-12-11T19:00:00Z", "duration": "300 S", "bar_size": "1 min",
+        })
+        assert response.status_code == 422
 
 
 def test_account_summary_includes_exactly_one_active_adapter_identity() -> None:

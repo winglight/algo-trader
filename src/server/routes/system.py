@@ -18,7 +18,6 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
 from ati_shared_sdk.common.env_shared import load_env_file
-from ati_shared_sdk.common.ib_gateway import IBGatewaySettings
 from src.server.documentation import ServiceDocsAggregator
 from ati_shared_sdk.common.log_reader import (
     AggregateLogReader,
@@ -223,7 +222,7 @@ def _candidate_broker_runner_urls(app) -> list[str]:
     return unique
 
 
-async def _fetch_broker_runner_manifest(app) -> Mapping[str, object] | None:
+async def _discovered_broker_runner_url(app) -> str | None:
     discovery = getattr(app.state, "service_discovery", None)
     if discovery is not None:
         try:
@@ -233,10 +232,16 @@ async def _fetch_broker_runner_manifest(app) -> Mapping[str, object] | None:
         except Exception:
             instance = None
         if instance is not None and str(getattr(instance, "url", "") or "").strip():
-            base_url = str(instance.url).strip().rstrip("/")
-            manifest = await _fetch_broker_runner_manifest_from_url(base_url)
-            if manifest is not None:
-                return manifest
+            return str(instance.url).strip().rstrip("/")
+    return None
+
+
+async def _fetch_broker_runner_manifest(app) -> Mapping[str, object] | None:
+    base_url = await _discovered_broker_runner_url(app)
+    if base_url:
+        manifest = await _fetch_broker_runner_manifest_from_url(base_url)
+        if manifest is not None:
+            return manifest
 
     urls = [url for url in _candidate_broker_runner_urls(app) if url != "__discovery__"]
     results = await asyncio.gather(
@@ -331,30 +336,18 @@ async def _invoke_watchdog_action(
     return dict(body)
 
 
-async def _probe_tcp(host: str, port: int, timeout: float) -> bool:
-    if not host or port <= 0:
-        return False
+async def _probe_ib_gateway(app, *, timeout: float) -> bool | None:
+    discovered = await _discovered_broker_runner_url(app)
+    candidates = [url for url in _candidate_broker_runner_urls(app) if url != "__discovery__"]
+    base_url = discovered or candidates[0]
     try:
-        reader, writer = await asyncio.wait_for(
-            asyncio.open_connection(host=host, port=port),
-            timeout=timeout,
-        )
-    except Exception:
-        return False
-    writer.close()
-    try:
-        await writer.wait_closed()
-    except Exception:
-        pass
-    return True
-
-
-async def _probe_ib_gateway(timeout: float) -> bool | None:
-    try:
-        settings = IBGatewaySettings.from_env()
-    except Exception:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            response = await client.get(f"{base_url}/broker/market/ibkr-research/ready")
+            response.raise_for_status()
+            connected = response.json().get("connected")
+    except (httpx.HTTPError, ValueError, AttributeError):
         return None
-    return await _probe_tcp(settings.host, settings.port, timeout)
+    return connected if isinstance(connected, bool) else None
 
 
 async def _fetch_container_image_tag() -> str | None:
@@ -823,7 +816,7 @@ async def runtime_status(request: Request) -> dict[str, object]:
         "status": "managed-by-compose",
     }
     ib_payload = _build_unknown_container_status("ib-gateway")
-    probe = await _probe_ib_gateway(timeout=timeout)
+    probe = await _probe_ib_gateway(request.app, timeout=timeout)
     if probe is not None:
         ib_payload["running"] = probe
         ib_payload["exists"] = probe
