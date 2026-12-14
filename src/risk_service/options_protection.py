@@ -22,6 +22,7 @@ from ati_shared_sdk.common.options.canonical import decimal_string, decimal_valu
 from ati_shared_sdk.common.options.models import ExecutionTarget, ProtectionSession
 from ati_shared_sdk.common.options.orders_control import WriterLease
 from ati_shared_sdk.common.options.protection import ProtectionCloseRequest, ProtectionDetails, ProtectionTighten, ProtectionOrdersEvidence, ProtectionEvaluation, ProtectionTerminalReceipt, ProtectionReplacementReceipt, reconcile_protection, evaluate_protection, require_terminal_flat
+from ati_shared_sdk.common.options.protection import protection_quote_times
 from ati_shared_sdk.common.options.protection import partial_user_close_pending
 from ati_shared_sdk.common.options.residual import close_selection
 from ati_shared_sdk.common.options.trail_mode import ProtectionTrailToggle, change_trail_mode
@@ -1078,7 +1079,8 @@ class OptionProtectionRepository:
             old_reasons = set(details.last_evaluation.quality_reasons) if details.last_evaluation else set()
             health = set(details.health_reasons) - old_reasons - {"MARKET_EVALUATION_REQUIRED"}
             if value is not None:
-                health -= {'QUOTE_EXPIRED', 'QUOTE_MISSING', 'MARKET_DATA_UNAVAILABLE', 'OPTION_STREAM_UNAVAILABLE'}
+                health -= {'QUOTE_EXPIRED', 'QUOTE_MISSING', 'MARKET_DATA_UNAVAILABLE', 'OPTION_STREAM_UNAVAILABLE',
+                           'TRAIL_QUOTE_OUT_OF_ORDER'}
             health.update(reasons)
             if payload["active_close_intent_id"] and value is None:
                 health.add("EXIT_BLOCKED_PRICE")
@@ -1089,6 +1091,7 @@ class OptionProtectionRepository:
                 orders_checkpoint=details.session.orders_checkpoint, account_checkpoint=details.session.account_checkpoint,
                 quality_reasons=reasons, input_mode='OWNED_FILL_OBSERVATION' if observation_only else None)
             trail = details.trail_mode
+            priced_quote_times = protection_quote_times(details, market.quotes if market is not None and value is not None else ())
             if trail is not None and value is not None:
                 trail = trail.observed(market.quotes)
             trail_updates = dict(trail_mode=trail, trailing_active=decision.state.trailing_active,
@@ -1115,8 +1118,10 @@ class OptionProtectionRepository:
                 underlying_stop=decimal_string(decision.state.underlying_stop) if decision.state.underlying_stop is not None else None,
                 underlying_evidence=underlying.model_dump(mode='json') if underlying else None,
                 market_evidence=market.model_dump(mode="json") if market else None, last_evaluation=evaluation.model_dump(mode="json"),
+                priced_quote_times=priced_quote_times,
                 **trail_updates)
-            if partial_quote and partial_quote_progress(details) == partial_quote_progress(result):
+            if (partial_quote and partial_quote_progress(details) == partial_quote_progress(result)
+                    and details.priced_quote_times == result.priced_quote_times):
                 return details
             if details.last_evaluation is not None and same_protection(details, result.model_copy(update={
                 'last_evaluation': evaluation.model_copy(update={'evaluated_at': details.last_evaluation.evaluated_at}),
@@ -1168,7 +1173,9 @@ class OptionProtectionRepository:
             authorization = build_close_authorization(details, now=now,
                 group_id="group-" + str(uuid4()), command_id="command-" + str(uuid4()), permit_id="permit-" + str(uuid4()),
                 market_override=market)
-            await self._save(session, self._change(details, close_authorization=authorization.model_dump(mode="json")), "CLOSE_PERMIT_ISSUED")
+            priced_quote_times = protection_quote_times(details, (market or details.market_evidence).quotes)
+            await self._save(session, self._change(details, close_authorization=authorization.model_dump(mode="json"),
+                priced_quote_times=priced_quote_times), "CLOSE_PERMIT_ISSUED")
             return authorization
 
     async def complete_partial_close(self,receipt,released,*,owner,epoch):
@@ -1229,7 +1236,9 @@ class OptionProtectionRepository:
             authority = build_close_authorization(candidate, now=now,
                 group_id="group-" + str(uuid4()), command_id="command-" + str(uuid4()), permit_id="permit-" + str(uuid4()),
                 market_override=market)
-            await self._save(session, self._change(candidate, close_authorization=authority.model_dump(mode="json"),selected_close_retry=False), "CLOSE_REPLACEMENT_AUTHORIZED")
+            priced_quote_times = protection_quote_times(details, (market or details.market_evidence).quotes)
+            await self._save(session, self._change(candidate, close_authorization=authority.model_dump(mode="json"),
+                priced_quote_times=priced_quote_times, selected_close_retry=False), "CLOSE_REPLACEMENT_AUTHORIZED")
             return authority
 
     async def close_permit(self, intent_id, permit_id, target):

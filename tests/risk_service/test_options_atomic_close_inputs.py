@@ -42,9 +42,10 @@ async def test_atomic_close_merges_under_writer_fence_and_saves_authority_once(s
         events.append('commit')
     target = N(broker='IBKR',environment='PAPER',account_id='synthetic')
     original = N(close_authorization=None)
-    merged = object()
+    merged = N(exit_policy_override=N(overnight='ALLOW'))
     final = object()
     authority = N(model_dump=Mock(return_value={'fixture':'authority'}))
+    market = N(quotes=[N(contract_id='fixture-contract', as_of='2026-12-14T15:00:00Z')])
     repository = OptionProtectionRepository(N(sessions=sessions, _lock=AsyncMock()))
     repository._read = AsyncMock(return_value=original)
     repository._writer = AsyncMock()
@@ -62,15 +63,16 @@ async def test_atomic_close_merges_under_writer_fence_and_saves_authority_once(s
         if stale:
             with pytest.raises(OptionDomainError,match='PROTECTION_EVIDENCE_STALE'):
                 await repository.authorize_close('session',target,owner='owner',epoch=1,
-                    market='actual-quote',inputs=('current-orders','current-funds'))
+                    market=market,inputs=('current-orders','current-funds'))
             repository._save.assert_not_awaited()
             build.assert_not_called()
         else:
             assert await repository.authorize_close('session',target,owner='owner',epoch=1,
-                market='actual-quote',inputs=('current-orders','current-funds')) is authority
+                market=market,inputs=('current-orders','current-funds')) is authority
             assert build.call_args.args == (merged,)
-            assert build.call_args.kwargs['market_override'] == 'actual-quote'
+            assert build.call_args.kwargs['market_override'] is market
             assert build.call_args.kwargs['now'] == 'original-clock'
+            assert repository._change.call_args.kwargs['priced_quote_times'] == {'fixture-contract': market.quotes[0].as_of}
             repository._save.assert_awaited_once()
             assert repository._save.call_args.args[1:] == (final,'CLOSE_PERMIT_ISSUED')
             assert events == ['transaction','commit']

@@ -94,6 +94,57 @@ async def test_stop_breach_behind_a_working_manual_close_wakes_the_same_intent(w
 
 
 @pytest.mark.asyncio
+async def test_late_peak_cannot_change_protection_after_gap_and_restart(working_exit):
+    now, details, market = working_exit
+    armed = details.session.model_copy(update={'status': 'ARMED', 'active_close_group_id': None})
+    policy = details.spec.exit_policy.model_copy(update={'take_profit_value': None})
+    details = details.model_copy(update={'session': armed, 'active_close_intent_id': None, 'close_reason': None,
+                                         'exit_policy_override': policy})
+
+    def book(quoted_at, bid):
+        wire = market.model_dump(mode='json', exclude={'snapshot_hash'})
+        for quote in wire['quotes']:
+            quote['as_of'] = utc_string(quoted_at)
+            quote['received_at'] = utc_string(now + timedelta(milliseconds=300))
+        wire['observed_at'] = utc_string(now + timedelta(milliseconds=300))
+        long_leg = next(leg for leg in details.spec.legs if leg.ratio > 0)
+        long_quote = next(quote for quote in wire['quotes'] if quote['contract_id'] == long_leg.contract.contract_id)
+        long_quote['bid'] = long_quote['ask'] = bid
+        return OptionMarketEvidence(**wire, snapshot_hash=digest(wire))
+
+    @asynccontextmanager
+    async def sessions():
+        yield None
+
+    repo = OptionProtectionRepository(SimpleNamespace(sessions=sessions, _lock=AsyncMock(return_value={'global_halt': False})))
+    repo._read = AsyncMock(return_value=details)
+    repo._now = AsyncMock(return_value=now + timedelta(milliseconds=400))
+    repo._save = AsyncMock(side_effect=lambda _, result, kind: result)
+
+    async def observe(snapshot):
+        return await repo.evaluate(armed.protection_session_id, armed.execution_target, owner='guardian', epoch=1, market=snapshot)
+
+    current = await observe(book(now, '3'))
+    assert current.last_evaluation.action == 'HOLD'
+    assert current.session.highwater_value is not None
+    assert current.priced_quote_times == {quote.contract_id: quote.as_of for quote in market.quotes}
+    # A legacy session has a valued snapshot and no explicit watermark yet.
+    repo._read.return_value = current.model_copy(update={'priced_quote_times': {}})
+    gap = await observe(None)
+    assert gap.market_evidence is None and gap.priced_quote_times == current.priced_quote_times
+    repo._read.return_value = ProtectionDetails.model_validate_json(gap.model_dump_json())
+    late_peak = await observe(book(now - timedelta(milliseconds=100), '8'))
+    assert late_peak.last_evaluation.liquidation_value is None
+    assert 'TRAIL_QUOTE_OUT_OF_ORDER' in late_peak.health_reasons
+    assert late_peak.session.highwater_value == current.session.highwater_value
+    assert late_peak.active_close_intent_id is None
+    repo._read.return_value = late_peak
+    resumed = await observe(book(now + timedelta(milliseconds=200), '4'))
+    assert 'TRAIL_QUOTE_OUT_OF_ORDER' not in resumed.health_reasons
+    assert resumed.last_evaluation.liquidation_value == resumed.session.highwater_value == '2.9'
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('mode', ['STOP', 'TIME', 'USER', 'EXPIRED', 'STALE_BOOK', 'ON_PRICE', 'MAX_ATTEMPTS'])
 async def test_only_replaces_a_stale_working_close_after_its_terminal_receipt(working_exit, mode):
     now, details, market = working_exit
