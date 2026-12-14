@@ -5,6 +5,7 @@ import pytest
 
 from algo_trader_broker_sdk import StockOrderRequest
 from ati_shared_sdk.common.options.errors import OptionDomainError
+from src.broker_runner.account_security import account_ref_hash
 from tests.broker_runner.test_options_context_mariadb import database, runtime, proof
 
 pytestmark = pytest.mark.integration
@@ -23,7 +24,11 @@ def test_actual_context_is_checked_after_adapter_preparation_and_again_at_native
             async def send(request, gate):
                 assert request.account == adapter.native
                 if change == "reconnect-before-check": context.connection_changed()
-                if change == "new-durable-generation": await repo.activate(proof(identity, runner_instance_id="replacement"))
+                if change == "new-durable-generation":
+                    native_hash = account_ref_hash("options:ALPACA:PAPER", adapter.native)
+                    replacement = await repo.activate(proof(native_hash, runner_instance_id="replacement"))
+                    assert replacement.account_id == bound.scope.account
+                    assert replacement.expected_generation > bound.scope.expected_generation
                 await gate.prepare()
                 if change == "reconnect-before-native": context.connection_changed()
                 if change == "payload": request.quantity = 20
