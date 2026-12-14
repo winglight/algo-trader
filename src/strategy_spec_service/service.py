@@ -863,12 +863,15 @@ class StrategySpecService:
                 bundle = await self._get_version_bundle_or_raise(int(deployment["version_id"]))
                 self._require_trading_execution_capabilities(bundle)
                 if str(deployment.get("status") or "").strip().lower() == "starting":
-                    updated = await self.repository.update_deployment_status(
+                    started = await self.repository.start_deployment_if_current(
                         deployment_id,
-                        status="running",
+                        expected_version_id=int(deployment["version_id"]),
+                        expected_deployment_version=int(deployment["deployment_version"]),
+                        expected_status=str(deployment["status"]),
+                        started_at=datetime.now(timezone.utc),
                     )
-                    if updated is not None:
-                        deployment = updated
+                    if not started:
+                        continue
                 if deployment.get("deployment_type") == "SCREENER_ONE_SHOT" and deployment.get(
                     "one_shot_state"
                 ) in {"WAITING_FOR_ENTRY", "IN_POSITION", "COMPLETING"}:
@@ -11832,11 +11835,18 @@ class StrategySpecService:
         rollback_version_id = activation.get("rollbackVersionId")
         if not isinstance(rollback_version_id, int) or rollback_version_id <= 0:
             raise ValueError("ml_strategy_rollback_pointer_missing")
+        if request.expected_deployment_version != int(current["deployment_version"]):
+            raise ValueError("ml_strategy_deployment_revision_conflict")
+        target = await self._get_version_bundle_or_raise(rollback_version_id)
+        release = self._require_verified_ml_runtime_spec(target).release_manifest
+        if release is None or release.strategy_package_hash != activation.get("rollbackPackageHash"):
+            raise ValueError("ml_strategy_rollback_target_hash_conflict")
         updated = await self.update_deployment(
             deployment_id,
             StrategySpecDeploymentUpdateRequest(
                 versionId=rollback_version_id,
                 expectedDeploymentVersion=request.expected_deployment_version,
+                expectedSpecHash=target.release_metadata.spec_hash,
             ),
             _ml_activation_event_name="ml.deployment.rollback.completed",
             _ml_activation_event_severity="warning",
@@ -13194,13 +13204,18 @@ class StrategySpecService:
         self._require_trading_execution_capabilities(bundle)
         was_running = str(row["status"]) == "running"
         if not was_running:
-            row = await self.repository.update_deployment_status(deployment_id, status="running")
-            if row is None:
-                raise KeyError("deployment not found")
-        if not was_running:
-            started_at = (
-                self._string_or_none(row.get("started_at")) or datetime.now(timezone.utc).isoformat()
+            started_at = datetime.now(timezone.utc)
+            started = await self.repository.start_deployment_if_current(
+                deployment_id,
+                expected_version_id=int(row["version_id"]),
+                expected_deployment_version=int(row["deployment_version"]),
+                expected_status=str(row["status"]),
+                started_at=started_at,
             )
+            if not started:
+                if await self.repository.get_deployment(deployment_id) is None:
+                    raise KeyError("deployment not found")
+                raise ValueError("strategy_deployment_revision_conflict")
             await self.repository.record_event(
                 package_id=int(row["package_id"]),
                 version_id=int(row["version_id"]),
@@ -13214,12 +13229,11 @@ class StrategySpecService:
                 severity="info",
                 payload={
                     "deploymentId": deployment_id,
-                    "status": row.get("status"),
+                    "status": "running",
                     "runId": row.get("run_id"),
                 },
-                occurred_at=started_at,
+                occurred_at=started_at.isoformat(),
             )
-        if not was_running:
             await self._ensure_startup_bootstrap_task(deployment_id)
         row = await self.repository.get_deployment(deployment_id)
         if row is None:

@@ -641,9 +641,23 @@ async def test_stopped_ml_version_switch_is_cas_and_preserves_rollback_pointer()
             ),
         )
 
+    saved_activation = repository.row["deployment_validation"]["mlActivation"]
+    original_hash = activation["rollbackPackageHash"]
+    assert saved_activation.pop("rollbackPackageHash") == original_hash
+    request = MlStrategyRollbackRequest(expectedDeploymentVersion=2)
+    with pytest.raises(ValueError, match="^ml_strategy_rollback_target_hash_conflict$"):
+        await service.rollback_ml_deployment(41, request)
+    saved_activation["rollbackPackageHash"] = "0" * 64
+    with pytest.raises(ValueError, match="^ml_strategy_rollback_target_hash_conflict$"):
+        await service.rollback_ml_deployment(41, request)
+    assert repository.row["version_id"] == 12
+    assert repository.row["deployment_version"] == 2
+    assert len(repository.events) == 1
+
+    saved_activation["rollbackPackageHash"] = original_hash
     rolled_back = await service.rollback_ml_deployment(
         41,
-        MlStrategyRollbackRequest(expectedDeploymentVersion=2),
+        request,
     )
     assert rolled_back.version_id == 11
     assert rolled_back.deployment_version == 3

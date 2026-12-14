@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -10,7 +11,7 @@ from httpx import ASGITransport, AsyncClient
 
 from src.server.risk import RiskServiceResponseError
 from src.strategy_spec_service.api import router
-from src.strategy_spec_service.repository import _DEPLOYMENT_CUTOVER_FILTER
+from src.strategy_spec_service.repository import StrategySpecRepository, _DEPLOYMENT_CUTOVER_FILTER
 from src.strategy_spec_service.schemas import StrategySpecDeploymentUpdateRequest
 from src.strategy_spec_service.service import StrategySpecService
 
@@ -71,6 +72,40 @@ class _DeploymentUpdateRepository:
         assert deployment_id == 9
         self.deployment = {**self.deployment, **kwargs}
         return dict(self.deployment)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("version_id", "revision", "status", "can_start"),
+    [(8, 2, "stopped", True), (9, 2, "stopped", False), (8, 3, "stopped", False), (8, 2, "running", False)],
+)
+async def test_storage_start_fences_validated_deployment_identity(version_id, revision, status, can_start):
+    db = sqlite3.connect(":memory:")
+    try:
+        db.execute("""
+            CREATE TABLE strategy_deployments (
+                id INTEGER PRIMARY KEY, version_id, deployment_version, status, started_at, updated_at
+            )
+        """)
+        db.execute("INSERT INTO strategy_deployments VALUES (9, ?, ?, ?, NULL, NULL)", (version_id, revision, status))
+
+        async def execute(sql, parameters, *, change_deployment_id):
+            assert change_deployment_id == 9
+            return db.execute(sql, parameters)
+
+        repository = StrategySpecRepository(session_factory=AsyncMock())
+        repository._execute_change = execute
+        assert await repository.start_deployment_if_current(
+            9,
+            expected_version_id=8,
+            expected_deployment_version=2,
+            expected_status="stopped",
+            started_at=datetime(2026, 12, 14, 16, tzinfo=timezone.utc),
+        ) is can_start
+        saved = db.execute("SELECT status, started_at FROM strategy_deployments WHERE id=9").fetchone()
+        assert saved == (("running", "2026-12-14 16:00:00") if can_start else (status, None))
+    finally:
+        db.close()
 
 
 @pytest.mark.asyncio

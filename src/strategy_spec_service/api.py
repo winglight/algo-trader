@@ -984,7 +984,11 @@ async def start_deployment(
     except ValueError as exc:
         code = str(exc)
         raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT if code == "one_shot_waiting_for_symbol" else status.HTTP_400_BAD_REQUEST,
+            status_code=(
+                status.HTTP_409_CONFLICT
+                if code in {"one_shot_waiting_for_symbol", "strategy_deployment_revision_conflict"}
+                else status.HTTP_400_BAD_REQUEST
+            ),
             detail=code,
         ) from exc
     except NotImplementedError as exc:

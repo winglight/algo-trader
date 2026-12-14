@@ -1515,6 +1515,32 @@ class StrategySpecRepository(BaseRepository):
             )
         return await self.get_deployment(deployment_id)
 
+    async def start_deployment_if_current(
+        self,
+        deployment_id: int,
+        *,
+        expected_version_id: int,
+        expected_deployment_version: int,
+        expected_status: str,
+        started_at: datetime,
+    ) -> bool:
+        result = await self._execute_change(
+            """
+            UPDATE strategy_deployments
+            SET status = 'running', started_at = ?, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ? AND version_id = ? AND deployment_version = ? AND status = ?
+            """,
+            (
+                self._format_datetime(started_at),
+                deployment_id,
+                expected_version_id,
+                expected_deployment_version,
+                expected_status,
+            ),
+            change_deployment_id=deployment_id,
+        )
+        return int(getattr(result, "rowcount", 0) or 0) == 1
+
     async def claim_one_shot_candidate(
         self,
         deployment_id: int,

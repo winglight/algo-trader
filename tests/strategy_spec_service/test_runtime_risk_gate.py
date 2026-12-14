@@ -1330,16 +1330,23 @@ class _StartDeploymentRepository(_RuntimeTriggerRepository):
         # Start now checks execution capability before changing persisted status.
         return _bundle_with_exit_engine()
 
-    async def update_deployment_status(self, deployment_id: int, *, status: str):
-        if int(self.deployment["deployment_id"]) != int(deployment_id):
-            return None
-        self.deployment["status"] = status
-        now = datetime.now(timezone.utc).isoformat()
-        if status == "running":
-            self.deployment["started_at"] = now
-        if status == "stopped":
-            self.deployment["stopped_at"] = now
-        return self.deployment
+    async def start_deployment_if_current(
+        self,
+        deployment_id: int,
+        *,
+        expected_version_id: int,
+        expected_deployment_version: int,
+        expected_status: str,
+        started_at: datetime,
+    ) -> bool:
+        identity = (deployment_id, expected_version_id, expected_deployment_version, expected_status)
+        current = tuple(
+            self.deployment[key] for key in ("deployment_id", "version_id", "deployment_version", "status")
+        )
+        if identity != current:
+            return False
+        self.deployment.update(status="running", started_at=started_at.isoformat())
+        return True
 
 
 class _ResumeRepository(_FakeRepository):
@@ -5558,6 +5565,46 @@ async def test_start_deployment_returns_before_startup_bootstrap_completes() -> 
     assert repeated.status == "running"
     assert bootstrap_calls == [42]
     await service.shutdown()
+    assert 42 not in service._deployment_startup_tasks
+
+
+@pytest.mark.asyncio
+async def test_start_deployment_cannot_start_replacement_after_validating_old_version() -> None:
+    class _ConcurrentCutoverRepository(_StartDeploymentRepository):
+        async def get_version_bundle(self, version_id: int):
+            bundle = await super().get_version_bundle(version_id)
+            assert version_id == 7
+            self.deployment = {**self.deployment, "version_id": 12, "deployment_version": 2}
+            return bundle
+
+    repository = _ConcurrentCutoverRepository(_deployment_row(deployment_id=42, status="stopped"))
+    service = StrategySpecService(repository=repository)
+
+    with pytest.raises(ValueError, match="^strategy_deployment_revision_conflict$"):
+        await service.start_deployment(42)
+
+    assert repository.deployment["status"] == "stopped"
+    assert repository.deployment["version_id"] == 12
+    assert 42 not in service._deployment_startup_tasks
+
+
+@pytest.mark.asyncio
+async def test_resume_starting_deployment_cannot_undo_concurrent_stop() -> None:
+    class _ConcurrentStopRepository(_StartDeploymentRepository):
+        async def list_deployments(self):
+            return [dict(self.deployment)]
+
+        async def get_version_bundle(self, version_id: int):
+            bundle = await super().get_version_bundle(version_id)
+            self.deployment["status"] = "stopped"
+            return bundle
+
+    repository = _ConcurrentStopRepository(_deployment_row(deployment_id=42, status="starting"))
+    service = StrategySpecService(repository=repository)
+
+    await service.resume_running_deployments()
+
+    assert repository.deployment["status"] == "stopped"
     assert 42 not in service._deployment_startup_tasks
 
 
