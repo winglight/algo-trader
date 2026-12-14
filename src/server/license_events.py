@@ -10,6 +10,16 @@ from ati_shared_sdk.common.event_consumers import transport_failure
 from ati_shared_sdk.common.license_state import RUNTIME_STATE_CACHE_TTL_SECONDS, _parse_dt
 
 LOGGER = logging.getLogger(__name__)
+RENEWAL_RETRY_DELAYS = (30, 60, 120, 240)
+RETRYABLE_CLOUD_STATUS = {'429', '500', '502', '503', '504'}
+
+
+def transient_renewal_error(error):
+    if isinstance(error, PermissionError):
+        # Older SDK builds use PermissionError for every HTTP failure.
+        prefix, _, remainder = str(error).partition(':')
+        return prefix == 'cloud_request_failed' and remainder.partition(':')[0] in RETRYABLE_CLOUD_STATUS
+    return isinstance(error, (ConnectionError, TimeoutError))
 
 
 class LicenseMonitor:
@@ -24,17 +34,30 @@ class LicenseMonitor:
         self.state = {}
         self.handled = set()
         self.cache_at = None
+        self.renewal_retry = None
+
+    def lease_identity(self):
+        lease = self.state.get('runtime_lease') or {}
+        return self.state.get('environment_id'), lease.get('cloud_lease_id'), lease.get('expires_at')
 
     def deadlines(self):
         lease = self.state.get('runtime_lease') or {}
-        identity = (self.state.get('environment_id'), lease.get('cloud_lease_id'), lease.get('expires_at'))
+        identity = self.lease_identity()
         rows = []
-        for kind, value in [('renew', lease.get('expires_at')), ('expiry', lease.get('expires_at')),
-                            ('hard', lease.get('offline_hard_deadline_at'))]:
+        renewal_key = (identity, 'renew')
+        renewal_times = []
+        expires = _parse_dt(lease.get('expires_at'))
+        if expires is not None and renewal_key not in self.handled:
+            renewal_times.append(expires - timedelta(minutes=5))
+        if self.renewal_retry is not None and self.renewal_retry[0] == identity:
+            renewal_times.append(self.renewal_retry[1])
+        if renewal_times:
+            rows.append((min(renewal_times), 'renew', renewal_key))
+        for kind, value in [('expiry', lease.get('expires_at')), ('hard', lease.get('offline_hard_deadline_at'))]:
             at = _parse_dt(value)
             key = (identity, kind)
             if at is not None and key not in self.handled:
-                rows.append((at-timedelta(seconds=300) if kind == 'renew' else at, kind, key))
+                rows.append((at, kind, key))
         if self.cache_at is not None:
             rows.append((self.cache_at, 'cache', None))
         return rows
@@ -51,33 +74,50 @@ class LicenseMonitor:
     async def capture(self, *, initial=False):
         await asyncio.to_thread(self.manager.invalidate_state_cache)
         self.state = await asyncio.to_thread(self.manager.snapshot)
+        if self.renewal_retry and self.renewal_retry[0] != self.lease_identity():
+            self.renewal_retry = None
         if initial and self.enabled(self.state) and (self.state.get("cloud_authorization") or {}).get("enabled"):
-            # A failed startup request does not create a timed retry.
             self.handled.update(key for at, kind, key in self.deadlines()
                                 if kind == 'renew' and at <= self.clock())
-            try:
-                self.state = await asyncio.to_thread(self.refresh, self.manager)
-            except Exception:
-                LOGGER.warning('License refresh awaits a source change or its lease deadline', exc_info=True)
+            await self.renew()
         await self.cache()
         await self.broadcast()
+
+    async def renew(self):
+        identity = self.lease_identity()
+        retry = self.renewal_retry
+        attempts = retry[2] if retry is not None and retry[0] == identity else 0
+        self.renewal_retry = None
+        if not self.enabled(self.state):
+            return False
+        try:
+            self.state = await asyncio.to_thread(self.refresh, self.manager)
+            return True
+        except Exception as error:
+            hard = _parse_dt((self.state.get('runtime_lease') or {}).get('offline_hard_deadline_at'))
+            if transient_renewal_error(error) and all(identity) and attempts < len(RENEWAL_RETRY_DELAYS):
+                next_attempt = self.clock() + timedelta(seconds=RENEWAL_RETRY_DELAYS[attempts])
+                if hard is None or next_attempt < hard:
+                    self.renewal_retry = (identity, next_attempt, attempts + 1)
+                    LOGGER.warning('Cloud lease renewal temporarily unavailable; retry %d scheduled', attempts + 1)
+                    return False
+            LOGGER.warning('Cloud lease renewal awaits a source change (%s)', type(error).__name__)
+            return False
 
     async def due(self):
         for at, kind, key in sorted(self.deadlines(), key=lambda row: row[0]):
             if at > self.clock():
+                continue
+            if key is not None and key[0] != self.lease_identity():
                 continue
             if key is not None:
                 self.handled.add(key)
             if kind == 'cache':
                 await self.cache()
             elif kind == 'renew':
-                if self.enabled(self.state):
-                    try:
-                        self.state = await asyncio.to_thread(self.refresh, self.manager)
-                        await self.cache()
-                        await self.broadcast()
-                    except Exception:
-                        LOGGER.warning('License renewal rejected; awaiting an actual source change', exc_info=True)
+                if await self.renew():
+                    await self.cache()
+                    await self.broadcast()
             else:
                 await self.capture()
 

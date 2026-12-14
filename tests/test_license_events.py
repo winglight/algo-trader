@@ -108,3 +108,57 @@ async def test_lease_renewal_due_is_attempted_once_not_rearmed_after_refusal(ena
     await monitor.due()
     refresh.assert_called_once()
     assert manager.reads == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('failure', [ConnectionError('unreachable gateway'),
+                                    PermissionError('cloud_request_failed:502:upstream unavailable')])
+async def test_transient_cloud_outage_retries_original_lease_before_it_expires(failure):
+    now = datetime.now(timezone.utc)
+    manager = Manager()
+    manager.value['runtime_lease']['expires_at'] = (now + timedelta(minutes=5)).isoformat()
+    renewed = {**manager.value, 'runtime_lease': {**manager.value['runtime_lease'],
+                'expires_at': (now + timedelta(hours=6)).isoformat()}}
+    refresh = Mock(side_effect=[failure, renewed])
+    broadcast = AsyncMock()
+    monitor = LicenseMonitor(manager, signals=None, redis_client=object(), refresh=refresh,
+                             broadcast=broadcast, enabled=lambda _state: True, clock=lambda: now)
+    monitor.state = manager.value
+    await monitor.due()
+    assert monitor.renewal_retry == (monitor.lease_identity(), now + timedelta(seconds=30), 1)
+    assert manager.writes == []
+    broadcast.assert_not_awaited()
+    now += timedelta(seconds=29)
+    await monitor.due()
+    refresh.assert_called_once_with(manager)
+    now += timedelta(seconds=1)
+    await monitor.due()
+    assert monitor.renewal_retry is None and monitor.state == renewed
+    assert manager.writes == [renewed]
+    broadcast.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_renewal_retry_is_discarded_on_binding_change_and_cloud_refusal():
+    now = datetime.now(timezone.utc)
+    manager = Manager()
+    manager.value['runtime_lease']['expires_at'] = (now + timedelta(minutes=5)).isoformat()
+    refresh = Mock(side_effect=[TimeoutError(), PermissionError('cloud_request_failed:403:binding revoked')])
+    monitor = LicenseMonitor(manager, signals=None, redis_client=None, refresh=refresh,
+                             broadcast=AsyncMock(), enabled=lambda _state: True, clock=lambda: now)
+    monitor.state = manager.value
+    await monitor.due()
+    assert monitor.renewal_retry is not None
+
+    manager.value = {**manager.value, 'environment_id': 'replacement', 'runtime_lease': {
+        **manager.value['runtime_lease'], 'cloud_lease_id': 'replacement',
+        'expires_at': (now + timedelta(minutes=10)).isoformat()}}
+    await monitor.capture()
+    assert monitor.renewal_retry is None
+    now += timedelta(seconds=30)
+    await monitor.due()
+    refresh.assert_called_once_with(manager)
+    now += timedelta(minutes=5)
+    await monitor.due()
+    assert refresh.call_count == 2
+    assert monitor.renewal_retry is None
