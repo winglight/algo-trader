@@ -27,17 +27,23 @@ def test_configured_paper_phase_can_change_budget_only_with_proven_flatness():
     registry=AccountAdmissionPolicies(json.dumps([old,policy.model_dump(mode='json')]))
     assert registry.resolve(policy.account,now,paper_phase='S19_CASH_SECURED_PUT')==policy
     assert registry.resolve(policy.account,now).paper_phase is None
-    for issue in ('positions','orders','stocks','unknown_stocks','risk','live','other_account'):
+    for issue in ('positions','unresolved_positions','orders','risk','live','other_account'):
         c,o,p,a,n=phases()
         if issue=='positions':a.observation.positions=[object()]
         elif issue=='orders':a.observation.open_order_refs=['native-order']
-        elif issue=='stocks':a.observation.stock_inventory.positions=[object()]
-        elif issue=='unknown_stocks':a.observation.stock_inventory.complete=False
+        elif issue=='unresolved_positions':a.observation.unresolved_positions=[object()]
         elif issue=='risk':c['open_risk_cash']=Decimal('1')
         elif issue=='live':a.observation.execution_target.environment='LIVE'
         else:o['account']['account_id']='another'
         with pytest.raises(OptionDomainError,match='ADMISSION_POLICY_CONFLICT'):
             AccountAdmissionActivation._flat_paper_phase_change(c,o,p,a)
+
+
+def test_stock_inventory_does_not_gate_an_options_budget_revision():
+    current, old, policy, account, _ = phases()
+    account.observation.stock_inventory.positions = [object()]
+    account.observation.stock_inventory.complete = False
+    AccountAdmissionActivation._flat_paper_phase_change(current, old, policy, account)
 
 
 def test_independent_phase_rejects_ordinary_options_and_cash_entries():

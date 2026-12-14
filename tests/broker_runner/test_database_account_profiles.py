@@ -319,7 +319,7 @@ async def test_stale_update_cannot_replace_profile_credentials() -> None:
 
 
 @pytest.mark.asyncio
-async def test_ib_flex_configuration_http_to_plaintext_reader(monkeypatch) -> None:
+async def test_ib_flex_configuration_only_updates_retained_document_allowlist(monkeypatch) -> None:
     from types import SimpleNamespace
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
@@ -374,15 +374,9 @@ async def test_ib_flex_configuration_http_to_plaintext_reader(monkeypatch) -> No
         assert response.headers["etag"] == '"2"'
         stored_secrets = repository.secrets["ib-profile"]
         assert stored_secrets == {"ib_flex_token": "fixture-only-flex-token"}
-        assert adapter._client is gateway and adapter._flex.configured
-
-        calls = []
-        def download(endpoint, token, query):
-            calls.append((endpoint, token, query))
-            return b'<FlexStatementResponse><Status>Warn</Status><ErrorCode>1019</ErrorCode></FlexStatementResponse>'
-        monkeypatch.setattr(flex, "_download", download)
-        assert await adapter._flex.fetch("DU1", None) is None
-        assert calls == [("SendRequest", "fixture-only-flex-token", "123")]
+        assert adapter._client is gateway
+        assert adapter._flex_archive_accounts == frozenset({"DU1"})
+        assert not hasattr(flex, "_download") and not hasattr(adapter, "_flex")
 
         factory = DatabaseProfileAdapterFactory(deployment_settings={"ibkr_paper": {
             "ib_gateway_host": "deployment-gateway", "ib_flex_token": "legacy-environment-token"}})
@@ -390,14 +384,14 @@ async def test_ib_flex_configuration_http_to_plaintext_reader(monkeypatch) -> No
         settings = factory.settings("ibkr_paper", current.profile_id, current.config,
                                     stored_secrets)
         restarted = IBKRPaperAdapter(settings, client=SimpleNamespace())
-        assert restarted._flex.configured and restarted._flex.source_key == adapter._flex.source_key
+        assert restarted._flex_archive_accounts == adapter._flex_archive_accounts
         assert settings["ib_gateway_host"] == "deployment-gateway"
 
         clear = await client.patch("/broker/admin/profiles/ibkr_paper/flex", headers={
             **headers, "If-Match": '"2"', "Idempotency-Key": "clear-flex"}, json={
             "config": current.config, "secret_action": "clear"})
         assert clear.status_code == 200, clear.text
-        assert not adapter._flex.configured and adapter._client is gateway
+        assert adapter._flex_archive_accounts == frozenset({"DU1"}) and adapter._client is gateway
         assert not repository.secrets
         assert factory.settings("ibkr_paper", current.profile_id, current.config, {})["ib_flex_token"] == ""
 
