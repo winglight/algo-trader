@@ -191,6 +191,44 @@ async def test_paused_guardian_marks_exit_at_verified_close_without_dispatch(exi
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('at_cutoff', [False, True])
+async def test_paused_guardian_keeps_the_verified_cutoff_for_a_partially_filled_plan(exit_scope, at_cutoff):
+    from src.risk_service.options_exit_session import CloseWindow
+
+    cutoff = datetime(2026, 11, 27, 17, 58, tzinfo=timezone.utc)
+    now = cutoff if at_cutoff else cutoff - timedelta(seconds=1)
+    exit_scope.session.lease_expires_at = utc_string(now + timedelta(minutes=1))
+    held = N(leg_id='long', contract=N(contract_id='held-call', expiry='2026-11-27'))
+    unfilled = N(leg_id='short', contract=N(contract_id='unfilled-call', expiry='2026-11-27'))
+    exit_scope.spec.legs = [held, unfilled]
+    exit_scope.session.actual_legs = [N(leg_id='long', signed_contracts=1), N(leg_id='short', signed_contracts=0)]
+    exit_scope.active_close_intent_id = None
+    exit_scope.orders_evidence = None
+    exit_scope.health_reasons = []
+    updated = N(**{**vars(exit_scope), 'health_reasons': ['EXIT_EXPIRY_SETTLEMENT_PENDING']})
+    repository = N(input_failure=AsyncMock(return_value=updated))
+    orders = N(submit_group=AsyncMock())
+    market = N(snapshot=AsyncMock(), calendar=AsyncMock())
+    guardian = OptionGuardian(repository, orders=orders, market=market, instance_id='guardian')
+    calendar = guardian.exit_calendar
+    calendar.windows[calendar._key(exit_scope, [held], now)] = CloseWindow(
+        cutoff - timedelta(minutes=1), closes_at=cutoff, market_closes_at=cutoff + timedelta(minutes=2))
+    with patch('src.risk_service.options_guardian.datetime', wraps=datetime) as clock:
+        clock.now.return_value = now
+        result = await guardian.advance(exit_scope, market_closed=True, observe=False)
+    if at_cutoff:
+        assert result is updated
+        repository.input_failure.assert_awaited_once_with('session', exit_scope.session.execution_target,
+            owner='guardian', epoch=2, reason='EXIT_EXPIRY_SETTLEMENT_PENDING')
+    else:
+        assert result is exit_scope
+        repository.input_failure.assert_not_awaited()
+    orders.submit_group.assert_not_awaited()
+    market.snapshot.assert_not_awaited()
+    market.calendar.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_half_day_preserves_expiry_cutoff_through_a_calendar_outage(exit_scope):
     from src.risk_service.options_exit_session import ExitCalendar
 

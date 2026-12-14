@@ -106,13 +106,18 @@ class ExitCalendar:
         return None, window.checked_until
 
     def closed_exit_reason(self, details, *, now):
-        """Classify held expiry exposure or an outstanding exit using the cached market boundary."""
+        """Classify held expiry exposure or an outstanding exit from retained broker hours."""
         legs = owned_option_legs(details)
         if not legs:
             return None
         day = now.astimezone(NY).date()
-        window = self.windows.get(self._key(details, details.spec.legs, now))
-        if window and (window.market_closed_day or window.market_closes_at is not None and now >= window.market_closes_at):
+        held_window = self.windows.get(self._key(details, legs, now))
+        market_window = self.windows.get(self._key(details, details.spec.legs, now))
+        held_passed_cutoff = held_window is not None and (
+            held_window.market_closed_day or held_window.closes_at is not None and now >= held_window.closes_at)
+        market_closed = market_window is not None and (
+            market_window.market_closed_day or market_window.market_closes_at is not None and now >= market_window.market_closes_at)
+        if held_passed_cutoff or market_closed:
             day += timedelta(days=1)
         reason = terminal_exit_reason(details, legs, day=day.isoformat())
         if reason == EXIT_SESSION_EXPIRED and not details.active_close_intent_id:
