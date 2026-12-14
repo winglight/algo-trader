@@ -33,11 +33,14 @@ pytestmark = pytest.mark.integration
 RAW = b'{"stream":"trade_updates","data":{"event":"partial_fill","execution_id":"activity::full-native-id","qty":"1","price":1.123456789012,"order":{"asset_class":"us_option","id":"synthetic-native-order"}}}'
 
 
-def native_adapter(context, journal):
+async def native_adapter(context, journal):
     extension = context.active_adapter()
     class Backend:
         raw_handler = None
         def set_raw_trade_handler(self, handler): self.raw_handler = handler
+
+        async def start_trade_updates(self, handler, on_failure):
+            self.receive_trade = handler
     backend = Backend()
     adapter = AlpacaPaperAdapter({"alpaca_api_key_id": "fixture", "alpaca_secret_key": "fixture"}, backend=backend)
     adapter._account_id, adapter._connected = extension.native, True
@@ -45,6 +48,7 @@ def native_adapter(context, journal):
     # is replaced with the actual adapter implementation under test.
     extension.set_option_event_handler = adapter.set_option_event_handler
     context.journal = journal
+    await adapter._start_trade_updates()
     return adapter, backend
 
 
@@ -53,7 +57,7 @@ def test_native_sdk_loop_and_callback_persist_exact_raw_before_orders_consumes_a
     async def scenario():
         async with database() as (journal, target, _, context, request), orders_database(target) as (_, _, sessions, _):
             journal.signals = MemoryChangeSignals()
-            adapter, backend = native_adapter(context, journal)
+            adapter, backend = await native_adapter(context, journal)
             await context.establish(request)
             stream = create_trading_stream(adapter._settings, lambda: backend.raw_handler)
             class Socket:
@@ -61,7 +65,7 @@ def test_native_sdk_loop_and_callback_persist_exact_raw_before_orders_consumes_a
                     stream._should_run = False
                     return RAW
             stream._ws = Socket()
-            stream.subscribe_trade_updates(adapter._handle_native_trade_update)
+            stream.subscribe_trade_updates(backend.receive_trade)
             await stream._consume()
             original = await journal.page(query(target))
             assert original.head_sequence == 1 and original.events[0].kind == "RAW"
@@ -86,15 +90,15 @@ def test_native_sdk_loop_and_callback_persist_exact_raw_before_orders_consumes_a
 def test_queued_native_frame_retains_historical_scope_after_connection_generation_changes():
     async def scenario():
         async with database() as (journal, old, _, context, request):
-            adapter, backend = native_adapter(context, journal)
+            adapter, backend = await native_adapter(context, journal)
             await context.establish(request)
             captured = CapturedTradeFrame(RAW, backend.raw_handler)
             context.connection_changed()
             assert backend.raw_handler is None
             current = target_of(await context.establish(request))
             assert current.expected_generation == old.expected_generation + 1
-            await adapter._handle_native_trade_update(captured)
-            await adapter._handle_native_trade_update(CapturedTradeFrame(RAW, backend.raw_handler))
+            await backend.receive_trade(captured)
+            await backend.receive_trade(CapturedTradeFrame(RAW, backend.raw_handler))
             page = await journal.page(query(current))
             assert [item.raw.observed_target for item in page.events] == [old, current]
             assert page.events[0].raw.raw_hash == page.events[1].raw.raw_hash

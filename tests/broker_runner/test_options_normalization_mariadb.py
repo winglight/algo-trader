@@ -51,8 +51,8 @@ def fixture(target, spec, command):
     return request, result, raw
 
 
-def connect_codec(context, journal):
-    adapter, backend = native_adapter(context, journal)
+async def connect_codec(context, journal):
+    adapter, backend = await native_adapter(context, journal)
     context.active_adapter().decode_option_event = adapter.decode_option_event
     context.normalizer = RunnerOptionNormalizer(journal)
     return adapter, backend, context.normalizer
@@ -61,7 +61,7 @@ def connect_codec(context, journal):
 @pytest.mark.asyncio
 async def test_repeated_qualification_keeps_evidence_without_replaying_unrelated_history():
     async with database() as (journal, target, sessions, context, selection):
-        _, _, normalizer = connect_codec(context, journal)
+        _, _, normalizer = await connect_codec(context, journal)
         await context.establish(selection)
         request, original, _ = fixture(target, *inputs(target))
         refreshed = replace(original, results=tuple(
@@ -100,10 +100,10 @@ def test_late_qualification_http_replay_normalizes_original_frame_and_posts_only
         async with database() as (journal, target, _, context, selection), orders_database(target) as (groups, _, sessions, _):
             spec, command = inputs(target)
             await prepare(groups, sessions, spec, command)
-            adapter, backend, normalizer = connect_codec(context, journal)
+            adapter, backend, normalizer = await connect_codec(context, journal)
             await context.establish(selection)
             request, result, raw = fixture(target, spec, command)
-            await adapter._handle_native_trade_update(CapturedTradeFrame(raw, backend.raw_handler))
+            await backend.receive_trade(CapturedTradeFrame(raw, backend.raw_handler))
             page = await journal.page(query(target))
             assert len(page.events) == 1 and page.events[0].kind == "RAW"
             async with runner_http(journal, context) as (client, _, _):
@@ -129,9 +129,13 @@ def test_late_qualification_http_replay_normalizes_original_frame_and_posts_only
                 records = (await session.execute("SELECT f.quantity_decimal,f.price_decimal,f.commission_decimal FROM order_fills f JOIN orders o ON o.id=f.order_id WHERE o.execution_target_id=:key ORDER BY f.price_decimal DESC", {"key": account_key(target)})).mappings().all()
                 assert len(records) == 2 and [str(record["quantity_decimal"]) for record in records] == ["2.000000000000"] * 2
                 assert str(records[0]["price_decimal"]) == "2.123456789012"
-                assert all(record["commission_decimal"] is None for record in records)
+                assert all(record["commission_decimal"] == 0 for record in records)
+                fees = (await session.execute("SELECT raw_ref,fee_cash FROM option_fee_revision WHERE account_key=:key",
+                    {"key": account_key(target)})).mappings().all()
+                assert len(fees) == 2 and all(fee["raw_ref"] == "fee-model:alpaca-paper-options-v1"
+                                              and fee["fee_cash"] == 0 for fee in fees)
             # Duplicate raw delivery remains visible but produces no new fills.
-            await adapter._handle_native_trade_update(CapturedTradeFrame(raw, backend.raw_handler))
+            await backend.receive_trade(CapturedTradeFrame(raw, backend.raw_handler))
             async with runner_http(journal, context) as (client, _, _):
                 from tests.options_change_fixture import MemoryChangeSignals
                 worker = OptionJournalCollector(sessions, client, RunnerOptionContextGuard(client), signals=MemoryChangeSignals())
@@ -158,7 +162,7 @@ def test_concurrent_normalizers_append_one_batch_and_crash_after_raw_can_resume(
     async def scenario():
         async with database() as (journal, target, sessions, context, _):
             spec, command = inputs(target)
-            adapter, _, normalizer = connect_codec(context, journal)
+            adapter, _, normalizer = await connect_codec(context, journal)
             request, result, raw = fixture(target, spec, command)
             await normalizer.save_qualifications(target, request, result, adapter.adapter_id)
             receipt = await journal.receive(target, source="ALPACA_TRADE_UPDATES", raw_payload=raw)
@@ -180,7 +184,7 @@ def test_unresolved_front_of_queue_does_not_starve_valid_later_native_frame():
     async def scenario():
         async with database() as (journal, target, _, context, _):
             spec, command = inputs(target)
-            adapter, _, normalizer = connect_codec(context, journal)
+            adapter, _, normalizer = await connect_codec(context, journal)
             request, result, raw = fixture(target, spec, command)
             await normalizer.save_qualifications(target, request, result, adapter.adapter_id)
             for _ in range(3): await journal.receive(target, source="ALPACA_TRADE_UPDATES", raw_payload=b"malformed")
@@ -195,7 +199,7 @@ def test_qualification_cannot_cross_scope_or_change_economic_hash():
     async def scenario():
         async with database() as (journal, target, _, context, _):
             spec, command = inputs(target)
-            adapter, _, normalizer = connect_codec(context, journal)
+            adapter, _, normalizer = await connect_codec(context, journal)
             request, result, _ = fixture(target, spec, command)
             with pytest.raises(OptionDomainError):
                 await normalizer.save_qualifications(target, replace(request, account="other"), result, adapter.adapter_id)
@@ -211,13 +215,13 @@ def test_parent_only_fill_keeps_allocation_pending_and_creates_no_financial_row(
         async with database() as (journal, target, _, context, selection), orders_database(target) as (groups, _, sessions, _):
             spec, command = inputs(target)
             await prepare(groups, sessions, spec, command)
-            adapter, backend, normalizer = connect_codec(context, journal)
+            adapter, backend, normalizer = await connect_codec(context, journal)
             await context.establish(selection)
             request, result, raw = fixture(target, spec, command)
             await normalizer.save_qualifications(target, request, result, adapter.adapter_id)
             wire = json.loads(raw)
             wire["data"].pop("legs")
-            await adapter._handle_native_trade_update(CapturedTradeFrame(json.dumps(wire).encode(), backend.raw_handler))
+            await backend.receive_trade(CapturedTradeFrame(json.dumps(wire).encode(), backend.raw_handler))
             async with runner_http(journal, context) as (client, _, _):
                 assert (await OptionJournalCollector(sessions, client, RunnerOptionContextGuard(client)).collect(target))["unresolved_receipts"] == 0
             state = await groups.details(target, command.order_group.order_group_id)
@@ -231,7 +235,7 @@ def test_native_child_before_parent_links_replays_without_double_counting_shared
         async with database() as (journal, target, _, context, selection), orders_database(target) as (groups, _, sessions, _):
             spec, command = inputs(target)
             await prepare(groups, sessions, spec, command)
-            adapter, backend, normalizer = connect_codec(context, journal)
+            adapter, backend, normalizer = await connect_codec(context, journal)
             await context.establish(selection)
             request, result, raw = fixture(target, spec, command)
             await normalizer.save_qualifications(target, request, result, adapter.adapter_id)
@@ -239,17 +243,19 @@ def test_native_child_before_parent_links_replays_without_double_counting_shared
             parent, execution = wire["data"]["order"], wire["data"]["legs"][1]
             child = {"stream": "trade_updates", "data": {"event": "fill", "order": parent["legs"][1],
                 **{key: execution[key] for key in ("execution_id", "qty", "price", "timestamp")}}}
-            await adapter._handle_native_trade_update(CapturedTradeFrame(json.dumps(child).encode(), backend.raw_handler))
+            await backend.receive_trade(CapturedTradeFrame(json.dumps(child).encode(), backend.raw_handler))
             async with runner_http(journal, context) as (client, _, _):
                 collector = OptionJournalCollector(sessions, client, RunnerOptionContextGuard(client))
                 assert (await collector.collect(target))["unresolved_receipts"] == 1
                 assert await lots(sessions, target) == []
-                await adapter._handle_native_trade_update(CapturedTradeFrame(raw, backend.raw_handler))
+                await backend.receive_trade(CapturedTradeFrame(raw, backend.raw_handler))
                 for _ in range(4): outcome = await collector.collect(target)
                 assert outcome["unresolved_receipts"] == 0
             assert len(await lots(sessions, target)) == 2
             async with sessions() as session:
-                assert (await row(session, "SELECT COUNT(*) AS n FROM option_fill_outbox WHERE account_key=:key", {"key": account_key(target)}))["n"] == 2
+                events = (await session.execute("SELECT event_kind,COUNT(*) AS n FROM option_fill_outbox "
+                    "WHERE account_key=:key GROUP BY event_kind", {"key": account_key(target)})).mappings().all()
+                assert {event["event_kind"]: event["n"] for event in events} == {"FILL_REVISION": 2, "FEE_REVISION": 2}
     asyncio.run(scenario())
 
 
@@ -258,7 +264,7 @@ def test_ambiguous_or_corrupted_qualification_is_not_used_to_guess_an_execution(
     async def scenario():
         async with database() as (journal, target, sessions, context, _):
             spec, command = inputs(target)
-            adapter, _, normalizer = connect_codec(context, journal)
+            adapter, _, normalizer = await connect_codec(context, journal)
             request, result, raw = fixture(target, spec, command)
             await normalizer.save_qualifications(target, request, result, adapter.adapter_id)
             if case in {"ambiguous", "concurrent-ambiguous"}:

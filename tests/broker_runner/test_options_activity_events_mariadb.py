@@ -2,13 +2,12 @@ import asyncio
 from datetime import datetime,timedelta,timezone
 from pathlib import Path
 import re
-import json
+from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
 
 import pytest
 
 from src.broker_runner.options_activity_worker import RunnerOptionActivityWorker
-from src.broker_runner.options_backfill import RunnerOptionActivityBackfill
 from src.broker_runner.options_normalization import RunnerOptionNormalizer
 from src.broker_runner.options_lifecycle import OptionLifecycleArchive
 from algo_trader_broker_sdk.options_events import OptionRawEvent
@@ -17,53 +16,11 @@ from algo_trader_broker_sdk.options_calendar import OptionCalendar,OptionCalenda
 from ati_shared_sdk.common.options.canonical import canonical_bytes,utc_string
 from src.broker_runner.options_calendar_rules import local_time
 from algo_trader_broker_adapter_alpaca_paper.raw_stream import CapturedTradeFrame
-from tests.broker_runner.test_options_native_events_mariadb import RAW
+from tests.broker_runner.test_options_native_events_mariadb import RAW, native_adapter
 from tests.options_change_fixture import MemoryChangeSignals
-from tests.broker_runner.test_options_backfill_mariadb import connect,page,records,request
 from tests.broker_runner.test_options_journal_mariadb import database
 
 pytestmark=pytest.mark.integration
-
-
-def test_retained_activity_history_is_unchanged_by_callback_replay():
-    async def scenario():
-        async with database() as (journal,target,sessions,context,selection):
-            identifiers=[f'native-{i:03}' for i in range(201)]
-            pages={None:page(*identifiers[:100]),identifiers[99]:page(*identifiers[100:200]),
-                identifiers[199]:page(identifiers[200]),identifiers[200]:b'[]'}
-            adapter,_,calls=await connect(context,journal,selection,pages)
-            context.active_adapter().decode_option_event=adapter.decode_option_event
-            context.active_adapter().read_option_order_evidence=adapter.read_option_order_evidence
-            context.normalizer=RunnerOptionNormalizer(journal)
-            collector = RunnerOptionActivityBackfill(journal)
-            result = await collector.collect(request(target, budget=4), context)
-            assert result.pagination_exhausted and result.pages_indexed == 4
-            actor = RunnerOptionActivityWorker(context, journal)
-            await actor.run_once(drain=True)
-            assert len(calls) == 4
-            work = await records(sessions,target,'broker_option_activity_work')
-            assert len(work) == 201 and all(item['processing_state']=='PENDING' for item in work)
-            assert not await records(sessions,target,'broker_option_raw_event')
-    asyncio.run(scenario())
-
-
-def test_new_or_revised_declared_financial_activity_notifies_account_once_while_exact_overlap_does_not():
-    async def scenario():
-        async with database() as (journal,target,_,context,selection):
-            raw=lambda amount:json.dumps([dict(id='fee-1',activity_type='FEE',net_amount=amount)]).encode()
-            pages={None:raw('-0.65'),'fee-1':b'[]'}
-            await connect(context,journal,selection,pages)
-            journal.signals=MemoryChangeSignals()
-            collector=RunnerOptionActivityBackfill(journal)
-            await collector.collect(request(target,scan='fee-first',budget=2),context)
-            financial=lambda:[hint for hint in journal.signals.events if hint[0]=='runner.options.financial']
-            assert len(financial())==1
-            await collector.collect(request(target,scan='fee-overlap',budget=2),context)
-            assert len(financial())==1
-            pages[None]=raw('-0.6')
-            await collector.collect(request(target,scan='fee-correction',budget=2),context)
-            assert len(financial())==2
-    asyncio.run(scenario())
 
 
 def test_background_worker_replays_callbacks_and_restores_calendar_without_downloading():
@@ -72,9 +29,14 @@ def test_background_worker_replays_callbacks_and_restores_calendar_without_downl
             source=(Path(__file__).resolve().parents[2]/'data/algo_trader.sql').read_text()
             async with sessions() as session:
                 await session.execute(re.search(r'CREATE TABLE IF NOT EXISTS broker_option_lifecycle_evidence \([\s\S]*?;',source).group())
-            adapter,backend,calls=await connect(context,journal,selection,{None:page('native-1'),'native-1':b'[]'})
-            context.active_adapter().decode_option_event=adapter.decode_option_event
-            context.active_adapter().read_option_order_evidence=adapter.read_option_order_evidence
+            adapter, backend = await native_adapter(context, journal)
+            active = context.active_adapter()
+            active.decode_option_event = adapter.decode_option_event
+            activity_download = AsyncMock(side_effect=AssertionError('Cannot download broker activity'))
+            order_download = AsyncMock(side_effect=AssertionError('Cannot download broker orders'))
+            active.read_option_activity_page = activity_download
+            active.read_option_order_evidence = order_download
+            await context.establish(selection)
             context.normalizer=RunnerOptionNormalizer(journal)
             context.journal=journal
             journal.signals=MemoryChangeSignals()
@@ -100,16 +62,18 @@ def test_background_worker_replays_callbacks_and_restores_calendar_without_downl
             task=asyncio.create_task(actor.run())
             try:
                 first=await asyncio.wait_for(completed.get(),5)
-                assert 'backfill' not in first and not calls
+                assert 'backfill' not in first
                 assert len(actor.timers)==3, 'Restart must restore actual saved calendar boundaries without periodic calendar queries'
-                await adapter._handle_native_trade_update(CapturedTradeFrame(RAW,backend.raw_handler))
+                await backend.receive_trade(CapturedTradeFrame(RAW,backend.raw_handler))
                 next_result=await asyncio.wait_for(completed.get(),5)
-                assert 'backfill' not in next_result and not calls
+                assert 'backfill' not in next_result
                 # This uses the same trusted sink as native order/account
                 # reads, whose READ provenance must never become another PUSH.
                 await adapter._option_evidence_handler(OptionRawEvent(context.scope(target),'opaque-read',b'{}'))
                 await asyncio.sleep(.05)
-                assert not calls and completed.empty()
+                assert completed.empty()
+                activity_download.assert_not_awaited()
+                order_download.assert_not_awaited()
             finally:
                 task.cancel()
                 await asyncio.gather(task,return_exceptions=True)

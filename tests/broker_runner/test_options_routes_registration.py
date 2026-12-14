@@ -16,6 +16,34 @@ def test_runner_registers_options_routes_but_cannot_bypass_unconfigured_registry
     assert response.json()["error"]["code"] == "SERVICE_AUTH_UNCONFIGURED"
 
 
+def test_retired_trade_result_routes_reject_without_a_broker_connection(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    monkeypatch.delenv("ATI_OPTIONS_SERVICE_TOKENS", raising=False)
+    app = create_app(BrokerRunnerSettings(profile_registry_enabled=False, service_registry_enabled=False))
+    tokens = {"account": "a" * 48, "orders": "d" * 48, "market": "m" * 48}
+    app.state.options_service_auth = OptionServiceAuth(tokens)
+    guard = AsyncMock(side_effect=AssertionError("Retired routes cannot reach a broker connection"))
+    app.state.option_context = SimpleNamespace(guard=guard, current_account=guard)
+    client = TestClient(app)
+
+    for route, code in {
+        "activities/backfill": "OPTION_ACTIVITY_BACKFILL_RETIRED",
+        "activities/interpret": "OPTION_ACTIVITY_INTERPRET_RETIRED",
+        "reconciliation": "BROKER_RECONCILIATION_RETIRED",
+    }.items():
+        path = f"/broker/options/v1/{route}"
+        assert client.post(path).status_code == 401
+        assert client.post(path, headers={"Authorization": f"Bearer {tokens['market']}"}).status_code == 403
+        for principal in ("account", "orders"):
+            response = client.post(path, content=b"invalid JSON",
+                                   headers={"Authorization": f"Bearer {tokens[principal]}"})
+            assert response.status_code == 410
+            assert response.json()["error"]["code"] == code
+    guard.assert_not_awaited()
+
+
 def test_options_service_can_read_current_context_without_broker_data_or_dispatch_access(monkeypatch):
     from types import SimpleNamespace
     from ati_shared_sdk.common.options.models import ExecutionTarget
