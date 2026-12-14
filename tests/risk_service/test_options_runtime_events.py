@@ -498,7 +498,8 @@ async def test_replayed_and_older_quotes_do_not_wake_guardian_but_same_clock_cha
     source = Source()
     monkeypatch.setattr('src.risk_service.options_runtime.plan_market_changes', lambda *args, **kwargs: source)
     now = datetime.now(timezone.utc)
-    quote = N(canonical_id=spec.legs[0].contract.contract_id, quote_at=utc_string(now), bid='1')
+    quote = N(canonical_id=spec.legs[0].contract.contract_id, quote_at=utc_string(now),
+              received_at=utc_string(now), bid='1')
     duplicate = N(**vars(quote))
     older = N(**{**vars(quote), 'quote_at': utc_string(now - timedelta(seconds=1))})
     updated = N(**{**vars(quote), 'bid': '2'})
@@ -691,7 +692,8 @@ async def test_protection_subscribes_each_native_leg_and_waits_for_required_spot
     try:
         await until(lambda: actor.guardian.market.stream_quotes.await_count == 1)
         for leg in spec.legs:
-            quotes.queue.put_nowait(N(canonical_id=leg.contract.contract_id, quote_at=utc_string(datetime.now(timezone.utc))))
+            instant = utc_string(datetime.now(timezone.utc))
+            quotes.queue.put_nowait(N(canonical_id=leg.contract.contract_id, quote_at=instant, received_at=instant))
         if model:
             await until(lambda: len(actor.quote_times['session']) == len(spec.legs))
             assert not actor.has_quotes('session')

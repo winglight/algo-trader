@@ -251,6 +251,10 @@ class OptionGuardian:
                 owner=self.instance_id, epoch=state.guardian_epoch, market=market, underlying=underlying,
                 observation_only=observation_only, armed_only=armed_only)
 
+    def exit_quote_superseded(self, details, market):
+        compare = getattr(self._runtime, 'option_book_superseded', None)
+        return compare is not None and compare(details.session.protection_session_id, market.quotes)
+
     async def exit_inputs(self, details, *, reuse_observed_orders=True):
         state = details.session
         legs = self.exit_legs(details)
@@ -271,7 +275,8 @@ class OptionGuardian:
         async def current_market():
             if (observed_market is not None and observed_market.query == market_query and observed_market.executable
                     and utc_datetime(observed_market.expires_at) > now + timedelta(milliseconds=500)
-                    and protection_quotes_in_order(details, observed_market.quotes)):
+                    and protection_quotes_in_order(details, observed_market.quotes)
+                    and not self.exit_quote_superseded(details, observed_market)):
                 return observed_market
             return await self.market.snapshot(market_query)
 
@@ -295,10 +300,10 @@ class OptionGuardian:
         # both source clocks together. Never carry forward a later read time.
         if (datetime.now(timezone.utc) - utc_datetime(orders.ownership.as_of)).total_seconds() >= 4:
             orders = await self._orders().protection_snapshot(query)
-        if utc_datetime(market.expires_at) <= datetime.now(timezone.utc):
+        if utc_datetime(market.expires_at) <= datetime.now(timezone.utc) or self.exit_quote_superseded(details, market):
             market = await self.market.snapshot(market_query)
         now = datetime.now(timezone.utc)
-        require(market.executable and now < utc_datetime(market.expires_at),
+        require(market.executable and now < utc_datetime(market.expires_at) and not self.exit_quote_superseded(details, market),
                 'EXIT_BLOCKED_PRICE', 'Closing needs current executable quotes for this order.')
         require_current_round_orders(orders, now=now)
         return (orders, None), market
@@ -470,7 +475,7 @@ class OptionGuardian:
         tick = shape.get('net_tick')
         if shape.get('route') != 'NATIVE' or tick is None:
             return
-        quote = quote_value(spec.legs, market.quotes, now=now, purpose='LIQUIDATION',
+        quote = quote_value(spec.legs, market.quotes, now=now, purpose='CLOSE',
             max_age_ms=spec.entry_policy.max_quote_age_ms, max_leg_skew_ms=spec.entry_policy.max_leg_skew_ms,
             allowed_sources=frozenset({(group.execution_target.broker, market.feed)}), execution_target=group.execution_target)
         if quote.value is None or quote.reasons:
@@ -485,7 +490,7 @@ class OptionGuardian:
         if crossing <= decimal_value(group.signed_limit):
             return
         await self.require_exit_window(details, spec.legs)
-        if datetime.now(timezone.utc) >= utc_datetime(market.expires_at):
+        if datetime.now(timezone.utc) >= utc_datetime(market.expires_at) or self.exit_quote_superseded(details, market):
             return
         # Orders fences cancellation by the current writer and native group
         # version. Only a later terminal receipt may authorize a successor.

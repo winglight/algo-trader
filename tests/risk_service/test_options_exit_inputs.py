@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 
 from src.risk_service.options_guardian import OptionGuardian
+from src.risk_service.options_runtime import GuardianRuntime
 from ati_shared_sdk.common.options.canonical import utc_string
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.models import ExecutionTarget
@@ -451,6 +452,44 @@ async def test_exit_reuses_exact_executable_trigger_quote_with_time_to_send(exit
         _, quote = await guardian.exit_inputs(exit_scope)
     assert quote is (retained if cache == 'current' else replacement)
     assert market.snapshot.await_count == (0 if cache == 'current' else 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('timing', ['before_orders_read', 'during_orders_read', 'snapshot_still_old'])
+async def test_exit_refreshes_retained_price_when_bid_disappears(exit_scope, timing):
+    now = datetime.now(timezone.utc)
+    query = N(scope='close')
+    quoted_at = utc_string(now - timedelta(milliseconds=50))
+    afterwards = utc_string(now - timedelta(milliseconds=20))
+    positive = N(contract_id='call', as_of=quoted_at, received_at=quoted_at, bid='1', ask='1.05',
+                 bid_size=2, ask_size=2, quality='EXECUTABLE')
+    empty = N(**{**vars(positive), 'bid':'0', 'bid_size':0, 'received_at':afterwards})
+    streamed = N(**vars(empty), quote_at=quoted_at)
+    prior = N(query=query, executable=True, expires_at=utc_string(now + timedelta(seconds=3)), quotes=[positive])
+    snapshot = N(**{**vars(prior), 'quotes':[empty]})
+    market = N(snapshot=AsyncMock(return_value=prior if timing == 'snapshot_still_old' else snapshot))
+    exit_scope.market_evidence = prior
+
+    async def read_orders(_):
+        if timing == 'during_orders_read':
+            await asyncio.sleep(0)
+            runtime.latest_option_quotes['session'] = {'call': streamed}
+        return N(ownership=N(as_of=utc_string(now), quality_reasons=[]))
+
+    guardian = OptionGuardian(N(), orders=N(protection_snapshot=read_orders), market=market, instance_id='guardian')
+    runtime = GuardianRuntime(guardian, None, None)
+    guardian._runtime = runtime
+    if timing != 'during_orders_read':
+        runtime.latest_option_quotes['session'] = {'call': streamed}
+    with patch('src.risk_service.options_guardian.OptionMarketQuery', return_value=query):
+        if timing == 'snapshot_still_old':
+            with pytest.raises(OptionDomainError, match='EXIT_BLOCKED_PRICE'):
+                await guardian.exit_inputs(exit_scope)
+            assert market.snapshot.await_count == 2
+            return
+        _, observed = await guardian.exit_inputs(exit_scope)
+    assert observed is snapshot
+    market.snapshot.assert_awaited_once()
 
 
 @pytest.mark.asyncio

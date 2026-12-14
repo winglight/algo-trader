@@ -145,7 +145,9 @@ async def test_late_peak_cannot_change_protection_after_gap_and_restart(working_
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('mode', ['STOP', 'TIME', 'USER', 'EXPIRED', 'STALE_BOOK', 'OLDER_BOOK', 'ON_PRICE', 'MAX_ATTEMPTS'])
+@pytest.mark.parametrize('mode', [
+    'STOP', 'TIME', 'USER', 'EXPIRED', 'STALE_BOOK', 'OLDER_BOOK', 'ON_PRICE', 'MAX_ATTEMPTS', 'ZERO_BID',
+])
 async def test_only_replaces_a_stale_working_close_after_its_terminal_receipt(working_exit, mode):
     now, details, market = working_exit
     prior = details.orders_evidence.groups[0]
@@ -174,11 +176,22 @@ async def test_only_replaces_a_stale_working_close_after_its_terminal_receipt(wo
     guardian.require_exit_window = AsyncMock(side_effect=OptionDomainError('EXIT_SESSION_EXPIRED', 'Closed')
         if mode == 'EXPIRED' else None)
     guardian.replace_close = AsyncMock()
+    if mode == 'ZERO_BID':
+        book = market.model_dump(mode='json', exclude={'snapshot_hash'})
+        sell_contract = next(leg.contract.contract_id for leg in details.spec.legs if leg.ratio > 0)
+        sell_quote = next(quote for quote in book['quotes'] if quote['contract_id'] == sell_contract)
+        sell_quote.update(bid='0', bid_size=0)
+        guardian.protection_quote.return_value = OptionMarketEvidence(**book, snapshot_hash=digest(book))
+        await guardian.advance(details, observe=False)
+        orders.cancel_group.assert_not_awaited()
+        orders.submit_group.assert_not_awaited()
+        guardian.replace_close.assert_not_awaited()
+        guardian.protection_quote.return_value = market
 
     await guardian.advance(details, observe=False)
     orders.submit_group.assert_not_awaited()
     guardian.replace_close.assert_not_awaited()
-    if mode not in {'STOP', 'TIME'}:
+    if mode not in {'STOP', 'TIME', 'ZERO_BID'}:
         orders.cancel_group.assert_not_awaited()
         return
 

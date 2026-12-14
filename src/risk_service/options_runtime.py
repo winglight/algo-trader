@@ -35,6 +35,7 @@ class GuardianRuntime:
         self.account_pending = {}
         self.queue = asyncio.Queue()
         self.quote_times, self.spot_times, self.spot_required = {}, {}, {}
+        self.latest_option_quotes = {}
         self.covered = set()
         self.timers, self.fired, self.tasks = {}, set(), set()
         self.lease_locks, self.lease_retries = {}, {}
@@ -75,6 +76,21 @@ class GuardianRuntime:
         return all(0 <= (now-value).total_seconds()*1000 <= spec.entry_policy.max_quote_age_ms for value in times) and (
             max(values.values())-min(values.values())).total_seconds()*1000 <= spec.entry_policy.max_leg_skew_ms
 
+    def option_book_superseded(self, identity, quotes):
+        """Keep observed market changes across reconnects until the plan is removed."""
+        latest = self.latest_option_quotes.get(identity, {})
+        for quote in quotes:
+            update = latest.get(quote.contract_id)
+            if update is None:
+                continue
+            update_clock = (utc_datetime(update.quote_at), utc_datetime(update.received_at))
+            quote_clock = (utc_datetime(quote.as_of), utc_datetime(quote.received_at))
+            if update_clock >= quote_clock and (
+                update.bid, update.ask, update.bid_size, update.ask_size, update.quality
+            ) != (quote.bid, quote.ask, quote.bid_size, quote.ask_size, quote.quality):
+                return True
+        return False
+
     def watch(self, identity, spec, *, model=False):
         policy = (self.details[identity].exit_policy_override or spec.exit_policy) if identity in self.details else spec.exit_policy
         spot = model or spec.entry_policy.underlying_trigger is not None or spec.entry_policy.closed_bar_trigger is not None or policy.rule is not None and policy.rule.mode == 'trailSpot'
@@ -100,15 +116,19 @@ class GuardianRuntime:
                 require(market is not None and self.pubsub is not None, 'OPTION_STREAM_UNAVAILABLE', 'Guardian needs Market quote subscription transport.')
                 owner = 'guardian_' + uuid4().hex
                 source = plan_market_changes(market, spec, self.pubsub, owner_id=owner, underlying=spot)
-                latest_quotes, latest_spot = {}, None
+                latest_quotes = self.latest_option_quotes.setdefault(identity, {})
+                latest_spot = None
                 async for kind, value in source:
                     failures = 0
                     if kind == 'OPTION':
                         observed = utc_datetime(value.quote_at)
                         previous = self.quote_times[identity].get(value.canonical_id)
-                        if ((previous is not None and observed < previous)
-                                or value == latest_quotes.get(value.canonical_id)):
-                            continue
+                        latest = latest_quotes.get(value.canonical_id)
+                        if latest is not None:
+                            clock = (observed, utc_datetime(value.received_at))
+                            previous_clock = (utc_datetime(latest.quote_at), utc_datetime(latest.received_at))
+                            if clock < previous_clock or (previous is not None and value == latest):
+                                continue
                         self.quote_times[identity][value.canonical_id] = observed
                         latest_quotes[value.canonical_id] = value
                     else:
@@ -807,7 +827,7 @@ class GuardianRuntime:
             if key[0] == identity:
                 timer.cancel()
                 self.timers.pop(key, None)
-        for store in (self.specs, self.quote_times, self.spot_times, self.spot_required, self.pending,
+        for store in (self.specs, self.quote_times, self.latest_option_quotes, self.spot_times, self.spot_required, self.pending,
                       self.account_pending, self.lease_retries, self.calendar_legs):
             store.pop(identity, None)
         self.covered.discard(identity)
