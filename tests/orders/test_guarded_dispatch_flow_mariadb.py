@@ -42,7 +42,7 @@ from src.broker_runner.options_routes import router as context_router
 from src.broker_runner.stock_dispatch import GuardedStockDispatch, StockDispatchRepository
 from src.broker_runner.stock_control import GuardedStockControl, StockControlRepository
 from src.orders.repository import OrderRepository
-from ati_shared_sdk.common.orders import OrderStatus, OrderSide
+from ati_shared_sdk.common.orders import OrderStatus, OrderSide, OrderSource
 from ati_shared_sdk.common.options.cash_reduction import CashReductionQuery
 from src.orders.config import OrdersServiceSettings
 from src.orders.options_lease_service import RunnerOptionContextGuard
@@ -90,6 +90,11 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
             native = ("DU-fixture-" if broker == "IBKR" else "fixture-") + identity
             verified_identity = account_ref_hash(f"options:{broker}:PAPER", native)
             async with env.sessions() as session:
+                profile_schema = sql.split("CREATE TABLE IF NOT EXISTS broker_account_fund_state", 1)[0]
+                profile_schema = "\n".join(line for line in profile_schema.splitlines() if not line.lstrip().startswith("--"))
+                for statement in profile_schema.split(";"):
+                    if statement.strip():
+                        await session.execute(statement)
                 for name in ("RUNNER_CONTEXT", "NATIVE_DISPATCH"):
                     block = sql.split(f"-- ATI_OPTIONS_V9_{name}_BEGIN")[1].split(f"-- ATI_OPTIONS_V9_{name}_END")[0]
                     block = "\n".join(line for line in block.splitlines() if not line.lstrip().startswith("--"))
@@ -200,7 +205,8 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                 async def ownership(target):
                     if broker_source.delivery_ownership is not None:
                         return await broker_source.delivery_ownership.option_ownership(target)
-                    return copy(broker_source.values[1], checkpoint="activation-native")
+                    _, current_ownership, _ = evidence(target, datetime.now(timezone.utc))
+                    return copy(current_ownership, checkpoint="activation-native")
                 account_source = OptionAccountEvidenceService(env.account, broker=broker_source,
                     orders=SimpleNamespace(option_ownership=ownership))
                 account_http = await stack.enter_async_context(httpx.AsyncClient(
@@ -212,6 +218,7 @@ def test_cash_order_runs_through_orders_risk_account_runner_and_retains_one_nati
                 admission = build_cash_admission(env.dispatch_repo, policies_json=policies_json, runner=runner,
                     guard=guard, account=remote_account, risk=env.client)
                 env.order.adapter_id = adapter_id
+                env.submission.order_source = OrderSource.OPTIONS
                 runner_app.state.stock_dispatch_service = GuardedStockDispatch(StockDispatchRepository(env.sessions), context,
                     orders=OrdersDispatchClient("http://orders", service_token="b" * 32, client=orders_http),
                     risk=RiskDispatchClient("http://risk", service_token="b" * 32, client=env.client._client))
