@@ -1,7 +1,8 @@
 """Scoped calendar facts. Broker limits and ATI policy buffers stay separate."""
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from zoneinfo import ZoneInfo
 import re
 
@@ -52,6 +53,15 @@ class OptionEarlySession(OptionDTO):
     def __post_init__(self):
         OptionDTO.__post_init__(self)
         check(timestamp(self.open_at) < timestamp(self.close_at), "Invalid early option session interval")
+
+
+def intersect_early_option_sessions(sessions: Iterable[OptionEarlySession | None]) -> tuple[datetime, datetime] | None:
+    windows = tuple(sessions)
+    if not windows or any(window is None for window in windows):
+        return None
+    opens = max(timestamp(window.open_at) for window in windows)
+    closes = min(timestamp(window.close_at) for window in windows)
+    return (opens, closes) if opens < closes else None
 
 
 @dataclass(frozen=True, slots=True)

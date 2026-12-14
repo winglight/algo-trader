@@ -278,8 +278,8 @@ class OptionExecutionRequest(OptionScope):
         timestamp(self.valid_until)
         check(1 <= len(self.legs) <= 4, "Expected one to four option legs")
         if self.outside_rth:
-            check(len(self.legs) == 1 and self.legs[0].binding.adapter_id == "ibkr_paper",
-                  "Extended execution requires the IB single-option route")
+            check(self.legs[0].binding.adapter_id == "ibkr_paper",
+                  "Extended option execution requires the IB route")
         check(len({leg.leg_id for leg in self.legs}) == len(self.legs), "Duplicate leg ID")
         check(len({leg.binding.canonical_id for leg in self.legs}) == len(self.legs), "Duplicate economic contract")
         check(len({leg.binding.broker_contract_id for leg in self.legs}) == len(self.legs), "Duplicate broker contract")

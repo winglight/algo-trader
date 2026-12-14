@@ -5,6 +5,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 
+from algo_trader_broker_sdk.options_calendar import OptionEarlySession, intersect_early_option_sessions
 from ati_shared_sdk.common.options.canonical import utc_datetime
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.market_calendar import OptionMarketCalendarQuery
@@ -67,8 +68,7 @@ class ExitCalendar:
 
     def refresh_at(self, details, legs, *, now):
         local = now.astimezone(NY)
-        early_contract = details.session.execution_target.broker == 'IBKR' and len(legs) == 1
-        refresh_time = time(7, 30) if early_contract else time(8)
+        refresh_time = time(7, 30) if details.session.execution_target.broker == 'IBKR' else time(8)
         premarket = datetime.combine(local.date(), refresh_time, NY).astimezone(timezone.utc)
         if now < premarket:
             return premarket
@@ -195,13 +195,18 @@ class ExitCalendar:
                     protection = max(opens, min(utc_datetime(row[key]) - timedelta(seconds=buffer)
                         for row in sessions for key, buffer in (('session_close_at', query.close_buffer_seconds),
                                                                ('broker_close_cutoff_at', query.broker_buffer_seconds))))
-                    early = sessions[0].get('early_session') if target.broker == 'IBKR' and len(sessions) == 1 else None
+                    early = None
+                    if target.broker == 'IBKR':
+                        early = intersect_early_option_sessions(
+                            OptionEarlySession(**row['early_session']) if row.get('early_session') else None
+                            for row in sessions
+                        )
                     window = CloseWindow(checked_until, opens, closes, closed_day=opens >= closes,
                         protection_at=protection if opens < closes and not reasons else None,
                         market_opens_at=min(utc_datetime(row['session_open_at']) for row in sessions),
                         market_closes_at=max(utc_datetime(row['session_close_at']) for row in sessions),
-                        early_open_at=utc_datetime(early['open_at']) if early else None,
-                        early_close_at=utc_datetime(early['close_at']) if early else None)
+                        early_open_at=early[0] if early else None,
+                        early_close_at=early[1] if early else None)
         except (TimeoutError, ConnectionError, OSError):
             pass
         except OptionDomainError as error:

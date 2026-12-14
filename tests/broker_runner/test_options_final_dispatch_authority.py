@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace as N
 from unittest.mock import AsyncMock, Mock, patch
@@ -44,24 +45,27 @@ async def test_option_dispatch_maps_pre_send_connection_errors_to_options_envelo
 ] + [('OPEN', failure, False) for failure in ('global_halt', 'direct_clear', 'direct_stop')]
   + [('CLOSE', failure, True) for failure in (
     None, 'debit', 'off_tick', 'zero_limit', 'expired_authority', 'closed_session')]
-  + [('OPEN', 'early_direct', True)])
+  + [('OPEN', 'early_direct', True), ('OPEN', 'early_combo', True)])
 async def test_final_native_boundary_preserves_fixed_limits_and_checks_authority(action, failure, native_preparation):
     target = ExecutionTarget(account_id='fixture', broker='IBKR' if native_preparation else 'ALPACA', environment='PAPER',
                              profile_id='fixture', expected_generation=1)
     spec, command = inputs(target)
-    early = failure == 'early_direct'
-    direct = failure in {'direct_clear','direct_stop','early_direct'}
+    single = failure == 'early_direct'
+    early = single or failure == 'early_combo'
+    direct = early or failure in {'direct_clear','direct_stop'}
     if direct:
         command = confirmed_open(command)
-    if early:
+    if single:
         wire = command.model_dump(mode='json')
         wire['order_group']['legs'] = wire['order_group']['legs'][:1]
         wire['order_group']['signed_limit'] = '7.24'
         wire['bindings'] = wire['bindings'][:1]
         command = rehash(wire)
-        policy = spec.exit_policy.model_copy(update={'initial_stop_value':'5.29', 'take_profit_value':'10.14',
-            'due_at':utc_string(datetime.now(timezone.utc)+timedelta(minutes=10))})
+        policy = spec.exit_policy.model_copy(update={'initial_stop_value':'5.29', 'take_profit_value':'10.14'})
         spec = spec.model_copy(update={'legs':spec.legs[:1], 'bindings':spec.bindings[:1], 'exit_policy':policy})
+    if early:
+        policy = spec.exit_policy.model_copy(update={'due_at':utc_string(datetime.now(timezone.utc)+timedelta(minutes=10))})
+        spec = spec.model_copy(update={'exit_policy':policy})
     if action == 'CLOSE':
         command, _ = closing(command, target)
         if failure in {'debit', 'off_tick', 'zero_limit'}:
@@ -122,10 +126,10 @@ async def test_final_native_boundary_preserves_fixed_limits_and_checks_authority
     if early:
         def better_book(query):
             at = utc_string(datetime.now(timezone.utc))
-            binding, = query.bindings
-            quote = OptionQuote(binding.canonical_id,'6.88','7.05',1,1,at,at,'IBKR',feed,'EXECUTABLE',scope.account,
-                None,None,None,None,None,None,None,None,None)
-            return OptionMarketSnapshot('fixture',(quote,),(),True,0,at)
+            books = (('6.88','7.05'), ('5.42','5.51'))
+            quotes = tuple(OptionQuote(binding.canonical_id,bid,ask,1,1,at,at,'IBKR',feed,'EXECUTABLE',scope.account,
+                None,None,None,None,None,None,None,None,None) for binding, (bid, ask) in zip(query.bindings, books))
+            return OptionMarketSnapshot('fixture',quotes,(),True,0,at)
         active.option_snapshot.side_effect = better_book
     if native_preparation:
         active.option_native_preparation_version = 1
@@ -173,7 +177,7 @@ async def test_final_native_boundary_preserves_fixed_limits_and_checks_authority
             # The native acknowledgement is a synthetic fixture, never broker evidence.
             assert await service.submit(command) is receipt
             assert len(sent) == 1
-            assert [leg.position_effect for leg in sent[0].legs] == [action] * (1 if early else 2)
+            assert [leg.position_effect for leg in sent[0].legs] == [action] * (1 if single else 2)
             assert sent[0].outside_rth is (True if early else None)
             if early:
                 assert session_guard.await_args.kwargs == {'closing':False, 'allow_early':True}
@@ -248,17 +252,20 @@ async def test_opening_guard_requires_fresh_book_and_respects_absolute_stop(bid,
 @pytest.mark.asyncio
 @pytest.mark.parametrize('clock,allow_early,closing,expected,cutoff', [
     ('07:29:59', True, False, 'ENTRY_SESSION_CLOSED', '07:30:00'),
-    ('08:42:55', True, False, True, '09:25:00'),
-    ('08:42:55', True, True, True, '09:25:00'),
-    ('08:42:55', False, False, 'ENTRY_SESSION_CLOSED', '09:30:00'),
+    ('09:11:03', True, False, True, '09:25:00'),
+    ('09:11:03', True, True, True, '09:25:00'),
+    ('09:11:03', False, False, 'ENTRY_SESSION_CLOSED', '09:30:00'),
     ('09:25:00', True, False, 'ENTRY_SESSION_CLOSED', '09:30:00'),
     ('09:29:59', True, True, 'EXIT_SESSION_CLOSED', None),
     ('09:30:00', True, False, None, '16:15:00'),
 ])
-async def test_ibkr_native_order_windows_keep_the_early_and_regular_sessions_separate(clock, allow_early, closing, expected, cutoff):
+@pytest.mark.parametrize('second_window', ['single', 'common', 'missing', 'disjoint'])
+async def test_ibkr_native_order_windows_keep_the_early_and_regular_sessions_separate(
+    clock, allow_early, closing, expected, cutoff, second_window
+):
     target = ExecutionTarget(account_id='fixture', broker='IBKR', environment='PAPER', profile_id='fixture', expected_generation=1)
     spec, _ = inputs(target)
-    day = '2026-12-11'
+    day = '2026-12-14'
     def at(time):
         return datetime.fromisoformat(f'{day}T{time}').replace(tzinfo=ZoneInfo('America/New_York'))
 
@@ -270,19 +277,38 @@ async def test_ibkr_native_order_windows_keep_the_early_and_regular_sessions_sep
     observed, expires = utc_string(now), utc_string(now+timedelta(minutes=5))
     start, end = utc_string(at('09:30:00')), utc_string(at('16:15:00'))
     early = OptionEarlySession(utc_string(at('07:30:00')), utc_string(at('09:25:00')))
+    bindings = (binding,)
+    sessions = (OptionTradingSession(binding.canonical_id, day, True, start, end, end, end, None, (), early),)
+    if second_window != 'single':
+        second = replace(binding, canonical_id=spec.legs[1].contract.contract_id, broker_contract_id='second')
+        other = {
+            'common': OptionEarlySession(utc_string(at('07:45:00')), utc_string(at('09:20:00'))),
+            'missing': None,
+            'disjoint': OptionEarlySession(utc_string(at('09:25:00')), utc_string(at('09:30:00'))),
+        }[second_window]
+        bindings += (second,)
+        sessions += (replace(sessions[0], canonical_id=second.canonical_id, early_session=other),)
+        if expected is True:
+            if second_window == 'common':
+                cutoff = '09:20:00'
+            else:
+                expected = 'EXIT_SESSION_CLOSED' if closing else 'ENTRY_SESSION_CLOSED'
+                cutoff = '09:30:00'
+        elif cutoff == '07:30:00':
+            cutoff = '07:45:00' if second_window == 'common' else '09:30:00'
     calendar = OptionCalendar(scope, day, 'America/New_York', observed, expires, 'fixture',
         (OptionCalendarSource('https://example.com', observed, observed, expires, 'fixture'),),
-        (OptionTradingSession(binding.canonical_id, day, True, start, end, end, end, None, (), early),))
+        sessions)
     adapter = N(option_calendar=AsyncMock(return_value=calendar))
     with patch('src.broker_runner.option_open_quote.datetime', wraps=datetime) as runner_clock:
         runner_clock.now.return_value = now
         if type(expected) is str:
             with pytest.raises(OptionDomainError, match=expected) as failure:
-                await ibkr_order_cutoff(adapter, scope, (binding,), 2, closing=closing, allow_early=allow_early)
+                await ibkr_order_cutoff(adapter, scope, bindings, 2, closing=closing, allow_early=allow_early)
             if not closing:
                 assert failure.value.evidence.session_open_at == utc_string(at(cutoff))
         else:
-            assert await ibkr_order_cutoff(adapter, scope, (binding,), 2, closing=closing, allow_early=allow_early) == (at(cutoff), expected)
+            assert await ibkr_order_cutoff(adapter, scope, bindings, 2, closing=closing, allow_early=allow_early) == (at(cutoff), expected)
 
 
 @pytest.mark.asyncio

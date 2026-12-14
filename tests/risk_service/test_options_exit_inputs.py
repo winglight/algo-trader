@@ -88,7 +88,8 @@ async def test_confirmed_closed_session_retains_exit_without_preparing_or_resend
 
 
 @pytest.mark.asyncio
-async def test_early_option_protection_pauses_during_the_gap_and_keeps_the_regular_close(exit_scope):
+@pytest.mark.parametrize('combo', [False, True])
+async def test_early_option_protection_pauses_during_the_gap_and_keeps_the_regular_close(exit_scope, combo):
     from src.risk_service.options_exit_session import ExitCalendar
 
     opens = datetime(2026, 12, 11, 12, 30, tzinfo=timezone.utc)
@@ -97,12 +98,20 @@ async def test_early_option_protection_pauses_during_the_gap_and_keeps_the_regul
     regular_close = regular_open + timedelta(hours=6, minutes=45)
     legs = [N(leg_id='L1', contract=N(contract_id='call', expiry='2026-12-11'))]
     exit_scope.spec.exit_policy.due_at = utc_string(regular_close - timedelta(minutes=15))
+    session = {
+        'is_trading_day': True, 'session_open_at': utc_string(regular_open),
+        'session_close_at': utc_string(regular_close), 'broker_close_cutoff_at': utc_string(regular_close),
+        'early_session': {'open_at': utc_string(opens), 'close_at': utc_string(early_end)},
+    }
+    sessions = [session]
+    combo_end = early_end
+    if combo:
+        legs.append(N(leg_id='L2', contract=N(contract_id='short-call', expiry='2026-12-11')))
+        combo_end = early_end - timedelta(minutes=5)
+        sessions.append({**session, 'early_session': {'open_at': utc_string(opens + timedelta(minutes=10)),
+            'close_at': utc_string(combo_end)}})
     source = N(expires_at=utc_string(regular_open + timedelta(minutes=10)), calendar={
-        'observed_at': utc_string(opens), 'sessions': [{
-            'is_trading_day': True, 'session_open_at': utc_string(regular_open),
-            'session_close_at': utc_string(regular_close), 'broker_close_cutoff_at': utc_string(regular_close),
-            'early_session': {'open_at': utc_string(opens), 'close_at': utc_string(early_end)},
-        }],
+        'observed_at': utc_string(opens), 'sessions': sessions,
     })
     calendar = ExitCalendar(N(calendar=AsyncMock(return_value=source)))
     with patch('src.risk_service.options_exit_session.OptionMarketCalendarQuery',
@@ -110,11 +119,11 @@ async def test_early_option_protection_pauses_during_the_gap_and_keeps_the_regul
          patch('src.risk_service.options_exit_session.datetime', wraps=datetime) as clock:
         clock.now.return_value = opens + timedelta(minutes=72)
         assert await calendar.dispatch_wait(exit_scope, legs, now=clock.now.return_value) is None
-        assert calendar.market_boundary(exit_scope, legs, now=clock.now.return_value) == (False, early_end)
-        clock.now.return_value = early_end
-        assert await calendar.dispatch_wait(exit_scope, legs, now=early_end) == ('EXIT_SESSION_CLOSED', regular_open)
-        assert calendar.market_boundary(exit_scope, legs, now=early_end) == (True, regular_open)
-        assert await calendar.expiry_deadline(exit_scope, legs, now=early_end, cached_only=True) == (
+        assert calendar.market_boundary(exit_scope, legs, now=clock.now.return_value) == (False, combo_end)
+        clock.now.return_value = combo_end
+        assert await calendar.dispatch_wait(exit_scope, legs, now=combo_end) == ('EXIT_SESSION_CLOSED', regular_open)
+        assert calendar.market_boundary(exit_scope, legs, now=combo_end) == (True, regular_open)
+        assert await calendar.expiry_deadline(exit_scope, legs, now=combo_end, cached_only=True) == (
             regular_close - timedelta(minutes=15), regular_close)
         clock.now.return_value = regular_open
         assert await calendar.dispatch_wait(exit_scope, legs, now=regular_open) is None

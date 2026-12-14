@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 from algo_trader_broker_sdk import dataclass_to_payload
 from algo_trader_broker_sdk.errors import BrokerCapabilityError, BrokerConnectionError, BrokerContractError
 from algo_trader_broker_sdk.options import OptionMarketSnapshot, SnapshotRequest
-from algo_trader_broker_sdk.options_calendar import OptionCalendar, OptionCalendarQuery
+from algo_trader_broker_sdk.options_calendar import OptionCalendar, OptionCalendarQuery, intersect_early_option_sessions
 from ati_shared_sdk.common.broker.options_validation import validate_read_response
 from ati_shared_sdk.common.options.canonical import decimal_string, decimal_value, utc_datetime, utc_string
 from ati_shared_sdk.common.options.entry_preflight import EntryPreflightError, EntryPreflightEvidence
@@ -42,10 +42,10 @@ async def ibkr_order_cutoff(adapter, scope, bindings, timeout, *, closing=False,
                          for field in (cutoff_field, 'session_close_at'))
             if start <= now < cutoff:
                 return cutoff, None
-            if allow_early and len(calendar.sessions) == 1:
-                early = calendar.sessions[0].early_session
+            if allow_early:
+                early = intersect_early_option_sessions(session.early_session for session in calendar.sessions)
                 if early is not None:
-                    early_open, early_close = map(utc_datetime, (early.open_at, early.close_at))
+                    early_open, early_close = early
                     if now < early_open:
                         start, cutoff = early_open, early_close
                     elif now < early_close:
