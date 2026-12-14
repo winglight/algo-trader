@@ -579,8 +579,9 @@ references. Earlier completed coverage remains visible while newer financial
 work is pending. An older incomplete statement does not invalidate dates covered
 by a newer complete statement. The coverage hash pins the projection independently
 of its read timestamp. Reads do not advance dates, replay financial work, download
-statements or submit orders. Ordinary lifecycle reads retain the existing recovery
-path for advancing dates after normalization.
+statements or submit orders. Lifecycle queries read the same retained archive.
+The Account background worker does not schedule statement retrieval or infer
+lifecycle ownership from account inventory differences.
 
 `complete` means the requested retained report-date range has no missing dates
 or unresolved work. `basis=RETAINED_FLEX_REPORT_DAYS` does not certify broker
@@ -625,7 +626,12 @@ account read. After correction, current account/orders and activity reads
 returned successfully. OPRA snapshot access remained denied. These read-only
 checks do not certify order execution or a complete lifecycle history.
 
-### Configure Activity Flex from the local account settings
+### Historical Activity Flex profile setup
+
+The Flex Web integration is retired. Existing settings can remain on older
+profiles. Runtime lifecycle queries use the retained archive, and the local
+statement parser accepts only documents matching the verified native account
+and its configured archive allowlist. The original setup is recorded below.
 
 An administrator can open Broker Accounts, select the deployment-managed IB
 profile, and expand IB Activity Flex settings under Basic settings. Enter the

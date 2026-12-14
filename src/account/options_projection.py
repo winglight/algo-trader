@@ -5,7 +5,7 @@ from pydantic import ValidationError
 from algo_trader_broker_sdk import dataclass_to_payload
 
 from ati_shared_sdk.common.broker.client import BrokerRunnerClient
-from ati_shared_sdk.common.broker.options import ActivityQuery, OptionScope
+from ati_shared_sdk.common.broker.options import OptionScope
 from ati_shared_sdk.common.options.account_evidence import (
     AccountFeeEvidence, CashExecutionEvidence, StockInventoryEvidence, BrokerAccountObservation, BrokerPositionEvidence, LifecycleEvidence, OptionAccountCapabilities,
     UnresolvedPositionEvidence, account_key, normalize_position_cost,
@@ -41,20 +41,6 @@ class RunnerAccountEvidence:
 
     async def import_flex_statement(self, request):
         return await self.client.import_option_flex_statement(request)
-
-    async def option_lifecycle_activity(self, target):
-        cursor, events = None, []
-        scope = dataclass_to_payload(self.scope(target))
-        for _ in range(16):
-            page = await self.client.option_lifecycle_events(ActivityQuery(**scope, since=None, cursor=cursor, limit=200))
-            events.extend(lifecycle_evidence(page.events))
-            if not page.next_cursor:
-                return events, bool(set(page.unresolved_refs) & {
-                    'IB_FLEX_PENDING', 'IB_FLEX_UNAVAILABLE', 'ALPACA_LIFECYCLE_STREAM_UNAVAILABLE',
-                })
-            require(page.next_cursor != cursor, 'LIFECYCLE_CURSOR_INVALID', 'Broker activity cursor repeated.')
-            cursor = page.next_cursor
-        raise OptionDomainError('LIFECYCLE_ACTIVITY_LIMIT', 'Broker option activity exceeded the bounded collection.')
 
     async def option_account_capabilities(self, target: ExecutionTarget) -> OptionAccountCapabilities:
         result = await self.client.option_account_permissions(self.scope(target))
