@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import Mapping
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -16,6 +17,7 @@ from ati_shared_sdk.common.spec_compatibility import (
 from src.strategy_spec_service.api import router as strategy_spec_router
 from src.strategy_spec_service.schemas import (
     StrategySpecCreateFromSpecRequest,
+    StrategySpecCloudWorkflowImportRequest,
     StrategySpecCloudWorkflowListResponse,
     StrategySpecImportResponse,
     StrategySpecImportSummary,
@@ -377,6 +379,49 @@ def test_version_bundle_plaintext_routes_are_not_public() -> None:
 
     assert client.get("/spec/versions/7/bundle").status_code == 404
     assert client.put("/spec/versions/7/bundle", json={"bundle": {}}).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_research_only_audit_version_is_stopped_before_spec_download(monkeypatch):
+    service = StrategySpecService(cloud_base_url="http://cloud.test")
+    monkeypatch.setattr(service, "_cloud_authorization_headers_for_request", lambda _: {})
+    detail = {"activeVersionNumber": 4, "workflow": {"name": "Audit snapshot", "metadata": {
+        "auditProvenance": {"researchValidationStatus": "UNVERIFIED", "sourceKind": "BRANCH_STRATEGY_DEFINITION"},
+    }}}
+    read = AsyncMock(return_value=detail)
+    monkeypatch.setattr(service, "_fetch_json", read)
+    save = AsyncMock()
+    monkeypatch.setattr(service, "import_bundle", save)
+
+    with pytest.raises(ValueError, match="research-only"):
+        await service.import_cloud_workflow(StrategySpecCloudWorkflowImportRequest(workflowId="audit-example"))
+    assert read.await_count == 1
+    assert read.await_args.args[1].endswith("/workflows/audit-example")
+    save.assert_not_awaited()
+
+    read.reset_mock()
+    async with httpx.AsyncClient() as client:
+        version = await service._fetch_remote_workflow_version_spec(
+            client=client, cloud_base_url="http://cloud.test", workflow_id="audit-example", version=4)
+    assert "research-only" in version
+    assert read.await_count == 1
+    assert read.await_args.args[1].endswith("/workflows/audit-example/versions/4")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provenance", [None, {"researchValidationStatus": "APPROVED"}])
+async def test_released_cloud_workflow_reads_the_pinned_trading_spec(monkeypatch, provenance):
+    service = StrategySpecService(cloud_base_url="http://cloud.test")
+    spec = StrategySpecDocument(metadata=StrategySpecMetadata(workflowId="workflow-example", name="Trading workflow"))
+    detail = {"workflow": {"name": "Trading workflow", "metadata": {"auditProvenance": provenance}}}
+    read = AsyncMock(side_effect=[detail, spec.model_dump(mode="json", by_alias=True)])
+    monkeypatch.setattr(service, "_fetch_json", read)
+
+    async with httpx.AsyncClient() as client:
+        _, downloaded = await service._fetch_remote_workflow_version_spec(
+            client=client, cloud_base_url="http://cloud.test", workflow_id="workflow-example", version=4)
+    assert downloaded == spec
+    assert read.await_args.args[1].endswith("/spec?workflow_id=workflow-example&version=4")
 
 
 @pytest.mark.asyncio

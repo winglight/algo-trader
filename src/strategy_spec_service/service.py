@@ -215,6 +215,7 @@ _SUBSCRIPTION_RECOVERY_IN_PROGRESS = "in_progress"
 _SUBSCRIPTION_RECOVERY_START_FAILED = "start_failed"
 _SUBSCRIPTION_RECOVERY_RECOVERED = "recovered"
 LOGGER = logging.getLogger(__name__)
+RESEARCH_ONLY_AUDIT_IMPORT_ERROR = "This Studio Audit version is research-only and cannot be imported for trading."
 _MARKET_DATA_SUBSCRIPTION_SOURCE = "strategy_spec_runtime"
 _TRADING_TIMEZONE = ZoneInfo("America/New_York")
 _CME_INDEX_FUTURE_ROOTS = {"ES", "MES", "NQ", "MNQ", "YM", "MYM", "RTY", "M2K"}
@@ -16664,6 +16665,8 @@ class StrategySpecService:
             workflow_payload = detail_payload.get("workflow")
             if not isinstance(workflow_payload, dict):
                 raise RuntimeError("cloud workflow detail payload is invalid")
+            if self._is_research_only_audit_workflow(workflow_payload):
+                raise ValueError(RESEARCH_ONLY_AUDIT_IMPORT_ERROR)
             remote_workflow_version = (
                 self._coerce_int(detail_payload.get("activeVersionNumber"))
                 or self._coerce_int(detail_payload.get("versionNumber"))
@@ -17015,6 +17018,11 @@ class StrategySpecService:
                 f"{base}/strategy-studio/workflows/{workflow_id}/versions/{version}",
                 error_prefix="cloud workflow version detail request failed",
             )
+            workflow_payload = detail_payload.get("workflow")
+            if not isinstance(workflow_payload, dict):
+                return "cloud workflow version detail payload is invalid"
+            if self._is_research_only_audit_workflow(workflow_payload):
+                return RESEARCH_ONLY_AUDIT_IMPORT_ERROR
             spec_payload = await self._fetch_json(
                 client,
                 f"{base}/strategy-studio/spec?{urlencode({'workflow_id': workflow_id, 'version': version})}",
@@ -17026,9 +17034,6 @@ class StrategySpecService:
             return exc.guidance
         except RuntimeError as exc:
             return str(exc)
-        workflow_payload = detail_payload.get("workflow")
-        if not isinstance(workflow_payload, dict):
-            return "cloud workflow version detail payload is invalid"
         try:
             remote_workflow = StrategySpecCloudWorkflowSummary.model_validate(
                 {
@@ -17040,6 +17045,15 @@ class StrategySpecService:
         except ValidationError as exc:
             return f"cloud workflow version payload validation failed: {exc}"
         return remote_workflow, normalized_spec
+
+    @staticmethod
+    def _is_research_only_audit_workflow(workflow_payload: Mapping[str, Any]) -> bool:
+        metadata = workflow_payload.get("metadata")
+        provenance = metadata.get("auditProvenance") if isinstance(metadata, Mapping) else None
+        return isinstance(provenance, Mapping) and (
+            provenance.get("researchValidationStatus") == "UNVERIFIED"
+            or provenance.get("sourceKind") == "BRANCH_STRATEGY_DEFINITION"
+        )
 
     async def _fetch_remote_workflow_runtime_baseline(
         self,
