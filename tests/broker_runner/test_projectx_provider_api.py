@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -209,6 +209,65 @@ async def test_provider_idempotency_returns_existing_order_without_duplicate_pla
     assert result.adapter_order_id == "9001"
     assert all(call["path"] != "/api/Order/place" for call in transport.calls)
     await adapter.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("connection_change", ["none", "reconnect", "restart"])
+async def test_provider_keeps_a_working_receipt_until_the_original_terminal_callback(
+    tmp_path: Path, connection_change: str,
+) -> None:
+    responses = base_responses()
+    responses["/api/Order/place"] = [success(orderId=9001)]
+    adapter, first_transport = build_provider(tmp_path, responses)
+    request = FutureOrderRequest(symbol="MNQ", side="BUY", quantity=1, order_type="MKT",
+                                 client_order_id="retained-working-order")
+    await adapter.start()
+    await arm(adapter)
+    await adapter.place_future_order(request)
+    current_transport = first_transport
+    if connection_change == "restart":
+        await adapter.close()
+        adapter, current_transport = build_provider(tmp_path, base_responses())
+        await adapter.start()
+    elif connection_change == "reconnect":
+        current_transport.responses["/api/Auth/loginKey"].append(success(token="new-user-hub-session"))
+        await adapter.reconnect(reason="user_hub_gap")
+
+    try:
+        with pytest.raises(BrokerOrderError) as blocked:
+            await arm(adapter)
+        assert blocked.value.code == "provider_activation_open_orders"
+        working, = await adapter.request_open_orders()
+        assert working.adapter_order_id == "9001"
+        assert working.message["source"] == "callback_cache.open_orders"
+        provider_time = (NOW-timedelta(milliseconds=100)).isoformat()
+        terminal = {"id": 9001, "accountId": 123, "contractId": "CON.F.US.MNQ.U26",
+                    "status": 3, "size": 1, "fillVolume": 0, "side": 0, "type": 2,
+                    "creationTimestamp": provider_time, "updateTimestamp": provider_time}
+        await adapter._handle_realtime_event("GatewayUserOrder", [{**terminal, "accountId": 456}])
+        with pytest.raises(BrokerOrderError) as foreign:
+            await arm(adapter)
+        assert foreign.value.code == "provider_activation_open_orders"
+        await adapter._handle_realtime_event("GatewayUserOrder", [terminal])
+        assert await adapter.request_open_orders() == []
+        await arm(adapter)
+        assert (await adapter.place_future_order(request)).status == "Cancelled"
+    finally:
+        await adapter.close()
+
+    adapter, restarted_transport = build_provider(tmp_path, base_responses())
+    try:
+        await adapter.start()
+        await adapter._handle_realtime_event("GatewayUserOrder", [{**terminal, "status": 1}])
+        assert await adapter.request_open_orders() == []
+        await arm(adapter)
+        assert (await adapter.place_future_order(request)).status == "Cancelled"
+    finally:
+        await adapter.close()
+    calls = first_transport.calls + ([] if first_transport is current_transport else current_transport.calls) + restarted_transport.calls
+    assert sum(call["path"] == "/api/Order/place" for call in calls) == 1
+    assert not any(call["path"] in {"/api/Order/search", "/api/Order/searchOpen",
+                                    "/api/Position/searchOpen", "/api/Trade/search"} for call in calls)
 
 
 @pytest.mark.asyncio

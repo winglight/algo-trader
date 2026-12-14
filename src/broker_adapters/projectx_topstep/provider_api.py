@@ -169,7 +169,7 @@ class ProjectXTopstepProviderAdapter(ProjectXTopstepReadOnlyAdapter):
                 "Provider activation confirmation does not exactly match the configured scope",
                 code="provider_activation_confirmation_invalid",
             )
-        if self._working_orders():
+        if self._provider_working_orders():
             raise BrokerOrderError(
                 "Provider execution cannot be armed with open orders",
                 code="provider_activation_open_orders",
@@ -218,7 +218,7 @@ class ProjectXTopstepProviderAdapter(ProjectXTopstepReadOnlyAdapter):
         self._kill_switch = True
         self._armed = False
         failures: list[str] = []
-        for order in self._working_orders():
+        for order in self._provider_working_orders():
             try:
                 await self._client.cancel_order(int(order["id"]))
             except Exception as exc:
@@ -277,9 +277,18 @@ class ProjectXTopstepProviderAdapter(ProjectXTopstepReadOnlyAdapter):
         }
 
     async def _handle_realtime_event(self, target: str, arguments: list[Any]) -> None:
+        if target == "GatewayUserOrder":
+            order = next((item for item in reversed(arguments) if isinstance(item, Mapping)), {})
+            if int(order.get("status") or 0) in {1, 6} and any(
+                int(receipt.get("status") or 0) in {2, 3, 4, 5}
+                and self._matches_retained_order(order, tag, receipt)
+                for tag, receipt in self._order_receipts.items()
+            ):
+                return
         await super()._handle_realtime_event(target, arguments)
         if target == "GatewayUserOrder":
             self._settle_pending_order_callbacks()
+            self._retain_terminal_order_callbacks()
         if target not in {"GatewayUserAccount", "GatewayUserPosition", "GatewayQuote"}:
             return
         await self._evaluate_provider_risk()
@@ -519,7 +528,7 @@ class ProjectXTopstepProviderAdapter(ProjectXTopstepReadOnlyAdapter):
             raise BrokerOrderError("New exposure is blocked near the Topstep close", code="market_close_entry_blocked")
         if abs(projected) > 1:
             raise BrokerOrderError("Provider mode position limit is 1 MNQ", code="position_limit_exceeded")
-        if self._working_orders():
+        if self._provider_working_orders():
             raise BrokerOrderError("An open provider order already exists", code="provider_open_order_exists")
         if self._quote is None:
             raise BrokerOrderError("A current provider quote is required", code="provider_quote_required")
@@ -723,9 +732,41 @@ class ProjectXTopstepProviderAdapter(ProjectXTopstepReadOnlyAdapter):
     def _cache_submitted_order(self, order: Mapping[str, Any]) -> None:
         tag = order["customTag"]
         evidence = next((row for row in self._orders if row.get("id") == order.get("id")), order)
+        # The HTTP acknowledgement proves the order identity. The User Hub
+        # cache is reserved for broker callbacks with their native timestamps.
         self._order_receipts[tag] = dict(evidence)
-        if not any(row.get("id") == order.get("id") for row in self._orders):
-            self._upsert_or_remove(self._orders, dict(order), remove=False)
+
+    def _provider_working_orders(self) -> list[dict[str, Any]]:
+        working = {str(order["id"]): order for order in self._working_orders()}
+        for receipt in self._order_receipts.values():
+            if int(receipt.get("status") or 0) in {1, 6}:
+                working.setdefault(str(receipt["id"]), receipt)
+        return list(working.values())
+
+    async def request_open_orders(self) -> list[TradeUpdate]:
+        await self.ensure_connected()
+        return [self._order_update(order, source="callback_cache.open_orders")
+                for order in self._provider_working_orders()]
+
+    def _retain_terminal_order_callbacks(self) -> None:
+        terminal = {str(order.get("id")): order for order in self._orders
+                    if int(order.get("status") or 0) in {2, 3, 4, 5}}
+        changed = False
+        for tag, receipt in self._order_receipts.items():
+            if int(receipt.get("status") or 0) not in {1, 6}:
+                continue
+            observed = terminal.get(str(receipt["id"]))
+            if observed is not None and self._matches_retained_order(observed, tag, receipt):
+                self._order_receipts[tag] = {**observed, "customTag": tag}
+                changed = True
+        if changed:
+            self._persist_pending_intents()
+
+    def _matches_retained_order(self, order, tag, receipt) -> bool:
+        return (str(order.get("id")) == str(receipt["id"])
+                and order.get("customTag") in (None, "", tag)
+                and str(order.get("accountId")) == str(receipt.get("accountId")) == str(self._account.get("id"))
+                and order.get("contractId") == receipt.get("contractId"))
 
     @staticmethod
     def _read_state_file(path: Path, label: str) -> dict[str, Any]:
