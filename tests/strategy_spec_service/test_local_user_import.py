@@ -5,6 +5,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from ati_shared_sdk.common.schemas import StrategySpecDocument, compute_strategy_spec_hash
+from ati_shared_sdk.common.schemas.strategy_package_bundle import StrategySpecReleaseMetadata
+from ati_shared_sdk.common.strategy_bundle_signing import sign_release_metadata
 from src.strategy_spec_service.api import router
 from src.strategy_spec_service.schemas import StrategySpecCreateFromSpecRequest
 from src.strategy_spec_service.service import StrategySpecService
@@ -54,6 +56,32 @@ def test_existing_signed_release_paths_still_reject_missing_signatures(local, so
     assert response.status_code == 200 and not response.json()['accepted']
     assert any(issue['path'] == 'bundle.releaseMetadata.signature' for issue in response.json()['issues'])
     repo.import_bundle.assert_not_awaited()
+
+@pytest.mark.parametrize('source, provenance', [
+    ('local_user', {'researchValidationStatus': 'UNVERIFIED'}),
+    ('manual_upload', {'sourceKind': 'BRANCH_STRATEGY_DEFINITION'}),
+])
+def test_research_only_audit_packages_cannot_be_installed_from_file(local, source, provenance):
+    repo, service, bundle, client = local
+    bundle['manifest']['metadata']['auditProvenance'] = provenance
+    if source == 'manual_upload':
+        service._bundle_signature_secret = 'fixture-signing-key'
+        release = StrategySpecReleaseMetadata.model_validate(bundle['releaseMetadata'])
+        release.signature = sign_release_metadata(
+            release, key_id=service._bundle_signature_key_id, secret=service._bundle_signature_secret,
+        )
+        bundle['releaseMetadata'] = release.model_dump(by_alias=True, mode='json')
+
+    response = client.post('/spec/packages/import',
+        files={'file': ('audit-draft.json', json.dumps(bundle), 'application/json')}, data={'source': source})
+
+    assert response.status_code == 200, response.text
+    assert response.json()['accepted'] is False
+    assert [issue['path'] for issue in response.json()['issues'] if issue['severity'] == 'error'] == [
+        'bundle.manifest.metadata.auditProvenance',
+    ]
+    repo.import_bundle.assert_not_awaited()
+    repo.create_deployment.assert_not_awaited()
 
 @pytest.mark.parametrize('change', ['hash', 'capability', 'empty'])
 def test_local_source_does_not_bypass_hash_or_execution_checks(local, change):

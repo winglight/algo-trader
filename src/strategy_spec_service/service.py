@@ -10410,6 +10410,12 @@ class StrategySpecService:
             bundle.manifest.metadata["origin"] = "LOCAL_USER"
             bundle.manifest.metadata["platformCertified"] = False
         issues: list[StrategySpecImportIssue] = []
+        if self._is_research_only_audit_metadata(bundle.manifest.metadata):
+            issues.append(StrategySpecImportIssue(
+                severity="error",
+                path="bundle.manifest.metadata.auditProvenance",
+                message=RESEARCH_ONLY_AUDIT_IMPORT_ERROR,
+            ))
         try:
             self._require_trading_execution_capabilities(bundle)
         except ValueError as exc:
@@ -16665,7 +16671,7 @@ class StrategySpecService:
             workflow_payload = detail_payload.get("workflow")
             if not isinstance(workflow_payload, dict):
                 raise RuntimeError("cloud workflow detail payload is invalid")
-            if self._is_research_only_audit_workflow(workflow_payload):
+            if self._is_research_only_audit_metadata(workflow_payload.get("metadata")):
                 raise ValueError(RESEARCH_ONLY_AUDIT_IMPORT_ERROR)
             remote_workflow_version = (
                 self._coerce_int(detail_payload.get("activeVersionNumber"))
@@ -17021,7 +17027,7 @@ class StrategySpecService:
             workflow_payload = detail_payload.get("workflow")
             if not isinstance(workflow_payload, dict):
                 return "cloud workflow version detail payload is invalid"
-            if self._is_research_only_audit_workflow(workflow_payload):
+            if self._is_research_only_audit_metadata(workflow_payload.get("metadata")):
                 return RESEARCH_ONLY_AUDIT_IMPORT_ERROR
             spec_payload = await self._fetch_json(
                 client,
@@ -17047,8 +17053,7 @@ class StrategySpecService:
         return remote_workflow, normalized_spec
 
     @staticmethod
-    def _is_research_only_audit_workflow(workflow_payload: Mapping[str, Any]) -> bool:
-        metadata = workflow_payload.get("metadata")
+    def _is_research_only_audit_metadata(metadata: Any) -> bool:
         provenance = metadata.get("auditProvenance") if isinstance(metadata, Mapping) else None
         return isinstance(provenance, Mapping) and (
             provenance.get("researchValidationStatus") == "UNVERIFIED"
