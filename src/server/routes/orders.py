@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from typing import Any, Literal
 
 import logging
@@ -550,10 +550,12 @@ async def list_orders(
         params["end"] = end.isoformat()
 
     try:
+        read_started_at = datetime.now(timezone.utc).isoformat()
         result = await client.list_orders(params)
         if view == "workspace":
             data = result.model_dump(mode="json", exclude_none=True)
             data["items"] = [order_list_view(item) for item in data.get("items", [])]
+            data["read_started_at"] = read_started_at
             return JSONResponse(data)
         return result
     except OrderServiceUnavailable as exc:

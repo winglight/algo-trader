@@ -42,8 +42,11 @@ def test_gateway_order_list_omits_notes() -> None:
     app.include_router(orders_routes.router)
     app.dependency_overrides[get_current_user] = _user
 
+    orders_reads: list[datetime] = []
+
     class _OrdersClient:
         async def list_orders(self, _params):
+            orders_reads.append(datetime.now(timezone.utc))
             return OrderListResponse(
                 items=[
                     OrderRecordPayload(
@@ -62,10 +65,18 @@ def test_gateway_order_list_omits_notes() -> None:
 
     app.state.orders_client = _OrdersClient()
 
-    response = TestClient(app).get("/orders", params={"page": 1, "page_size": 100})
+    client = TestClient(app)
+    response = client.get("/orders", params={"page": 1, "page_size": 100})
 
     assert response.status_code == 200
     assert "notes" not in response.json()["items"][0]
+    assert "read_started_at" not in response.json()
+
+    before = datetime.now(timezone.utc)
+    workspace = client.get("/orders", params={"view": "workspace"})
+    assert workspace.status_code == 200
+    assert "notes" not in workspace.json()["items"][0]
+    assert before <= datetime.fromisoformat(workspace.json()["read_started_at"]) <= orders_reads[-1]
 
 
 def test_gateway_risk_overview_omits_rule_notes() -> None:
