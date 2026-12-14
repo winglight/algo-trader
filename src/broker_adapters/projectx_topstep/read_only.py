@@ -7,7 +7,6 @@ method is a stable fail-closed error and no local simulated order is created.
 from __future__ import annotations
 
 import asyncio
-import json
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from typing import Any, AsyncIterator, Awaitable, Callable, Iterable, Mapping
@@ -90,6 +89,7 @@ class ProjectXTopstepReadOnlyAdapter:
         self._account: dict[str, Any] = {}
         self._contract: dict[str, Any] = {}
         self._positions: list[dict[str, Any]] = []
+        self._observed_position_contracts: set[str] = set()
         self._orders: list[dict[str, Any]] = []
         self._trades: list[dict[str, Any]] = []
         self._quote: dict[str, Any] | None = None
@@ -98,10 +98,6 @@ class ProjectXTopstepReadOnlyAdapter:
         self._current_bars: dict[int, HistoricalBar] = {}
         self._last_completed_bars: dict[int, datetime] = {}
         self._bar_backfill_locks: dict[int, asyncio.Lock] = {}
-        self._reconcile_lock = asyncio.Lock()
-        self._reconcile_sequence = 0
-        self._last_reconciled_at: datetime | None = None
-        self._reconciliation_history: list[dict[str, Any]] = []
         self._realtime_connections = realtime_connections
         self._token_refresh_task: asyncio.Task[None] | None = None
         self._stream_states = {"user": False, "market": False}
@@ -119,13 +115,15 @@ class ProjectXTopstepReadOnlyAdapter:
             await connection.close()
         await self._client.close()
         self._connected = False
+        await self._reset_user_observations()
         self._notify_connection("disconnected", reconnect_reason="shutdown")
 
     async def connect(self) -> None:
         await self._client.authenticate()
         await self._client.select_account()
         await self._client.resolve_mnq_contract()
-        await self._reconcile(reason="startup")
+        self._account = self._client.selected_account
+        self._contract = self._client.selected_contract
         if self._realtime_connections is None:
             account_id = int(self._client.selected_account["id"])
             contract_id = str(self._client.selected_contract["id"])
@@ -140,7 +138,7 @@ class ProjectXTopstepReadOnlyAdapter:
                         ("SubscribeTrades", [account_id]),
                     ],
                     event_handler=self._handle_realtime_event,
-                    reconnect_handler=lambda: self._reconcile(reason="user_stream_reconnect"),
+                    reconnect_handler=self._reset_user_observations,
                     state_handler=lambda state: self._handle_stream_state("user", state),
                 ),
                 ProjectXSignalRConnection(
@@ -168,6 +166,8 @@ class ProjectXTopstepReadOnlyAdapter:
         self._connected_since = datetime.now(UTC)
         self._reconnect_reason = None
         self._notify_connection("connected")
+        if self._account_handler is not None:
+            await self._account_handler(self._account_summary_items())
         self._ensure_token_refresh()
 
     def _ensure_token_refresh(self) -> None:
@@ -185,13 +185,13 @@ class ProjectXTopstepReadOnlyAdapter:
         for connection in self._realtime_connections or []:
             await connection.close()
         self._connected = False
+        await self._reset_user_observations()
         self._reconnect_reason = reason
         self._notify_connection("disconnected", reconnect_reason=reason)
 
     async def reconnect(self, *, reason: str | None = None) -> None:
         await self.disconnect(reason=reason)
         await self._client.authenticate(force=True)
-        await self._reconcile(reason=reason or "manual_reconnect")
         for connection in self._realtime_connections or []:
             await connection.start()
         self._connected = True
@@ -241,7 +241,8 @@ class ProjectXTopstepReadOnlyAdapter:
                 "executionMode": "read_only",
                 "providerOrderApiEnabled": False,
                 "providerAccountApiEnabled": True,
-                "reconciliationSequence": self._reconcile_sequence,
+                "orderSnapshotsComplete": False,
+                "positionSnapshotsComplete": False,
             },
         )
 
@@ -295,12 +296,7 @@ class ProjectXTopstepReadOnlyAdapter:
         timeout: float = 5.0,
     ) -> dict[str, float | None]:
         await self.ensure_connected()
-        realized = sum(
-            float(item.get("profitAndLoss") or 0.0) - float(item.get("fees") or 0.0)
-            for item in self._trades
-            if item.get("voided") is not True
-        )
-        return {"RealizedPnL": realized, "UnrealizedPnL": None}
+        return {"RealizedPnL": None, "UnrealizedPnL": None}
 
     async def get_positions(self) -> list[PositionItem]:
         await self.ensure_connected()
@@ -320,23 +316,21 @@ class ProjectXTopstepReadOnlyAdapter:
 
     async def request_open_orders(self) -> list[TradeUpdate]:
         await self.ensure_connected()
-        return [self._order_update(item, source="provider_snapshot") for item in self._orders]
+        return [self._order_update(item, source="user_hub") for item in self._working_orders()]
+
+    def _working_orders(self):
+        return [item for item in self._orders if int(item.get("status") or 0) in {1, 6}]
 
     async def request_executions(self, since: datetime | str | None = None) -> list[TradeUpdate]:
         await self.ensure_connected()
         start = _parse_datetime(since) if since is not None else datetime.now(UTC) - timedelta(hours=72)
-        trades = await self._client.trades(start=start)
-        self._trades = trades
-        return [self._trade_update(item, source="provider_snapshot") for item in trades]
+        return [self._trade_update(item, source="user_hub") for item in self._trades
+                if not item.get("voided") and _parse_datetime(item.get("creationTimestamp")) >= start]
 
     async def request_completed_orders(self) -> list[TradeUpdate]:
         await self.ensure_connected()
-        orders = await self._client.orders(start=datetime.now(UTC) - timedelta(hours=72))
-        return [
-            self._order_update(item, source="provider_snapshot")
-            for item in orders
-            if int(item.get("status") or 0) in {2, 3, 4, 5}
-        ]
+        return [self._order_update(item, source="user_hub") for item in self._orders
+                if int(item.get("status") or 0) in {2, 3, 4, 5}]
 
     async def qualify_contract(self, contract: Mapping[str, Any]) -> dict[str, Any]:
         self._assert_mnq_contract(contract)
@@ -561,67 +555,27 @@ class ProjectXTopstepReadOnlyAdapter:
 
     def read_only_report(self) -> dict[str, Any]:
         return {
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "adapterId": self.adapter_id,
             "executionMode": "read_only",
             "account": dict(self._account),
             "activeContract": dict(self._contract),
-            "openOrders": list(self._orders),
+            "openOrders": self._working_orders(),
             "positions": list(self._positions),
             "recentTrades": list(self._trades),
-            "reconciliationSequence": self._reconcile_sequence,
-            "lastReconciledAt": self._last_reconciled_at.isoformat()
-            if self._last_reconciled_at
-            else None,
-            "reconciliationHistory": list(self._reconciliation_history),
-            "reconciliationHealthy": not any(
-                item.get("unexplainedDifferenceCount", 0)
-                for item in self._reconciliation_history[-1:]
-            ),
+            "resultSource": "projectx_user_hub",
+            "ordersComplete": False,
+            "positionsComplete": False,
+            "executionsComplete": False,
             "providerCallCounts": dict(self._client.call_counts),
             "localSimulatedOrderCount": 0,
         }
 
-    async def _reconcile(self, *, reason: str) -> None:
-        async with self._reconcile_lock:
-            before = self._reconciliation_fingerprint()
-            self._account = self._client.selected_account
-            self._contract = self._client.selected_contract
-            self._positions = await self._client.open_positions()
-            self._orders = await self._client.open_orders()
-            self._trades = await self._client.trades(start=datetime.now(UTC) - timedelta(hours=72))
-            self._reconcile_sequence += 1
-            self._last_reconciled_at = datetime.now(UTC)
-            after = self._reconciliation_fingerprint()
-            repaired_fields = [key for key in after if before[key] != after[key]]
-            differences = [] if reason == "startup" else [
-                {
-                    "field": key,
-                    "classification": "stream_snapshot_divergence",
-                    "action": "replaced_with_provider_snapshot",
-                }
-                for key in repaired_fields
-            ]
-            self._reconciliation_history.append(
-                {
-                    "sequence": self._reconcile_sequence,
-                    "reason": reason,
-                    "timestamp": self._last_reconciled_at.isoformat(),
-                    "repairedFields": repaired_fields,
-                    "differenceCount": len(differences),
-                    "differences": differences,
-                    "unexplainedDifferenceCount": len(differences),
-                    "authoritativeSource": "projectx_rest_snapshot",
-                }
-            )
-            self._reconciliation_history = self._reconciliation_history[-100:]
-        if self._account_handler is not None:
-            await self._account_handler(self._account_summary_items())
-        if self._position_handler is not None:
-            await self._position_handler([self._position_item(item) for item in self._positions])
-        if self._trade_handler is not None:
-            for item in self._orders:
-                await self._trade_handler(self._order_update(item, source=f"reconcile.{reason}"))
+    async def _reset_user_observations(self) -> None:
+        self._positions.clear()
+        self._observed_position_contracts.clear()
+        self._orders.clear()
+        self._trades.clear()
 
     async def _handle_realtime_event(self, target: str, arguments: list[Any]) -> None:
         payload = next((item for item in reversed(arguments) if isinstance(item, Mapping)), None)
@@ -637,24 +591,37 @@ class ProjectXTopstepReadOnlyAdapter:
         elif target == "GatewayUserPosition":
             if int(item.get("accountId") or -1) != int(self._account.get("id") or -2):
                 return
-            self._upsert_or_remove(self._positions, item, remove=float(item.get("size") or 0) == 0)
+            size = _optional_float(item.get("size"))
+            contract = item.get("contractId")
+            if not isinstance(contract, str) or not contract or size is None or size < 0 or not size.is_integer():
+                raise BrokerContractError("ProjectX position callback has invalid contract or quantity")
+            self._upsert_or_remove(self._positions, item, remove=size == 0)
+            self._observed_position_contracts.add(contract)
             if self._position_handler is not None:
                 await self._position_handler([self._position_item(row) for row in self._positions])
         elif target == "GatewayUserOrder":
             if int(item.get("accountId") or -1) != int(self._account.get("id") or -2):
                 return
-            self._upsert_or_remove(
-                self._orders,
-                item,
-                remove=int(item.get("status") or 0) not in {1, 6},
-            )
-            if self._trade_handler is not None:
+            prior = next((row for row in self._orders if row.get("id") == item.get("id")), None)
+            if prior is not None:
+                previous_time = _parse_datetime(prior.get("updateTimestamp") or prior.get("creationTimestamp"))
+                event_time = _parse_datetime(item.get("updateTimestamp") or item.get("creationTimestamp"))
+                if event_time < previous_time or (
+                    int(prior.get("status") or 0) in {2, 3, 4, 5}
+                    and int(item.get("status") or 0) in {1, 6}
+                ):
+                    return
+            self._upsert_or_remove(self._orders, item, remove=False)
+            if item != prior and self._trade_handler is not None:
                 await self._trade_handler(self._order_update(item, source="user_hub"))
         elif target == "GatewayUserTrade":
             if int(item.get("accountId") or -1) != int(self._account.get("id") or -2):
                 return
-            self._upsert_or_remove(self._trades, item, remove=item.get("voided") is True)
-            if self._trade_handler is not None:
+            prior = next((row for row in self._trades if row.get("id") == item.get("id")), None)
+            if prior == item or (prior is not None and prior.get("voided") is True):
+                return
+            self._upsert_or_remove(self._trades, item, remove=False)
+            if not item.get("voided") and self._trade_handler is not None:
                 await self._trade_handler(self._trade_update(item, source="user_hub"))
         elif target == "GatewayQuote":
             if str(item.get("symbol") or "") != MNQ_SYMBOL_ID:
@@ -701,25 +668,9 @@ class ProjectXTopstepReadOnlyAdapter:
                 self._notify_connection("authentication_refresh_failed", reconnect_reason=type(exc).__name__)
                 await changed.wait()
 
-    async def _on_reconciliation_failure(self, exc: Exception) -> None:
-        self._reconnect_reason = f"reconciliation_failed:{type(exc).__name__}"
-
     async def _on_market_reconnect(self) -> None:
-        await self._reconcile(reason="market_stream_reconnect")
         for interval in list(self._bar_queues):
             await self._backfill_bar_gap(interval)
-
-    def _reconciliation_fingerprint(self) -> dict[str, str]:
-        def stable(value: Any) -> str:
-            return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
-
-        return {
-            "account": stable(self._account),
-            "contract": stable(self._contract),
-            "positions": stable(sorted(self._positions, key=lambda item: str(item.get("id")))),
-            "openOrders": stable(sorted(self._orders, key=lambda item: str(item.get("id")))),
-            "trades": stable(sorted(self._trades, key=lambda item: str(item.get("id")))),
-        }
 
     def _update_bars(
         self, timestamp: datetime, price: float | None, volume: float | None
@@ -781,6 +732,8 @@ class ProjectXTopstepReadOnlyAdapter:
 
     async def _handle_stream_state(self, stream: str, state: str) -> None:
         self._stream_states[stream] = state == "connected"
+        if stream == "user" and state == "disconnected":
+            await self._reset_user_observations()
         streams_ready = all(self._stream_states.values())
         if not streams_ready and self._connected:
             self._connected = False
@@ -906,9 +859,13 @@ class ProjectXTopstepReadOnlyAdapter:
     @staticmethod
     def _upsert_or_remove(rows: list[dict[str, Any]], item: dict[str, Any], *, remove: bool) -> None:
         identity = str(item.get("id") or "")
+        if not identity:
+            raise BrokerContractError("ProjectX callback is missing its event identity")
         rows[:] = [row for row in rows if str(row.get("id") or "") != identity]
         if not remove:
             rows.append(item)
+            if len(rows) > 4096:
+                del rows[0]
 
     @staticmethod
     def _read_only_error(operation: str) -> BrokerOrderError:

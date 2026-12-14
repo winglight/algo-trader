@@ -54,18 +54,6 @@ def provider_settings(state_path: Path, **overrides: Any) -> dict[str, Any]:
     }
 
 
-def startup_responses() -> dict[str, list[Any]]:
-    responses = base_responses()
-    responses.update(
-        {
-            "/api/Position/searchOpen": [success(positions=[])],
-            "/api/Order/searchOpen": [success(orders=[])],
-            "/api/Trade/search": [success(trades=[])],
-        }
-    )
-    return responses
-
-
 def build_provider(
     tmp_path: Path,
     responses: dict[str, list[Any]],
@@ -83,7 +71,14 @@ def build_provider(
     return adapter, transport
 
 
+async def observe_flat(adapter: ProjectXTopstepProviderAdapter) -> None:
+    await adapter._handle_realtime_event("GatewayUserPosition", [
+        {"id": 77, "accountId": 123, "contractId": "CON.F.US.MNQ.U26", "type": 1, "size": 0}
+    ])
+
+
 async def arm(adapter: ProjectXTopstepProviderAdapter) -> None:
+    await observe_flat(adapter)
     await adapter._handle_realtime_event(
         "GatewayQuote",
         [
@@ -110,13 +105,19 @@ async def arm(adapter: ProjectXTopstepProviderAdapter) -> None:
 
 @pytest.mark.asyncio
 async def test_provider_starts_disarmed_and_requires_exact_confirmation(tmp_path: Path) -> None:
-    adapter, _ = build_provider(tmp_path, startup_responses())
+    adapter, _ = build_provider(tmp_path, base_responses())
     await adapter.start()
 
     assert adapter.provider_status()["armed"] is False
     assert adapter.provider_status()["killSwitch"] is True
     with pytest.raises(BrokerOrderError) as bad_confirmation:
         await adapter.arm_provider_execution({"confirm": True})
+    with pytest.raises(BrokerOrderError) as unobserved:
+        await adapter.arm_provider_execution(
+            {"account": "TOPSTEP-123", "contractId": "CON.F.US.MNQ.U26",
+             "templateHash": RISK_TOPSTEP_50K.template_hash, "quantity": 1,
+             "localDeviceId": "mac-mini-local-1", "confirm": True}
+        )
     with pytest.raises(BrokerOrderError) as not_armed:
         await adapter.place_future_order(
             FutureOrderRequest(
@@ -128,6 +129,7 @@ async def test_provider_starts_disarmed_and_requires_exact_confirmation(tmp_path
             )
         )
     assert bad_confirmation.value.code == "provider_activation_confirmation_invalid"
+    assert unobserved.value.code == "provider_position_unobserved"
     assert not_armed.value.code == "provider_execution_not_armed"
     assert (tmp_path / "dry-run-state.provider-activation-archive.json").exists()
     await adapter.close()
@@ -135,8 +137,7 @@ async def test_provider_starts_disarmed_and_requires_exact_confirmation(tmp_path
 
 @pytest.mark.asyncio
 async def test_provider_places_exactly_one_mnq_order_with_brackets(tmp_path: Path) -> None:
-    responses = startup_responses()
-    responses["/api/Order/search"] = [success(orders=[])]
+    responses = base_responses()
     responses["/api/Order/place"] = [success(orderId=9001)]
     adapter, transport = build_provider(tmp_path, responses)
     await adapter.start()
@@ -186,27 +187,14 @@ async def test_provider_places_exactly_one_mnq_order_with_brackets(tmp_path: Pat
 async def test_provider_idempotency_returns_existing_order_without_duplicate_place(
     tmp_path: Path,
 ) -> None:
-    responses = startup_responses()
-    responses["/api/Order/search"] = [
-        success(
-            orders=[
-                {
-                    "id": 9001,
-                    "accountId": 123,
-                    "contractId": "CON.F.US.MNQ.U26",
-                    "status": 1,
-                    "size": 1,
-                    "fillVolume": 0,
-                    "customTag": "strategy-1-order-1",
-                    "creationTimestamp": NOW.isoformat(),
-                    "updateTimestamp": NOW.isoformat(),
-                }
-            ]
-        )
-    ]
+    responses = base_responses()
     adapter, transport = build_provider(tmp_path, responses)
     await adapter.start()
     await arm(adapter)
+    await adapter._handle_realtime_event("GatewayUserOrder", [{
+        "id": 9001, "accountId": 123, "contractId": "CON.F.US.MNQ.U26", "status": 1, "size": 1,
+        "fillVolume": 0, "side": 0, "type": 2, "customTag": "strategy-1-order-1", "creationTimestamp": NOW.isoformat(),
+    }])
 
     result = await adapter.place_future_order(
         FutureOrderRequest(
@@ -224,46 +212,45 @@ async def test_provider_idempotency_returns_existing_order_without_duplicate_pla
 
 
 @pytest.mark.asyncio
-async def test_provider_uncertain_order_is_reconciled_without_automatic_retry(tmp_path: Path) -> None:
-    responses = startup_responses()
-    existing = {
-        "id": 9001,
-        "accountId": 123,
-        "contractId": "CON.F.US.MNQ.U26",
-        "status": 1,
-        "size": 1,
-        "fillVolume": 0,
-        "customTag": "strategy-1-order-1",
-        "creationTimestamp": NOW.isoformat(),
-        "updateTimestamp": NOW.isoformat(),
-    }
-    responses["/api/Order/search"] = [success(orders=[]), success(orders=[existing])]
+async def test_provider_uncertain_order_waits_for_correlated_callback_without_retry(tmp_path: Path) -> None:
+    responses = base_responses()
     responses["/api/Order/place"] = [BrokerConnectionError("connection reset")]
     adapter, transport = build_provider(tmp_path, responses)
     await adapter.start()
     await arm(adapter)
+    request = FutureOrderRequest(symbol="MNQ", side="BUY", quantity=1, order_type="MKT",
+        client_order_id="strategy-1-order-1")
 
-    result = await adapter.place_future_order(
-        FutureOrderRequest(
-            symbol="MNQ",
-            side="BUY",
-            quantity=1,
-            order_type="MKT",
-            client_order_id="strategy-1-order-1",
-        )
-    )
+    with pytest.raises(BrokerOrderError) as unknown:
+        await adapter.place_future_order(request)
+    assert unknown.value.code == "order_outcome_uncertain"
+    assert adapter.provider_status()["unresolvedOrderOutcome"]
 
-    assert result.adapter_order_id == "9001"
+    event = {"id": 9001, "accountId": 123, "contractId": "CON.F.US.MNQ.U26", "status": 2,
+             "size": 1, "fillVolume": 1, "side": 0, "type": 2, "customTag": request.client_order_id,
+             "creationTimestamp": NOW.isoformat()}
+    await adapter._handle_realtime_event("GatewayUserOrder", [{**event, "accountId": 987}])
+    assert adapter.provider_status()["unresolvedOrderOutcome"]
+    await adapter._handle_realtime_event("GatewayUserOrder", [event])
+    assert not adapter.provider_status()["unresolvedOrderOutcome"]
+    assert adapter.provider_status()["armed"] is False
     assert len([call for call in transport.calls if call["path"] == "/api/Order/place"]) == 1
+    assert all(call["path"] != "/api/Order/search" for call in transport.calls)
     await adapter.close()
+
+    restarted, other = build_provider(tmp_path, base_responses())
+    await restarted.start()
+    await arm(restarted)
+    assert (await restarted.place_future_order(request)).adapter_order_id == "9001"
+    assert all(call["path"] not in {"/api/Order/place", "/api/Order/search"} for call in other.calls)
+    await restarted.close()
 
 
 @pytest.mark.asyncio
 async def test_provider_known_rejection_is_reported_without_retry_or_uncertain_recovery(
     tmp_path: Path,
 ) -> None:
-    responses = startup_responses()
-    responses["/api/Order/search"] = [success(orders=[])]
+    responses = base_responses()
     responses["/api/Order/place"] = [
         {"success": False, "errorCode": 7, "errorMessage": "account disabled"}
     ]
@@ -284,7 +271,7 @@ async def test_provider_known_rejection_is_reported_without_retry_or_uncertain_r
 
     assert exc_info.value.code == "provider_operation_rejected"
     assert len([call for call in transport.calls if call["path"] == "/api/Order/place"]) == 1
-    assert len([call for call in transport.calls if call["path"] == "/api/Order/search"]) == 1
+    assert all(call["path"] != "/api/Order/search" for call in transport.calls)
     await adapter.close()
 
 
@@ -292,8 +279,7 @@ async def test_provider_known_rejection_is_reported_without_retry_or_uncertain_r
 async def test_provider_preflight_rejects_quantity_stale_quote_and_mll_buffer(
     tmp_path: Path,
 ) -> None:
-    responses = startup_responses()
-    responses["/api/Order/search"] = [success(orders=[]), success(orders=[])]
+    responses = base_responses()
     adapter, _ = build_provider(tmp_path, responses)
     await adapter.start()
     await arm(adapter)
@@ -342,8 +328,7 @@ async def test_provider_preflight_rejects_quantity_stale_quote_and_mll_buffer(
 async def test_provider_blocks_new_exposure_during_topstep_close_window(
     tmp_path: Path,
 ) -> None:
-    responses = startup_responses()
-    responses["/api/Order/search"] = [success(orders=[])]
+    responses = base_responses()
     adapter, transport = build_provider(tmp_path, responses)
     await adapter.start()
     await arm(adapter)
@@ -367,7 +352,7 @@ async def test_provider_blocks_new_exposure_during_topstep_close_window(
 
 @pytest.mark.asyncio
 async def test_provider_emits_partial_fill_state_from_user_stream(tmp_path: Path) -> None:
-    adapter, _ = build_provider(tmp_path, startup_responses())
+    adapter, _ = build_provider(tmp_path, base_responses())
     updates = []
     async def capture(update):
         updates.append(update)
@@ -403,12 +388,9 @@ async def test_provider_emits_partial_fill_state_from_user_stream(tmp_path: Path
 
 @pytest.mark.asyncio
 async def test_provider_kill_switch_cancels_then_flattens_and_disarms(tmp_path: Path) -> None:
-    responses = startup_responses()
+    responses = base_responses()
     responses["/api/Order/cancel"] = [success()]
     responses["/api/Position/closeContract"] = [success()]
-    responses["/api/Position/searchOpen"].append(success(positions=[]))
-    responses["/api/Order/searchOpen"].append(success(orders=[]))
-    responses["/api/Trade/search"].append(success(trades=[]))
     adapter, transport = build_provider(tmp_path, responses)
     await adapter.start()
     await arm(adapter)
@@ -431,11 +413,8 @@ async def test_provider_kill_switch_cancels_then_flattens_and_disarms(tmp_path: 
 async def test_provider_realtime_mll_buffer_automatically_engages_kill_switch(
     tmp_path: Path,
 ) -> None:
-    responses = startup_responses()
+    responses = base_responses()
     responses["/api/Position/closeContract"] = [success()]
-    responses["/api/Position/searchOpen"].append(success(positions=[]))
-    responses["/api/Order/searchOpen"].append(success(orders=[]))
-    responses["/api/Trade/search"].append(success(trades=[]))
     adapter, transport = build_provider(tmp_path, responses)
     await adapter.start()
     await arm(adapter)
@@ -476,7 +455,7 @@ async def test_provider_realtime_mll_buffer_automatically_engages_kill_switch(
 async def test_provider_modify_partial_close_and_flatten_use_explicit_endpoints(
     tmp_path: Path,
 ) -> None:
-    responses = startup_responses()
+    responses = base_responses()
     responses["/api/Order/modify"] = [success()]
     responses["/api/Position/partialCloseContract"] = [success()]
     responses["/api/Position/closeContract"] = [success()]
@@ -506,14 +485,14 @@ def test_provider_constructor_rejects_missing_local_activation_controls(tmp_path
 
 @pytest.mark.asyncio
 async def test_provider_risk_floor_is_monotonic_across_restart(tmp_path: Path) -> None:
-    first, _ = build_provider(tmp_path, startup_responses())
+    first, _ = build_provider(tmp_path, base_responses())
     await first.start()
     first._provider_risk_state.equity_floor = 48_500
     first._equity_floor = 48_500
     first._persist_provider_risk_state()
     await first.close()
 
-    second, _ = build_provider(tmp_path, startup_responses())
+    second, _ = build_provider(tmp_path, base_responses())
     await second.start()
 
     assert second.provider_status()["equityFloor"] == 48_500
@@ -523,8 +502,9 @@ async def test_provider_risk_floor_is_monotonic_across_restart(tmp_path: Path) -
 
 @pytest.mark.asyncio
 async def test_provider_advances_eod_floor_while_flat(tmp_path: Path) -> None:
-    adapter, _ = build_provider(tmp_path, startup_responses())
+    adapter, _ = build_provider(tmp_path, base_responses())
     await adapter.start()
+    await observe_flat(adapter)
     await adapter._handle_realtime_event(
         "GatewayUserAccount",
         [{"id": 123, "name": "TOPSTEP-123", "balance": 50_500,
@@ -545,8 +525,7 @@ async def test_provider_advances_eod_floor_while_flat(tmp_path: Path) -> None:
 async def test_uncertain_order_intent_survives_restart_and_blocks_arming(
     tmp_path: Path,
 ) -> None:
-    responses = startup_responses()
-    responses["/api/Order/search"] = [success(orders=[]), success(orders=[])]
+    responses = base_responses()
     responses["/api/Order/place"] = [BrokerConnectionError("connection reset")]
     first, _ = build_provider(tmp_path, responses)
     await first.start()
@@ -560,8 +539,7 @@ async def test_uncertain_order_intent_survives_restart_and_blocks_arming(
     assert first.provider_status()["unresolvedOrderOutcome"] is True
     await first.close()
 
-    restart_responses = startup_responses()
-    restart_responses["/api/Order/search"] = [success(orders=[])]
+    restart_responses = base_responses()
     second, _ = build_provider(tmp_path, restart_responses)
     await second.start()
     await second._handle_realtime_event(
@@ -581,8 +559,7 @@ async def test_uncertain_order_intent_survives_restart_and_blocks_arming(
 
 @pytest.mark.asyncio
 async def test_provider_serializes_concurrent_order_mutations(tmp_path: Path) -> None:
-    responses = startup_responses()
-    responses["/api/Order/search"] = [success(orders=[]), success(orders=[])]
+    responses = base_responses()
     responses["/api/Order/place"] = [success(orderId=9001)]
     adapter, transport = build_provider(tmp_path, responses)
     await adapter.start()

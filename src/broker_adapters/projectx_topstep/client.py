@@ -249,42 +249,6 @@ class ProjectXGatewayClient:
         self._contract = contract
         return dict(contract)
 
-    async def open_positions(self) -> list[dict[str, Any]]:
-        payload = await self._post_read(
-            "/api/Position/searchOpen",
-            {"accountId": self._account_id()},
-            category="position",
-        )
-        return self._object_list(payload, "positions")
-
-    async def open_orders(self) -> list[dict[str, Any]]:
-        payload = await self._post_read(
-            "/api/Order/searchOpen",
-            {"accountId": self._account_id()},
-            category="order",
-        )
-        return self._object_list(payload, "orders")
-
-    async def orders(self, *, start: datetime, end: datetime | None = None) -> list[dict[str, Any]]:
-        body: dict[str, Any] = {
-            "accountId": self._account_id(),
-            "startTimestamp": self._utc_text(start),
-        }
-        if end is not None:
-            body["endTimestamp"] = self._utc_text(end)
-        payload = await self._post_read("/api/Order/search", body, category="order")
-        return self._object_list(payload, "orders")
-
-    async def trades(self, *, start: datetime, end: datetime | None = None) -> list[dict[str, Any]]:
-        body: dict[str, Any] = {
-            "accountId": self._account_id(),
-            "startTimestamp": self._utc_text(start),
-        }
-        if end is not None:
-            body["endTimestamp"] = self._utc_text(end)
-        payload = await self._post_read("/api/Trade/search", body, category="trade")
-        return self._object_list(payload, "trades")
-
     async def bars(
         self,
         *,

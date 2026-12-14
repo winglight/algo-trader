@@ -86,6 +86,7 @@ class ProjectXTopstepProviderAdapter(ProjectXTopstepReadOnlyAdapter):
         )
         self._mutation_lock = asyncio.Lock()
         self._pending_intents: list[dict[str, Any]] = []
+        self._order_receipts: dict[str, dict[str, Any]] = {}
         self._risk_state_persisted_at: datetime | None = None
         self._armed = False
         self._kill_switch = True
@@ -107,7 +108,6 @@ class ProjectXTopstepProviderAdapter(ProjectXTopstepReadOnlyAdapter):
         await super().start()
         self._validate_provider_identity()
         self._archive_verified_flat_dry_run_state()
-        await self._reconcile_pending_intents()
         self._persist_provider_risk_state()
 
     def manifest(self) -> BrokerAdapterManifest:
@@ -146,6 +146,8 @@ class ProjectXTopstepProviderAdapter(ProjectXTopstepReadOnlyAdapter):
                 "executionMode": "provider_api",
                 "providerOrderApiEnabled": True,
                 "providerAccountApiEnabled": True,
+                "orderSnapshotsComplete": False,
+                "positionSnapshotsComplete": False,
                 "maxOrderQuantity": 1,
                 "armed": self._armed,
                 "killSwitch": self._kill_switch,
@@ -167,7 +169,7 @@ class ProjectXTopstepProviderAdapter(ProjectXTopstepReadOnlyAdapter):
                 "Provider activation confirmation does not exactly match the configured scope",
                 code="provider_activation_confirmation_invalid",
             )
-        if self._orders:
+        if self._working_orders():
             raise BrokerOrderError(
                 "Provider execution cannot be armed with open orders",
                 code="provider_activation_open_orders",
@@ -182,6 +184,7 @@ class ProjectXTopstepProviderAdapter(ProjectXTopstepReadOnlyAdapter):
                 "Provider risk state is halted and cannot be armed",
                 code="account_risk_halt",
             )
+        self._require_observed_position()
         if any(float(item.get("size") or 0.0) != 0 for item in self._positions):
             raise BrokerOrderError(
                 "Provider execution cannot be armed with an open position",
@@ -215,7 +218,7 @@ class ProjectXTopstepProviderAdapter(ProjectXTopstepReadOnlyAdapter):
         self._kill_switch = True
         self._armed = False
         failures: list[str] = []
-        for order in list(self._orders):
+        for order in self._working_orders():
             try:
                 await self._client.cancel_order(int(order["id"]))
             except Exception as exc:
@@ -225,12 +228,12 @@ class ProjectXTopstepProviderAdapter(ProjectXTopstepReadOnlyAdapter):
                 await self._client.close_contract()
             except Exception as exc:
                 failures.append(f"flatten:{type(exc).__name__}")
-        await self._reconcile(reason="kill_switch")
         event = {
             "event": "provider_kill_switch_engaged",
             "timestamp": self._now_utc().isoformat(),
             "reason": normalized_reason,
             "failures": failures,
+            "resultState": "AWAITING_NATIVE_RESULTS" if not failures else "COMMAND_FAILED",
         }
         self._activation_audit.append(event)
         if failures:
@@ -275,12 +278,15 @@ class ProjectXTopstepProviderAdapter(ProjectXTopstepReadOnlyAdapter):
 
     async def _handle_realtime_event(self, target: str, arguments: list[Any]) -> None:
         await super()._handle_realtime_event(target, arguments)
+        if target == "GatewayUserOrder":
+            self._settle_pending_order_callbacks()
         if target not in {"GatewayUserAccount", "GatewayUserPosition", "GatewayQuote"}:
             return
         await self._evaluate_provider_risk()
 
     async def _evaluate_provider_risk(self) -> None:
-        if self._emergency_in_progress or not self._account:
+        if (self._emergency_in_progress or not self._account
+                or self._confirmed_contract_id not in self._observed_position_contracts):
             return
         current = self._current_position()
         if current != 0 and self._quote is None:
@@ -323,23 +329,24 @@ class ProjectXTopstepProviderAdapter(ProjectXTopstepReadOnlyAdapter):
             if buffer_guard
             else "daily_loss_limit"
         )
+        if self._kill_switch and any(event.get("event") == "provider_kill_switch_engaged"
+                for event in self._activation_audit[-1:]):
+            return
         self._emergency_in_progress = True
         try:
             await self.engage_kill_switch(reason=reason)
         finally:
             self._emergency_in_progress = False
 
-    async def _on_reconciliation_failure(self, exc: Exception) -> None:
-        await super()._on_reconciliation_failure(exc)
+    async def _reset_user_observations(self) -> None:
+        await super()._reset_user_observations()
         self._armed = False
         self._kill_switch = True
-        self._activation_audit.append(
-            {
-                "event": "provider_reconciliation_failed",
-                "timestamp": self._now_utc().isoformat(),
-                "errorType": type(exc).__name__,
-            }
-        )
+
+    def _require_observed_position(self) -> None:
+        if self._confirmed_contract_id not in self._observed_position_contracts:
+            raise BrokerOrderError("Wait for a ProjectX position callback for the confirmed contract",
+                code="provider_position_unobserved")
 
     async def place_future_order(self, request: FutureOrderRequest) -> OrderResult:
         async with self._mutation_lock:
@@ -352,7 +359,7 @@ class ProjectXTopstepProviderAdapter(ProjectXTopstepReadOnlyAdapter):
                     "An earlier ProjectX order outcome is unresolved",
                     code="provider_order_outcome_unresolved",
                 )
-            existing = await self._find_order_by_client_id(client_order_id)
+            existing = self._find_order_by_client_id(client_order_id)
             if existing is not None:
                 return self._order_result(existing)
             await self._provider_preflight(request)
@@ -385,12 +392,12 @@ class ProjectXTopstepProviderAdapter(ProjectXTopstepReadOnlyAdapter):
             self._persist_pending_intents()
             try:
                 order_id = await self._client.place_order(payload)
-            except BrokerConnectionError as exc:
-                recovered = await self._recover_uncertain_order(client_order_id)
+            except (BrokerConnectionError, BrokerContractError) as exc:
+                recovered = self._pending_order_callback(intent)
                 if recovered is not None:
                     self._pending_intents = []
-                    self._persist_pending_intents()
                     self._cache_submitted_order(recovered)
+                    self._persist_pending_intents()
                     return self._order_result(recovered)
                 intent["state"] = "uncertain"
                 intent["updatedAt"] = self._now_utc().isoformat()
@@ -407,7 +414,6 @@ class ProjectXTopstepProviderAdapter(ProjectXTopstepReadOnlyAdapter):
                 self._persist_pending_intents()
                 raise
             self._pending_intents = []
-            self._persist_pending_intents()
             self._cache_submitted_order(
                 {
                     "id": order_id,
@@ -417,10 +423,13 @@ class ProjectXTopstepProviderAdapter(ProjectXTopstepReadOnlyAdapter):
                     "size": 1,
                     "fillVolume": 0,
                     "customTag": client_order_id,
+                    "side": payload["side"],
+                    "type": payload["type"],
                     "creationTimestamp": self._now_utc().isoformat(),
                     "updateTimestamp": self._now_utc().isoformat(),
                 }
             )
+            self._persist_pending_intents()
         return OrderResult(
             adapter_id=self.adapter_id,
             adapter_order_id=str(order_id),
@@ -496,6 +505,7 @@ class ProjectXTopstepProviderAdapter(ProjectXTopstepReadOnlyAdapter):
         return update
 
     async def _provider_preflight(self, request: FutureOrderRequest) -> None:
+        self._require_observed_position()
         self._assert_armed()
         await self.ensure_connected()
         self._validate_request_shape(request)
@@ -509,7 +519,7 @@ class ProjectXTopstepProviderAdapter(ProjectXTopstepReadOnlyAdapter):
             raise BrokerOrderError("New exposure is blocked near the Topstep close", code="market_close_entry_blocked")
         if abs(projected) > 1:
             raise BrokerOrderError("Provider mode position limit is 1 MNQ", code="position_limit_exceeded")
-        if self._orders:
+        if self._working_orders():
             raise BrokerOrderError("An open provider order already exists", code="provider_open_order_exists")
         if self._quote is None:
             raise BrokerOrderError("A current provider quote is required", code="provider_quote_required")
@@ -665,6 +675,12 @@ class ProjectXTopstepProviderAdapter(ProjectXTopstepReadOnlyAdapter):
         if actual != expected or not isinstance(intents, list):
             raise BrokerContractError("Persisted provider pending-intent state is invalid")
         self._pending_intents = [dict(item) for item in intents if isinstance(item, Mapping)]
+        saved = payload.get("orderReceipts", {})
+        if not isinstance(saved, dict) or not all(isinstance(item, dict) and item.get("id")
+                and item.get("customTag") == tag and item.get("contractId") == self._confirmed_contract_id
+                for tag, item in saved.items()):
+            raise BrokerContractError("Persisted ProjectX order receipts are invalid")
+        self._order_receipts = saved
 
     def _persist_pending_intents(self) -> None:
         self._write_state_file(
@@ -675,26 +691,41 @@ class ProjectXTopstepProviderAdapter(ProjectXTopstepReadOnlyAdapter):
                 "account": self._confirmed_account,
                 "contractId": self._confirmed_contract_id,
                 "intents": self._pending_intents,
+                "orderReceipts": self._order_receipts,
                 "updatedAt": self._now_utc().isoformat(),
             },
         )
 
-    async def _reconcile_pending_intents(self) -> None:
-        if not self._pending_intents:
-            return
-        unresolved: list[dict[str, Any]] = []
+    def _settle_pending_order_callbacks(self) -> None:
+        unresolved = []
         for intent in self._pending_intents:
-            client_order_id = str(intent.get("clientOrderId") or "")
-            recovered = await self._recover_uncertain_order(client_order_id)
-            if recovered is None:
+            result = self._pending_order_callback(intent)
+            if result is None:
                 unresolved.append(intent)
             else:
-                self._cache_submitted_order(recovered)
-        self._pending_intents = unresolved
-        self._persist_pending_intents()
+                self._cache_submitted_order(result)
+        if len(unresolved) != len(self._pending_intents):
+            self._pending_intents = unresolved
+            self._persist_pending_intents()
+
+    def _pending_order_callback(self, intent: Mapping[str, Any]) -> Mapping[str, Any] | None:
+        matches = [item for item in self._orders if item.get("customTag") == intent.get("clientOrderId")]
+        if len(matches) != 1:
+            return None
+        item = matches[0]
+        payload = intent["payload"]
+        if not all(item.get(key) == payload.get(key) for key in ("accountId", "contractId", "side", "size", "type")):
+            return None
+        if item.get("status") not in {1, 2, 3, 4, 5, 6}:
+            return None
+        return item
 
     def _cache_submitted_order(self, order: Mapping[str, Any]) -> None:
-        self._upsert_or_remove(self._orders, dict(order), remove=False)
+        tag = order["customTag"]
+        evidence = next((row for row in self._orders if row.get("id") == order.get("id")), order)
+        self._order_receipts[tag] = dict(evidence)
+        if not any(row.get("id") == order.get("id") for row in self._orders):
+            self._upsert_or_remove(self._orders, dict(order), remove=False)
 
     @staticmethod
     def _read_state_file(path: Path, label: str) -> dict[str, Any]:
@@ -716,24 +747,22 @@ class ProjectXTopstepProviderAdapter(ProjectXTopstepReadOnlyAdapter):
         )
         temporary.replace(path)
 
-    async def _find_order_by_client_id(self, client_order_id: str) -> Mapping[str, Any] | None:
-        rows = await self._client.orders(start=self._now_utc() - timedelta(hours=72))
-        matches = [item for item in rows if str(item.get("customTag") or "") == client_order_id]
+    def _find_order_by_client_id(self, client_order_id: str) -> Mapping[str, Any] | None:
+        matches = [item for item in self._orders if str(item.get("customTag") or "") == client_order_id
+                   and str(item.get("contractId") or "") == self._confirmed_contract_id]
         if len(matches) > 1:
             raise BrokerOrderError(
                 "Duplicate ProjectX orders share the same client_order_id",
                 code="provider_duplicate_order_detected",
             )
-        return matches[0] if matches else None
-
-    async def _recover_uncertain_order(self, client_order_id: str) -> Mapping[str, Any] | None:
-        try:
-            return await self._find_order_by_client_id(client_order_id)
-        except Exception:
-            return None
+        retained = self._order_receipts.get(client_order_id)
+        if matches and retained is not None and str(matches[0].get("id")) != str(retained.get("id")):
+            raise BrokerOrderError("ProjectX order callback conflicts with its retained receipt",
+                code="provider_duplicate_order_detected")
+        return matches[0] if matches else retained
 
     def _order_result(self, item: Mapping[str, Any]) -> OrderResult:
-        update = self._order_update(item, source="idempotency_reconciliation")
+        update = self._order_update(item, source="received_order_result")
         return OrderResult(
             adapter_id=self.adapter_id,
             adapter_order_id=str(item.get("id") or ""),

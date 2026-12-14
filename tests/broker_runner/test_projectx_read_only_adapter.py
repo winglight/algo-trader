@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any, Mapping
 
 import pytest
@@ -24,10 +25,8 @@ class FakeRealtimeConnection:
         self.closes += 1
 
 
-def provider_responses() -> dict[str, list[Any]]:
-    responses = base_responses()
-    responses.update(
-        {
+def archived_result_examples() -> dict[str, list[Any]]:
+    return {
             "/api/Position/searchOpen": [
                 success(
                     positions=[
@@ -82,12 +81,10 @@ def provider_responses() -> dict[str, list[Any]]:
                 )
             ],
         }
-    )
-    return responses
 
 
 def build_adapter() -> tuple[ProjectXTopstepReadOnlyAdapter, FakeTransport, FakeRealtimeConnection]:
-    transport = FakeTransport(provider_responses())
+    transport = FakeTransport(base_responses())
     client = ProjectXGatewayClient(client_settings(), transport=transport)
     realtime = FakeRealtimeConnection()
     adapter = ProjectXTopstepReadOnlyAdapter(
@@ -98,30 +95,45 @@ def build_adapter() -> tuple[ProjectXTopstepReadOnlyAdapter, FakeTransport, Fake
     return adapter, transport, realtime
 
 
+async def push_result_examples(adapter):
+    examples = archived_result_examples()
+    for target, path, collection in (
+        ("GatewayUserPosition", "/api/Position/searchOpen", "positions"),
+        ("GatewayUserOrder", "/api/Order/searchOpen", "orders"),
+        ("GatewayUserTrade", "/api/Trade/search", "trades"),
+    ):
+        await adapter._handle_realtime_event(target, examples[path][0][collection])
+
+
+def assert_no_result_queries(transport):
+    assert {call["path"] for call in transport.calls}.isdisjoint({
+        "/api/Position/searchOpen", "/api/Order/searchOpen", "/api/Order/search", "/api/Trade/search",
+    })
+
+
 @pytest.mark.asyncio
-async def test_read_only_start_reconciles_provider_snapshots_without_local_orders() -> None:
+async def test_read_only_start_consumes_callbacks_without_downloading_results() -> None:
     adapter, transport, realtime = build_adapter()
-
     await adapter.start()
-    report = adapter.read_only_report()
-    positions = await adapter.get_positions()
-    orders = await adapter.request_open_orders()
-
+    empty = adapter.read_only_report()
     assert adapter.connection_state_snapshot().connected is True
     assert realtime.starts == 1
-    assert report["localSimulatedOrderCount"] == 0
-    assert report["reconciliationSequence"] == 1
-    assert positions[0].symbol == "MNQ"
-    assert positions[0].position == 2
+    assert empty["localSimulatedOrderCount"] == 0
+    assert empty["resultSource"] == "projectx_user_hub"
+    assert not empty["ordersComplete"] and not empty["positionsComplete"] and not empty["executionsComplete"]
+    assert await adapter.get_positions() == []
+    assert await adapter.get_account_pnl() == {"RealizedPnL": None, "UnrealizedPnL": None}
+    await push_result_examples(adapter)
+    positions = await adapter.get_positions()
+    orders = await adapter.request_open_orders()
+    assert positions[0].symbol == "MNQ" and positions[0].position == 2
     assert orders[0].adapter_order_id == "11"
+    assert orders[0].message["source"] == "user_hub"
     assert orders[0].adapter_metadata["native"]["executionMode"] == "read_only"
-    assert {call["path"] for call in transport.calls} >= {
-        "/api/Account/search",
-        "/api/Contract/available",
-        "/api/Position/searchOpen",
-        "/api/Order/searchOpen",
-        "/api/Trade/search",
-    }
+    assert len(await adapter.request_executions(datetime(2026, 7, 21, tzinfo=UTC))) == 1
+    assert await adapter.request_completed_orders() == []
+    assert {call["path"] for call in transport.calls} >= {"/api/Account/search", "/api/Contract/available"}
+    assert_no_result_queries(transport)
     await adapter.close()
 
 
@@ -211,64 +223,53 @@ async def test_read_only_user_and_market_events_update_cache_and_handlers() -> N
 
 
 @pytest.mark.asyncio
-async def test_read_only_reconnect_reconciles_before_resubscribe() -> None:
-    responses = provider_responses()
-    for path in ("/api/Position/searchOpen", "/api/Order/searchOpen", "/api/Trade/search"):
-        responses[path].append(responses[path][0])
-    responses["/api/Auth/loginKey"].append(success(token="jwt-token-2"))
-    transport = FakeTransport(responses)
-    client = ProjectXGatewayClient(client_settings(), transport=transport)
-    realtime = FakeRealtimeConnection()
-    adapter = ProjectXTopstepReadOnlyAdapter(
-        {**client_settings(), "execution_mode": "read_only"},
-        client=client,
-        realtime_connections=[realtime],
-    )
-    resubscribed_at: list[int] = []
+async def test_read_only_reconnect_discards_previous_connection_observations() -> None:
+    adapter, transport, realtime = build_adapter()
+    transport.responses["/api/Auth/loginKey"].append(success(token="jwt-token-2"))
+    resubscribed = []
 
     async def resubscribe() -> None:
-        resubscribed_at.append(adapter.read_only_report()["reconciliationSequence"])
+        resubscribed.append(adapter.read_only_report()["positions"])
 
     adapter.add_resub_task(resubscribe)
     await adapter.start()
+    await push_result_examples(adapter)
+    assert len(await adapter.get_positions()) == 1
     await adapter.reconnect(reason="test_disconnect")
-
-    assert adapter.read_only_report()["reconciliationSequence"] == 2
     assert realtime.starts == 2
-    assert resubscribed_at == [2]
+    assert resubscribed == [[]]
+    assert await adapter.get_positions() == []
+    assert await adapter.request_open_orders() == []
+    assert await adapter.request_executions(datetime(2026, 7, 21, tzinfo=UTC)) == []
+    assert_no_result_queries(transport)
     await adapter.close()
 
 
 @pytest.mark.asyncio
-async def test_reconciliation_reports_full_snapshot_divergence() -> None:
-    responses = provider_responses()
-    responses["/api/Position/searchOpen"].append(success(positions=[]))
-    responses["/api/Order/searchOpen"].append(success(orders=[]))
-    responses["/api/Trade/search"].append(success(trades=[]))
-    transport = FakeTransport(responses)
-    client = ProjectXGatewayClient(client_settings(), transport=transport)
-    adapter = ProjectXTopstepReadOnlyAdapter(
-        {**client_settings(), "execution_mode": "read_only"},
-        client=client,
-        realtime_connections=[FakeRealtimeConnection()],
-    )
+async def test_read_only_keeps_terminal_callbacks_without_reopening_on_late_events() -> None:
+    adapter, transport, _ = build_adapter()
     await adapter.start()
-
-    await adapter._reconcile(reason="periodic")
-
-    latest = adapter.read_only_report()["reconciliationHistory"][-1]
-    assert latest["differenceCount"] == 3
-    assert latest["unexplainedDifferenceCount"] == 3
-    assert {item["field"] for item in latest["differences"]} == {
-        "positions", "openOrders", "trades"
-    }
-    assert adapter.read_only_report()["reconciliationHealthy"] is False
+    await push_result_examples(adapter)
+    (working,) = adapter.read_only_report()["openOrders"]
+    completed = {**working, "status":2, "updateTimestamp":"2026-07-21T15:00:00Z"}
+    await adapter._handle_realtime_event("GatewayUserOrder", [completed])
+    await adapter._handle_realtime_event("GatewayUserOrder", [working])
+    assert await adapter.request_open_orders() == []
+    (terminal,) = await adapter.request_completed_orders()
+    assert terminal.adapter_order_id == "11" and terminal.status == "Filled"
+    (trade,) = adapter.read_only_report()["recentTrades"]
+    await adapter._handle_realtime_event("GatewayUserTrade", [{**trade, "voided": True}])
+    await adapter._handle_realtime_event("GatewayUserTrade", [trade])
+    assert await adapter.request_executions(datetime(2026, 7, 21, tzinfo=UTC)) == []
+    await adapter._handle_stream_state("user", "disconnected")
+    assert adapter.read_only_report()["recentTrades"] == []
+    assert_no_result_queries(transport)
     await adapter.close()
 
 
 @pytest.mark.asyncio
 async def test_realtime_trade_builds_completed_bar_after_history_seed() -> None:
-    responses = provider_responses()
+    responses = base_responses()
     responses["/api/History/retrieveBars"] = [
         success(bars=[{"t": "2026-07-21T14:59:00Z", "o": 21990, "h": 21995,
                        "l": 21989, "c": 21994, "v": 10}])
@@ -315,17 +316,16 @@ def test_read_only_manifest_exposes_mode_without_credentials() -> None:
 
 
 @pytest.mark.asyncio
-async def test_idle_adapter_does_not_repeat_rest_reconciliation_or_authentication() -> None:
+async def test_idle_adapter_does_not_query_results_or_repeat_authentication() -> None:
     import asyncio
     adapter, transport, realtime = build_adapter()
     await adapter.start()
     try:
         calls = dict(adapter._client.call_counts)
-        sequence = adapter._reconcile_sequence
         for _ in range(30):
             await asyncio.sleep(0)
         assert dict(adapter._client.call_counts) == calls
-        assert adapter._reconcile_sequence == sequence == 1
+        assert_no_result_queries(transport)
         assert not hasattr(adapter, '_reconciliation_task')
         original_task = adapter._token_refresh_task
         adapter._ensure_token_refresh()
