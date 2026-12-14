@@ -65,7 +65,11 @@ class CashReflectionRepository(CashControlRepository):
                 {"key": key, "order": order_id})
             if stored:
                 previous = await self._proof(session, stored)
-                require(previous.query.context == target, "EXECUTION_TARGET_CHANGED", "Reflection belongs to another context.")
+                prior_state, state = previous.native_evidence.state, native.state
+                require(previous.native_evidence.command.original == command.original and
+                        (prior_state.broker_order_id, prior_state.status, prior_state.filled_quantity) ==
+                        (state.broker_order_id, state.status, state.filled_quantity),
+                        "EXPOSURE_TERMINAL_INVALID", "Native callback contradicts the retained reflection.")
                 return previous.query
             fills = await self._fills(session, command)
             identity = digest(dict(native=native.model_dump(mode="json"), fills=[item.model_dump(mode="json") for item in fills]))
@@ -101,7 +105,8 @@ class CashReflectionRepository(CashControlRepository):
             receipt = Reservation.model_validate(strict_json_loads(stored["receipt"]))
             original = await self._original(session, evidence.native_evidence.command)
             require(digest(receipt.model_dump(mode="json")) == stored["receipt_hash"] and receipt.status == "REFLECTED"
-                    and receipt.execution_target == target and receipt.reservation_id == evidence.query.reservation_id
+                    and receipt.execution_target == evidence.native_evidence.command.original.context
+                    and receipt.reservation_id == evidence.query.reservation_id
                     and receipt.bound_legacy_order_id == str(order_id) and receipt.bound_order_group_id is None
                     and receipt.remaining_bp_cash in {"0", receipt.held_bp_cash} and receipt.claim_hash == original["receipt"].claim_hash
                     and receipt.held_risk_cash == original["receipt"].held_risk_cash,
@@ -116,7 +121,7 @@ class CashReflectionRepository(CashControlRepository):
                 {"key": account_key(query.context), "order": query.order_id})
             evidence = await self._proof(session, stored)
             original = await self._original(session, evidence.native_evidence.command)
-            require(evidence.query == query and receipt.execution_target == query.context and
+            require(evidence.query == query and receipt.execution_target == evidence.native_evidence.command.original.context and
                     receipt.reservation_id == query.reservation_id and receipt.status == "REFLECTED" and
                     receipt.bound_legacy_order_id == str(query.order_id) and receipt.bound_order_group_id is None and
                     receipt.claim_hash == original["receipt"].claim_hash and receipt.remaining_bp_cash in {"0", receipt.held_bp_cash} and

@@ -59,14 +59,18 @@ async def verify_delivery_settlement(session, target, stored):
     from .stock_control import CashControlRepository
     from ati_shared_sdk.common.options.stock_control import StockControlEvidence
     allocation = DeliveryCloseRepository.allocation(stored)
+    require(account_key(allocation.context) == account_key(target), 'DELIVERY_CLOSE_INVALID',
+            'Delivery settlement belongs to another financial account.')
     reflections = CashReflectionRepository(ExposureDispatchRepository(None))
     params = {'key': account_key(target), 'order': allocation.order_id}
     retained = await row(session, 'SELECT * FROM order_cash_reflection WHERE account_key=:key AND order_id=:order', params)
     if retained is not None and retained['receipt'] is not None:
         evidence = await reflections._proof(session, retained)
+        command = evidence.native_evidence.command.original
         receipt = Reservation.model_validate(strict_json_loads(retained['receipt']))
         require(digest(receipt.model_dump(mode='json')) == retained['receipt_hash'] and receipt.status == 'REFLECTED'
-                and receipt.execution_target == target and receipt.bound_legacy_order_id == str(allocation.order_id)
+                and receipt.execution_target == command.context == allocation.context
+                and receipt.bound_legacy_order_id == str(allocation.order_id)
                 and receipt.bound_order_group_id is None and receipt.reservation_id == evidence.query.reservation_id
                 and receipt.claim_hash == evidence.native_evidence.command.original.intent.claim_hash
                 and evidence.query.evidence_ref == stored['terminal_ref']
@@ -80,7 +84,11 @@ async def verify_delivery_settlement(session, target, stored):
     require(terminal is not None and stored['consumed_quantity'] == 0, 'DELIVERY_CLOSE_INVALID', 'Zero-consumption release needs native terminal proof.')
     evidence = StockControlEvidence.model_validate(strict_json_loads(terminal['evidence_payload'])).require_zero_terminal()
     original = await CashControlRepository(ExposureDispatchRepository(None))._original(session, evidence.command)
-    require(evidence.evidence_hash == stored['terminal_ref'] and original.get('settlement') is not None,
+    require(evidence.evidence_hash == stored['terminal_ref'] == original.get('terminal_evidence_ref')
+            and original.get('settlement') is not None and evidence.command.original.context == allocation.context
+            and evidence.command.original.intent.order_id == allocation.order_id
+            and evidence.command.original.intent.order_payload_hash == allocation.order_payload_hash
+            and evidence.state.query.side == allocation.side,
             'DELIVERY_CLOSE_INVALID', 'Delivery release differs from its retained Risk terminal receipt.')
     await CashControlRepository(ExposureDispatchRepository(None))._no_fills(session, allocation.order_id)
 
@@ -224,7 +232,9 @@ class DeliveryCloseRepository:
             require(stored['terminal_ref'] == evidence_ref and stored['consumed_quantity'] == filled,
                     'DELIVERY_CLOSE_INVALID', 'Delivery settlement cannot change its retained executions.')
             return
-        await self._proof(session, CashReductionQuery(context=target, reduction_ref=allocation.reduction_ref))
+        require(account_key(allocation.context) == account_key(target), 'DELIVERY_CLOSE_INVALID',
+                'Terminal delivery exit belongs to another financial account.')
+        await self._proof(session, CashReductionQuery(context=allocation.context, reduction_ref=allocation.reduction_ref))
         await session.execute('''UPDATE order_delivery_close SET phase='SETTLED',reserved_quantity=0,
             consumed_quantity=:filled,terminal_ref=:ref,updated_at=UTC_TIMESTAMP(6) WHERE account_key=:key AND order_id=:order''',
             {'key': account_key(target), 'order': order_id, 'filled': filled, 'ref': evidence_ref})

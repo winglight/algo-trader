@@ -61,7 +61,7 @@ class CashFlatRepository(CashReductionRepository):
             await lock_account(session, proof.query.context)
             current = await self._flat(session, proof.query)
             require(current.evidence_ref == proof.evidence_ref and receipt.status == "RELEASED"
-                    and receipt.execution_target == proof.query.context
+                    and receipt.execution_target == proof.entry.native_evidence.command.original.context
                     and receipt.reservation_id == proof.entry.query.reservation_id
                     and receipt.claim_hash == proof.entry.native_evidence.command.original.intent.claim_hash
                     and receipt.bound_legacy_order_id == str(proof.query.entry_order_id)

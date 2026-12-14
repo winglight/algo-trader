@@ -11,6 +11,7 @@ router = APIRouter(prefix="/internal/exposure/v1/orders", tags=["order-dispatch"
 
 async def cash_control(request, *, terminal, reflection=False):
     from ati_shared_sdk.common.options.stock_control import StockControlCommand, StockTerminalQuery
+    from ..options_lease_service import current_execution_target
     from ..stock_control import CashControlRepository
     auth = getattr(request.app.state, "options_service_auth", None)
     require(auth is not None, "SERVICE_AUTH_UNCONFIGURED", "Explicit service authentication is required.")
@@ -23,14 +24,17 @@ async def cash_control(request, *, terminal, reflection=False):
     dispatch = getattr(request.app.state, "exposure_dispatch_repository", None)
     guard = getattr(request.app.state, "exposure_dispatch_guard", None)
     require(dispatch is not None and guard is not None, "CASH_CONTROL_UNAVAILABLE", "Cash control and connection guard are required.")
-    await guard.guard(command.context)
+    # Terminal proofs are immutable local records. The active connection still
+    # has to match the financial account and profile while the proof is read.
+    active = await current_execution_target(guard, command.context) if terminal else command.context
+    await guard.guard(active)
     repository = CashControlRepository(dispatch)
     if reflection:
         from ..stock_reflection import CashReflectionRepository
         result = await CashReflectionRepository(dispatch).reflection(command)
     else:
         result = await (repository.terminal(command) if terminal else repository.authorize(command))
-    await guard.guard(command.context)
+    await guard.guard(active)
     return result
 
 

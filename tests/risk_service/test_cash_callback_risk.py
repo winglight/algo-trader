@@ -29,7 +29,7 @@ TARGET = ExecutionTarget(broker="ALPACA", environment="PAPER", account_id="fixtu
                          profile_id="fixture-profile", expected_generation=1)
 
 
-def reflection(order_id, side):
+def reflection(order_id, side, observed_target=TARGET):
     original = StockDispatchCommand(intent=ExposureSendIntent(context=TARGET, order_id=order_id,
         command_id=f"send-{order_id}", reservation_id=f"reservation-{order_id}", reservation_version=1,
         order_payload_hash=digest(f"order-{order_id}"), claim_hash=digest(f"claim-{order_id}"),
@@ -37,7 +37,7 @@ def reflection(order_id, side):
         stock=StockDispatchPayload(symbol="SPY", side=side, quantity="1", order_type="LMT",
             limit_price="20", client_order_id=f"client-{order_id}",
             position_effect="OPEN" if side == "BUY" else "CLOSE"))
-    command = StockControlCommand(context=TARGET, command_id=f"read-{order_id}", original=original,
+    command = StockControlCommand(context=observed_target, command_id=f"read-{order_id}", original=original,
         instrument_id="ALPACA:spy", broker_order_id=f"native-{order_id}",
         expires_at=utc_string(NOW + timedelta(seconds=30)))
     state = CashOrderState(query=command.native_query(),
@@ -46,7 +46,7 @@ def reflection(order_id, side):
     native = StockControlEvidence(command=command, native=asdict(state), recorded_at=utc_string(NOW))
     fills = [StockExecutionEvidence(fill_id=order_id, broker_execution_id=f"execution-{order_id}",
                                     quantity="1", price="20", currency="USD")]
-    return StockReflectionEvidence(query=StockTerminalQuery(context=TARGET, order_id=order_id,
+    return StockReflectionEvidence(query=StockTerminalQuery(context=observed_target, order_id=order_id,
         reservation_id=original.intent.reservation_id,
         evidence_ref=digest(dict(native=native.model_dump(mode="json"),
                                  fills=[item.model_dump(mode="json") for item in fills]))),
@@ -119,14 +119,16 @@ def test_missing_retained_entry_proof_leaves_reservation_untouched():
 
 
 @pytest.mark.parametrize("close_status", ["COMMITTED", "REFLECTED"])
-def test_flat_release_requires_settled_owned_close_without_account_reads(close_status):
+@pytest.mark.parametrize("generation", [1, 2])
+def test_flat_release_requires_settled_owned_close_without_account_reads(close_status, generation):
     async def scenario():
-        entry, closing = reflection(1, "BUY"), reflection(2, "SELL")
+        current = TARGET.model_copy(update={"expected_generation": generation})
+        entry, closing = reflection(1, "BUY"), reflection(2, "SELL", current)
         allocation = CashReductionAllocation(context=TARGET, order_id=closing.query.order_id,
             order_payload_hash=closing.order_payload_hash, instrument_id="ALPACA:spy", symbol="SPY",
             owner_domain="LEGACY", owner_id="strategy", lots=[CashCloseLot(entry_order_id=1,
                 fill_id=1, quantity="1", entry_reflection_ref=entry.query.evidence_ref)])
-        flat = CashFlatEvidence(query=CashFlatQuery(context=TARGET, entry_order_id=1), entry=entry,
+        flat = CashFlatEvidence(query=CashFlatQuery(context=current, entry_order_id=1), entry=entry,
             settlements=[CashCloseSettlement(allocation=allocation, closing=closing)], checked_at=utc_string(NOW))
         service, repository, row = service_for(entry, status="REFLECTED")
         service.terminal_orders.cash_flat.return_value = flat
@@ -142,7 +144,7 @@ def test_flat_release_requires_settled_owned_close_without_account_reads(close_s
             close_row | dict(status="RELEASED", remaining_bp_cash="0"),
             row | dict(status="RELEASED", remaining_bp_cash="0"),
         ]
-        request = ExposureRelease(context=TARGET, command_id="release-flat", expected_version=2,
+        request = ExposureRelease(context=current, command_id="release-flat", expected_version=2,
                                   reason="OWNED_CASH_FLAT", orders_evidence_ref=flat.evidence_ref)
         if close_status == "COMMITTED":
             with pytest.raises(OptionDomainError, match="CASH_OWNERSHIP_INVALID"):

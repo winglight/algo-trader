@@ -123,7 +123,7 @@ class CashControlRepository:
         async with self.sessions() as session:
             await lock_account(session, command.context)
             original = await self._original(session, command)
-            require(receipt.execution_target == command.context and receipt.reservation_id == original["reservation_id"]
+            require(receipt.execution_target == command.original.context and receipt.reservation_id == original["reservation_id"]
                     and receipt.claim_hash == original["receipt"].claim_hash and receipt.status == "RELEASED"
                     and receipt.bound_legacy_order_id == str(command.original.intent.order_id)
                     and receipt.bound_order_group_id is None and decimal_value(receipt.remaining_bp_cash) == 0,
@@ -183,7 +183,7 @@ async def settle_admitted(admission, order_id, runner, *, cancel=False, target=N
         query = await reflection.prepare_reflection(evidence)
         reservation = await admission.risk.get(query.reservation_id, target)
         if reservation.status != "REFLECTED":
-            reservation = await admission.risk.reflect(query.reservation_id, ExposureReflect(context=target,
+            reservation = await admission.risk.reflect(query.reservation_id, ExposureReflect(context=query.context,
                 command_id="cash-reflect-" + digest([query.reservation_id, query.evidence_ref]),
                 expected_version=reservation.resource_version, orders_evidence_ref=query.evidence_ref))
         await reflection.complete_reflection(query, reservation)

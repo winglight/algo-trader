@@ -163,6 +163,13 @@ async def delivery_exit_main_flow(fixture):
                 assert projected.exit_cashflow == Decimal(event.cash_delta) + direction * 2000
                 assert projected.stock_fill_count == 1 and len(financial.delivery_exits[0].executions) == 1
                 assert projected.fees_cash is None and projected.net_cashflow is None
+                reconnected = target.model_copy(update={'expected_generation': target.expected_generation + 1})
+                after_reconnect = await lifecycle.delivery_lots(query.model_copy(update={'context': reconnected}))
+                assert after_reconnect.items == [after]
+                reconnect_proof = await orders.research_snapshot(financial_query.model_copy(update={'context': reconnected}))
+                assert reconnect_proof.delivery_exits == financial.delivery_exits
+                assert reconnect_proof.delivery_exits[0].request.context == target
+                assert project_round_cashflows(reconnect_proof).delivery_flat
                 # The existing native commission update is retained before
                 # legacy rounding and revises this same execution, not its qty.
                 from ati_shared_sdk.common.trade_update import TradeUpdate

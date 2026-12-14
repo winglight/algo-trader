@@ -139,7 +139,11 @@ class CashReductionRepository:
         if stored["phase"] == "SETTLED":
             require(stored["terminal_ref"] == evidence_ref, "CASH_OWNERSHIP_INVALID", "Closing settlement cannot change.")
             return
-        await self._proof(session, CashReductionQuery(context=target, reduction_ref=allocation.reduction_ref))
+        # Validate the retained allocation in its original execution context.
+        # The terminal callback may have arrived on a later connection.
+        require(account_key(allocation.context) == account_key(target),
+                "CASH_OWNERSHIP_INVALID", "Terminal close belongs to another financial account.")
+        await self._proof(session, CashReductionQuery(context=allocation.context, reduction_ref=allocation.reduction_ref))
         remaining = filled
         for lot in allocation.lots:
             take = min(remaining, decimal_value(lot.quantity))
