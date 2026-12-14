@@ -13,7 +13,7 @@ from ati_shared_sdk.common.options.canonical import canonical_bytes
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.http_errors import option_error_response
 from ati_shared_sdk.common.options.models import ExecutionTarget
-from ati_shared_sdk.common.options.orders_control import WriterLease, WriterLeaseClaim
+from ati_shared_sdk.common.options.orders_control import WriterLease, WriterLeaseClaim, WriterLeaseRenew
 from ati_shared_sdk.common.options.service_auth import OptionServiceAuth
 from src.orders.options_lease_service import OptionWriterLeaseService, RunnerOptionContextGuard
 from src.orders.routes.options_leases import router
@@ -118,6 +118,27 @@ def test_connection_change_after_commit_rejects_receipt_and_keeps_command_identi
             assert response.status_code == 409
             repo.claim.assert_awaited_once_with("session", CLAIM)
     asyncio.run(scenario())
+
+
+@pytest.mark.asyncio
+async def test_existing_writer_control_uses_orders_fence_during_runner_timeout():
+    app, repo, guard = make_app()
+    guard.guard.side_effect = OptionDomainError('BROKER_OPTIONS_TRANSPORT_UNAVAILABLE', 'Runner timed out', status=503)
+    repo.emergency_status = AsyncMock(return_value=None)
+    repo.claim.return_value = RECEIPT.model_copy(update={'guardian_epoch': 2})
+    reclaim = CLAIM.model_copy(update={'expected_epoch': 1, 'command_id': 'recover'})
+    renew = WriterLeaseRenew(context=TARGET, guardian_instance_id='guardian', guardian_epoch=1, command_id='renew')
+    headers = {'Authorization': 'Bearer ' + TOKENS['risk']}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://orders') as client:
+        status = await client.post(PREFIX + '/emergency-status', json={'context': TARGET.model_dump()}, headers=headers)
+        assert status.status_code == 200 and status.json() is None
+        restored = await client.post(PREFIX + '/claim', json=reclaim.model_dump(), headers=headers)
+        assert restored.status_code == 200 and restored.json()['guardian_epoch'] == 2
+        assert (await client.post(PREFIX + '/renew', json=renew.model_dump(), headers=headers)).status_code == 200
+        guard.guard.assert_not_awaited()
+        repo.emergency_status.assert_awaited_once_with(TARGET, 'session')
+        repo.claim.assert_awaited_once_with('session', reclaim)
+        repo.renew.assert_awaited_once_with('session', renew)
 
 
 def test_runner_guard_converts_exact_scope_and_has_no_default_account():

@@ -93,6 +93,4 @@ async def emergency_close(session_id: str, request: Request):
 async def emergency_status(session_id: str, request: Request):
     query = await parse(request, OptionRecoveryQuery)
     require(not request.query_params, "WRITER_REQUEST_INVALID", "Emergency status accepts no query overrides.")
-    writer = service(request)
-    await writer._guard(query.context)
-    return await writer.repository.emergency_status(query.context, session_id)
+    return await service(request).repository.emergency_status(query.context, session_id)

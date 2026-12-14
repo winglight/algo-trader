@@ -59,7 +59,8 @@ async def test_retained_successor_expires_during_permit_check_then_obeys_orders_
     async def expires_at_check(*args):
         clock[0] += timedelta(seconds=2)
         raise OptionDomainError('CLOSE_PERMIT_EXPIRED', 'Expired under the Risk lock')
-    proof, replacement = object(), object()
+    proof = object()
+    replacement = N(order_group=N(order_group_id='replacement', intent_id='user-close', execution_target=target))
     async def retire(received, **kwargs):
         assert received is proof and current.close_authorization is retained
         current.close_authorization = None

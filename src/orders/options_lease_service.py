@@ -1,4 +1,4 @@
-"""Authenticated lease orchestration with an explicit Runner context guard."""
+"""Orders-owned writer leases and Runner context checks for financial actions."""
 
 import asyncio
 from typing import Protocol
@@ -68,16 +68,19 @@ class OptionWriterLeaseService:
         await current_execution_target(self.guard, target)
 
     async def claim(self, session_id: str, request: WriterLeaseClaim):
+        if request.expected_epoch:
+            # A positive expected epoch can only reclaim an existing lease.
+            # Orders fences the account, profile, epoch and emergency owner in
+            # one transaction. Broker checks still apply to group admission
+            # and dispatch, where the lease alone cannot authorize an order.
+            return await self.repository.claim(session_id, request)
         await self._guard(request.context)
         receipt = await self.repository.claim(session_id, request)
         await self._guard(request.context)
         return receipt
 
     async def renew(self, session_id: str, request: WriterLeaseRenew):
-        await self._guard(request.context)
-        receipt = await self.repository.renew(session_id, request)
-        await self._guard(request.context)
-        return receipt
+        return await self.repository.renew(session_id, request)
 
     async def get(self, session_id: str, target: ExecutionTarget):
         # This is Orders' retained lease, not permission to send to a broker.

@@ -542,7 +542,8 @@ class GuardianRuntime:
                         or current.session.guardian_owner != state.guardian_owner):
                     self.enqueue(identity, observe=True)
             except OptionDomainError as exc:
-                if exc.code in {'ORDERS_CONTROL_TRANSPORT_UNAVAILABLE', 'WRITER_LEASE_EXPIRED'}:
+                if exc.code in {'ORDERS_CONTROL_TRANSPORT_UNAVAILABLE', 'BROKER_OPTIONS_TRANSPORT_UNAVAILABLE',
+                                'WRITER_LEASE_EXPIRED', 'WRITER_FENCED'}:
                     self.retry_expired_writer(identity, state)
                 await self.failure(identity, exc.code, attempted_state=state)
             except (ConnectionError, TimeoutError):
