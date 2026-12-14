@@ -2,11 +2,13 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from zoneinfo import ZoneInfo
 
 import pytest
 
+from ati_shared_sdk.common.change_workers import notifying_sessions
+from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import canonical_bytes, utc_string
 from ati_shared_sdk.common.options.confirmed_open import ConfirmedOptionOpen
 from ati_shared_sdk.common.options.errors import OptionDomainError
@@ -163,8 +165,15 @@ def test_confirmed_open_replace(case):
                 assert await finish() == waiting
                 assert len((await observe(scope)).groups) == 1
                 assert admitted == []
-                await inbox.stage(target, delayed["receipt_id"], fact)
-                assert (await inbox.apply(target, delayed["receipt_id"]))["processing_state"] == "APPLIED"
+                signals = Mock()
+                notifying_inbox = OptionEventInbox(notifying_sessions(sessions, signals))
+                await notifying_inbox.stage(target, delayed["receipt_id"], fact)
+                signals.notify.assert_not_called()
+                cleared = await notifying_inbox.apply(target, delayed["receipt_id"])
+                assert cleared["processing_state"] == "APPLIED" and cleared["result_ref"]["duplicate_status"]
+                signals.notify.assert_called_once_with("orders.options.facts", account_key(target))
+                assert await notifying_inbox.apply(target, delayed["receipt_id"]) == cleared
+                signals.notify.assert_called_once()
             result = await finish()
             if case in {"abandoned","fully_filled","unbalanced"}:
                 assert result.status == "SUPERSEDED"

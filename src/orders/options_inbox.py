@@ -9,6 +9,7 @@ import logging
 from hashlib import sha256
 from uuid import uuid4
 
+from ati_shared_sdk.common.change_workers import notify_committed
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, utc_datetime
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
@@ -253,6 +254,9 @@ class OptionEventInbox:
                 await session.execute("""UPDATE option_order_raw_inbox SET processing_state='APPLIED',reason=NULL,
                     result_ref=:result,applied_at=UTC_TIMESTAMP(6) WHERE receipt_id=:id""",
                     {"id": receipt_id, "result": canonical_bytes(result).decode()})
+                # Clearing a pending receipt changes the account's dispatch
+                # readiness even if the native fact was already projected.
+                notify_committed(session, 'orders.options.facts', account['account_key'])
                 return self._view(await self._receipt(session, target, receipt_id))
         except _PendingFact as exc:
             # Roll back every component (including links and provisional effect
