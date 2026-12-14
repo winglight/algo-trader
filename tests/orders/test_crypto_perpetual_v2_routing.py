@@ -468,3 +468,24 @@ def test_perpetual_rejects_native_params_and_implicit_asset() -> None:
         service._validate_crypto_perpetual_submission(
             submission, order_type=OrderType.LIMIT, tif="GTC"
         )
+
+
+@pytest.mark.asyncio
+async def test_perpetual_admission_does_not_read_undeclared_funding_history() -> None:
+    from copy import deepcopy
+
+    class CallbackOnlyClient(_Client):
+        def manifest(self):
+            manifest = deepcopy(super().manifest())
+            manifest["capabilities"]["native"]["perpetualPolicy"]["fundingLedgerCoverage"] = "unavailable"
+            return manifest
+
+        async def funding_ledger_v1(self, execution_target_id=None):
+            raise AssertionError("Funding history must not be requested")
+
+    prepared = await CallbackOnlyClient().prepare_perpetual_order({
+        "instrumentId": INSTRUMENT_ID, "quantityDecimal": "1",
+        "side": "BUY", "reduceOnly": False,
+    })
+
+    assert prepared == {"fundingEntries": [], "fundingLedgerCoverage": "unavailable"}

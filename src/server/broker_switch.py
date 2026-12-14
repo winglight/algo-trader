@@ -115,7 +115,9 @@ def build_perpetual_safety_summary(
         "marginMode": str(policy.get("marginMode") or "UNKNOWN"),
         "leverageDecimal": str(policy.get("fixedLeverage") or ""),
         "readiness": str(context.get("state") or "unavailable"),
-        "reconciliationReady": context.get("reconciliationReady") is True,
+        "reconciliationReady": context.get(
+            "privateObservationsReady", context.get("reconciliationReady")
+        ) is True,
         "markAgeSeconds": ages["mark"],
         "indexAgeSeconds": ages["index"],
         "fundingAgeSeconds": ages["funding"],

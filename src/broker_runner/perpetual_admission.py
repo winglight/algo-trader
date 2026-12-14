@@ -11,12 +11,15 @@ from ati_shared_sdk.common.schemas import (FundingLedgerEntryV1, InstrumentRefV1
 
 async def prepare_perpetual_order(client, request, target):
     instrument_id, quantity_decimal = request.instrument_id, request.quantity_decimal
-    required_methods = (
-        "market_metadata_v2",
-        "market_data_objects_v1",
-        "position_risk_v1",
-        "funding_ledger_v1",
+    native = dataclass_to_payload(client.manifest()).get("capabilities", {}).get("native", {})
+    perpetual_policy = native.get("perpetualPolicy") if isinstance(native, Mapping) else None
+    ledger_unavailable = (
+        isinstance(perpetual_policy, Mapping)
+        and perpetual_policy.get("fundingLedgerCoverage") == "unavailable"
     )
+    required_methods = ("market_metadata_v2", "market_data_objects_v1", "position_risk_v1")
+    if not ledger_unavailable:
+        required_methods += ("funding_ledger_v1",)
     if any(not callable(getattr(client, name, None)) for name in required_methods):
         raise BrokerError(
             "Perpetual risk inputs are unavailable from Broker Runner"
@@ -27,7 +30,7 @@ async def prepare_perpetual_order(client, request, target):
             "okx-perpetual-demo-market-1"
         )
         risk_rows = await client.position_risk_v1(target)
-        funding_rows = await client.funding_ledger_v1(target)
+        funding_rows = [] if ledger_unavailable else await client.funding_ledger_v1(target)
         funding_entries = [
             FundingLedgerEntryV1.model_validate(row) for row in funding_rows
         ]
@@ -89,14 +92,6 @@ async def prepare_perpetual_order(client, request, target):
             None,
         )
         current_contracts = position_risk.signed_contracts_decimal if position_risk is not None else "0"
-        native = (
-            dataclass_to_payload(client.manifest()).get("capabilities", {}).get(
-                "native", {}
-            )
-        )
-        perpetual_policy = (
-            native.get("perpetualPolicy") if isinstance(native, Mapping) else None
-        )
         mode_matches = (
             isinstance(perpetual_policy, Mapping)
             and perpetual_policy.get("positionMode") == "ONE_WAY"
@@ -146,4 +141,7 @@ async def prepare_perpetual_order(client, request, target):
             + ", ".join(decision.reasons)
         )
 
-    return {"fundingEntries": [item.model_dump(by_alias=True, mode="json") for item in funding_entries]}
+    return {
+        "fundingEntries": [item.model_dump(by_alias=True, mode="json") for item in funding_entries],
+        "fundingLedgerCoverage": "unavailable" if ledger_unavailable else "broker_observed",
+    }
