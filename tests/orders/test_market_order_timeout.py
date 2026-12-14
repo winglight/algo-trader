@@ -36,9 +36,6 @@ async def test_market_order_timeout_cancels_without_waiting_for_broker_identifie
     )
     cancelled: list[tuple[int, str | None, bool]] = []
 
-    async def _sync_with_broker(**_kwargs):
-        return None
-
     async def _cancel_order(
         order_id: int,
         *,
@@ -49,7 +46,6 @@ async def test_market_order_timeout_cancels_without_waiting_for_broker_identifie
         record.status = OrderStatus.API_CANCELLED
         return record
 
-    service.sync_with_broker = _sync_with_broker  # type: ignore[method-assign]
     service.cancel_order = _cancel_order  # type: ignore[method-assign]
 
     await service._auto_cancel_market_order(1)

@@ -513,7 +513,6 @@ class OrderExecutionService:
         self._max_unmatched_update_window = (
             timedelta(seconds=max_age_seconds) if max_age_seconds > 0 else None
         )
-        self._last_broker_sync_started_at: datetime | None = None
         self._transient_terminal_status_grace = timedelta(
             seconds=_TRANSIENT_TERMINAL_STATUS_GRACE_SECONDS
         )
@@ -4029,250 +4028,6 @@ class OrderExecutionService:
 
         return BrokerExitCleanupResult(cancelled=cancelled, failed=failures)
 
-    async def sync_with_broker(
-        self,
-        *,
-        lookback: timedelta | None = None,
-        match_window: timedelta | None = None,
-        include_stale: bool = False,
-    ) -> list[OrderRecord]:
-        """Poll IB for order status updates when realtime events are unavailable."""
-
-        # IB may publish reqExecutions results through execDetailsEvent in
-        # parallel with the HTTP poll response.  Retain this boundary so the
-        # event consumer can distinguish executions that predate the sync
-        # (replay) from executions created while/after the sync (live).
-        self._last_broker_sync_started_at = datetime.now(timezone.utc)
-        updates: list[TradeUpdate] = []
-
-        # Manual sync with include_stale=True is expected to backfill historical
-        # fills/metrics; do not truncate candidates to a recent 24h window.
-        metrics_lookback_hours = 0.0 if include_stale else 24.0
-        missing_metrics = await self._repository.list_orders_missing_trade_metrics(
-            lookback_hours=metrics_lookback_hours
-        )
-        # Broker execution history is bounded. A manual sync must also replay
-        # reports already persisted locally, including older cross-strategy closes.
-        locally_refreshed: dict[int, OrderRecord] = {}
-        if include_stale:
-            for record in missing_metrics:
-                if record.id is None or record.realized_pnl is not None:
-                    continue
-                if not self._allow_order_pnl_metric_updates(record):
-                    continue
-                await self._refresh_order_metrics(record.id)
-                refreshed = await self._repository.get_by_id(record.id)
-                if refreshed is not None and refreshed.realized_pnl is not None:
-                    locally_refreshed[record.id] = refreshed
-        client = await self._ensure_ib_client()
-        buffer = lookback if lookback is not None else timedelta(minutes=5)
-        if buffer <= timedelta(0):
-            buffer = timedelta(minutes=5)
-        backfill_filters: dict[str | None, datetime] = {}
-        stale_cutoff_time = (
-            None if include_stale else self._trade_update_cutoff_timestamp()
-        )
-        filtered_metrics: list[OrderRecord] = []
-        stale_skipped = 0
-        for record in missing_metrics:
-            timestamp = record.executed_at or record.created_at
-            if timestamp is None:
-                continue
-            if timestamp.tzinfo is None:
-                normalized = timestamp.replace(tzinfo=timezone.utc)
-            else:
-                normalized = timestamp.astimezone(timezone.utc)
-            candidate = normalized - buffer
-            if stale_cutoff_time and normalized < stale_cutoff_time:
-                stale_skipped += 1
-                continue
-            if stale_cutoff_time and candidate < stale_cutoff_time:
-                candidate = stale_cutoff_time
-            account_key = (record.account or "").strip() or None
-            existing = backfill_filters.get(account_key)
-            if existing is None or candidate < existing:
-                backfill_filters[account_key] = candidate
-            filtered_metrics.append(record)
-        missing_metrics = filtered_metrics
-
-        original_window = self._contextual_match_window
-        original_unmatched_window = self._max_unmatched_update_window
-        if match_window is not None and match_window > timedelta(0):
-            self._contextual_match_window = match_window
-        # Broker sync is an explicit recovery path. Realtime unmatched-update
-        # retention must not cause historical execution backfills to be ignored.
-        self._max_unmatched_update_window = None
-        poll_open = getattr(client, "request_open_orders", None)
-
-        LOGGER.info(
-            "Starting manual broker synchronisation (missing_metrics=%s stale_skipped=%s include_stale=%s)",
-            len(missing_metrics),
-            stale_skipped,
-            include_stale,
-        )
-        poll_attempts = 0
-        poll_successes = 0
-        execution_poll_attempts = 0
-        execution_poll_successes = 0
-        poll_failures: list[str] = []
-        if callable(poll_open):
-            poll_attempts += 1
-            try:
-                updates.extend(await poll_open())
-                poll_successes += 1
-            except Exception:  # pragma: no cover - network failure
-                poll_failures.append("open_orders")
-                LOGGER.warning("Failed to poll open orders from IB")
-
-        poll_completed = getattr(client, "request_completed_orders", None)
-        if callable(poll_completed):
-            poll_attempts += 1
-            try:
-                updates.extend(await poll_completed())
-                poll_successes += 1
-            except Exception:  # pragma: no cover - network failure
-                poll_failures.append("completed_orders")
-                LOGGER.warning("Failed to poll completed orders from IB")
-
-        poll_exec = getattr(client, "request_executions", None)
-        if callable(poll_exec):
-            if backfill_filters:
-                client_settings = getattr(client, "_settings", None)
-                original_account = getattr(client_settings, "account", None)
-                for account, since_time in sorted(
-                    backfill_filters.items(),
-                    key=lambda item: ((item[0] or ""), item[1]),
-                ):
-                    target_account = account or original_account
-                    try:
-                        if (
-                            client_settings is not None
-                            and getattr(client_settings, "account", None)
-                            != target_account
-                        ):
-                            client_settings.account = target_account  # type: ignore[attr-defined]
-                        poll_attempts += 1
-                        execution_poll_attempts += 1
-                        execution_updates = await poll_exec(since=since_time)
-                        updates.extend(execution_updates)
-                        poll_successes += 1
-                        execution_poll_successes += 1
-                    except Exception:  # pragma: no cover - network failure
-                        poll_failures.append("executions")
-                        LOGGER.warning("Failed to poll executions from IB")
-                    finally:
-                        if (
-                            client_settings is not None
-                            and getattr(client_settings, "account", None)
-                            != original_account
-                        ):
-                            client_settings.account = original_account  # type: ignore[attr-defined]
-                try:
-                    poll_attempts += 1
-                    execution_poll_attempts += 1
-                    execution_updates = await poll_exec()
-                    updates.extend(execution_updates)
-                    poll_successes += 1
-                    execution_poll_successes += 1
-                except Exception:  # pragma: no cover - network failure
-                    poll_failures.append("executions_unfiltered")
-                    LOGGER.warning("Failed to poll unfiltered executions from IB")
-            else:
-                try:
-                    poll_attempts += 1
-                    execution_poll_attempts += 1
-                    execution_updates = await poll_exec()
-                    updates.extend(execution_updates)
-                    poll_successes += 1
-                    execution_poll_successes += 1
-                except Exception:  # pragma: no cover - network failure
-                    poll_failures.append("executions")
-                    LOGGER.warning("Failed to poll executions from IB")
-        if poll_attempts > 0 and poll_successes == 0:
-            failure_text = ",".join(poll_failures) or "unknown"
-            raise OrderExecutionError(f"broker_sync_poll_failed: {failure_text}")
-        if (
-            missing_metrics
-            and callable(poll_exec)
-            and execution_poll_attempts > 0
-            and execution_poll_successes == 0
-        ):
-            failure_text = ",".join(
-                failure for failure in poll_failures if failure.startswith("executions")
-            ) or "executions"
-            raise OrderExecutionError(
-                f"broker_sync_execution_poll_failed: {failure_text}"
-            )
-
-        processed: dict[int, OrderRecord] = dict(locally_refreshed)
-        unmatched_replay_updates = 0
-        for update in updates:
-            # Broker polls replay snapshots and historical executions.  A
-            # missing local order is expected for broker-native orders and
-            # for records intentionally removed by a schema reset.  Keep the
-            # normal matching path, but do not treat an unmatched replay as a
-            # realtime race that needs warning-level logs or retry buffering.
-            update.suppress_retry = True
-            try:
-                record = await self.handle_trade_update(update)
-            except OrderExecutionError:
-                LOGGER.warning("Failed to process trade update from IB poll")
-                continue
-            if record is None or record.id is None:
-                unmatched_replay_updates += 1
-                exec_keys = self._extract_execution_identifiers(update)
-                perm_key = self._extract_perm_identifier(update)
-                LOGGER.debug(
-                    "Broker sync skipped update; no matching order (adapter_order_id=%s client_order_id=%s)",
-                    update.adapter_order_id,
-                    update.client_order_id,
-                    extra={
-                        "orders.update.source": (update.message or {}).get("source")
-                        if isinstance(update.message, dict)
-                        else None,
-                        "orders.update.commission": update.commission,
-                        "orders.update.realized_pnl": update.realized_pnl,
-                        "orders.update.unrealized_pnl": update.unrealized_pnl,
-                        "orders.update.exec_keys": ",".join(exec_keys)
-                        if exec_keys
-                        else None,
-                        "orders.update.perm_id": perm_key,
-                    },
-                )
-                continue
-            processed[record.id] = record
-
-        if unmatched_replay_updates:
-            LOGGER.info(
-                "Broker synchronisation skipped %s replay updates without local orders",
-                unmatched_replay_updates,
-                extra={
-                    "orders.sync.unmatched_replay_updates": unmatched_replay_updates,
-                },
-            )
-
-        try:
-            if not processed:
-                LOGGER.info("Broker synchronisation completed with no updates")
-                return []
-
-            await self._flush_order_updates()
-            refreshed_processed: dict[int, OrderRecord] = {}
-            for order_id, record in processed.items():
-                try:
-                    refreshed = await self._repository.get_by_id(order_id)
-                except Exception:
-                    refreshed = None
-                refreshed_processed[order_id] = refreshed or record
-            processed = refreshed_processed
-            LOGGER.info(
-                "Broker synchronisation applied updates to %s orders", len(processed)
-            )
-            return [processed[order_id] for order_id in sorted(processed)]
-        finally:
-            self._contextual_match_window = original_window
-            self._max_unmatched_update_window = original_unmatched_window
-
     async def handle_trade_update(
         self, update: TradeUpdate, *, _skip_cache: bool = False
     ) -> OrderRecord | None:
@@ -4281,28 +4036,16 @@ class OrderExecutionService:
         if _option_trade_update(update):
             return None  # Options executions are reconciled by the Options journal.
 
-        # reqExecutions responses are also emitted by IB through the realtime
-        # execDetails callback and cross the Broker Runner Redis event stream.
-        # Classify them again at the consumer boundary so replay semantics do
-        # not depend on an in-process flag surviving transport.  Some ib_async
-        # callback signatures expose req_id and some expose only (trade, fill),
-        # so the sync start boundary is the authoritative fallback.
         message = update.message if isinstance(update.message, Mapping) else {}
         if self._retained_callback_delivery and type(message.get("runner_callback_sequence")) is int:
             return None  # The durable callback inbox owns this exact result.
         if message.get("source") in {"execDetailsEvent", "commissionReportEvent"}:
+            # Historical stored events may still carry an explicit legacy request ID.
             try:
                 if int(message.get("req_id")) >= 0:
                     update.suppress_retry = True
             except (TypeError, ValueError):
-                event_time = self._ensure_aware_datetime(update.event_time)
-                sync_started_at = self._last_broker_sync_started_at
-                if (
-                    event_time is not None
-                    and sync_started_at is not None
-                    and event_time <= sync_started_at
-                ):
-                    update.suppress_retry = True
+                pass
 
         order = None
         _symbol_hint_cache: dict[str, str | None] = {"value": None}
