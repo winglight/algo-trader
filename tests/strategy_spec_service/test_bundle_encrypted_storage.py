@@ -1,7 +1,9 @@
 from __future__ import annotations
 
-import os
+import asyncio
 import json
+import os
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import pytest
@@ -102,16 +104,29 @@ class _RecordingRepository(StrategySpecRepository):
         self.version_id = 22
         self.version_storage_row: dict[str, object] | None = None
         super().__init__(
-            lambda: None,  # type: ignore[arg-type]
+            self.recording_session,  # type: ignore[arg-type]
             bundle_encryption_settings_provider=StaticWorkflowEncryptionSettingsProvider(
                 WorkflowEncryptionSettings(enabled=True, active_policy_id="test-policy")
             ),
             bundle_storage_codec=InlineAesGcmJsonStorageCodec(master_key=os.urandom(32)),
         )
 
+    @asynccontextmanager
+    async def recording_session(self):
+        async def query(statement, parameters=None):
+            if statement.strip().startswith('SELECT'):
+                row = await self.fetch_one(statement, parameters)
+                return SimpleNamespace(mappings=lambda: SimpleNamespace(first=lambda: row))
+            return await self.execute(statement, parameters)
+
+        async def commit():
+            pass
+
+        yield SimpleNamespace(execute=query, commit=commit)
+
     async def fetch_one(self, statement: str, parameters=None):
         if "FROM strategy_packages WHERE package_key" in statement:
-            return None
+            return {"id": 11}
         if "WHERE package_id = ? AND version_label = ?" in statement:
             return None
         if "COALESCE(MAX(version_no)" in statement:
@@ -197,6 +212,63 @@ async def test_import_bundle_encrypts_full_bundle_storage_without_plaintext_work
     assert restored is not None
     assert restored.normalized_spec.metadata.workflow_id == bundle.normalized_spec.metadata.workflow_id
     assert restored.compiled_spec["secret"] == "compiled-secret"
+
+
+@pytest.mark.asyncio
+async def test_same_cloud_version_refresh_preserves_deployment_and_records_one_new_revision() -> None:
+    from ati_shared_sdk.database import DatabaseSettings, create_async_engine
+
+    dsn = os.environ.get("ATI_SPEC_REVISION_TEST_DSN", "")
+    if not dsn.endswith("/ati_spec_revision_test"):
+        pytest.skip("Set ATI_SPEC_REVISION_TEST_DSN to the isolated SPEC revision test database")
+    engine = create_async_engine(DatabaseSettings(dsn=dsn))
+    repository = StrategySpecRepository(engine.session_factory())
+    try:
+        await repository.ensure_compat_schema()
+
+        original = _bundle()
+        source = dict(source="cloud_release", remote_workflow_id="wf-secret", remote_version_label="v1")
+        first = await repository.import_bundle(bundle=original, overwrite_existing=False, **source)
+        deployment = await repository.create_deployment(
+            package_id=first["package_id"], version_id=first["id"], runtime_profile_key="fixture",
+            run_id="retained-paper-run", symbol_override=None, runtime_override={}, runtime_state={},
+            subscription_bindings=[], compatibility_snapshot={}, deployment_validation={},
+        )
+        deployment_id = deployment["deployment_id"]
+        await repository.execute("UPDATE strategy_deployments SET status='running' WHERE id=?", (deployment_id,))
+
+        revised = original.model_copy(deep=True)
+        revised.normalized_spec.metadata.name = "Corrected SPEC"
+        revised.release_metadata.spec_hash = compute_strategy_spec_hash(revised.normalized_spec)
+        revised.normalized_spec.spec_hash = revised.release_metadata.spec_hash
+        retry = revised.model_copy(deep=True)
+        retry.release_metadata.exported_at = "2026-07-09T00:00:00+00:00"
+        updates = await asyncio.gather(*(
+            repository.import_bundle(bundle=payload, overwrite_existing=True, **source)
+            for payload in (revised, retry)
+        ))
+
+        stored = updates[0]
+        assert stored["id"] == updates[1]["id"] != first["id"]
+        assert stored["version_label"].startswith("v1-r") and stored["remote_version_label"] == "v1"
+        assert stored["spec_hash"] == revised.release_metadata.spec_hash
+        replayed = await repository.import_bundle(bundle=original, overwrite_existing=True, **source)
+        assert replayed["id"] == first["id"]
+        assert (await repository.get_package(first["package_id"]))["latest_version_id"] == stored["id"]
+        assert (await repository.get_deployment(deployment_id))["version_id"] == first["id"]
+        assert (await repository.get_version_bundle(first["id"])).model_dump() == original.model_dump()
+        assert (await repository.get_version_bundle(stored["id"])).release_metadata.version_label == "v1"
+        versions = await repository.fetch_all(
+            "SELECT id FROM strategy_package_versions WHERE package_id=?", (first["package_id"],),
+        )
+        assert {row["id"] for row in versions} == {first["id"], stored["id"]}
+        events = await repository.fetch_all(
+            "SELECT version_id FROM spec_runtime_events WHERE package_id=? AND event_name='strategy_spec.imported'",
+            (first["package_id"],),
+        )
+        assert sorted(row["version_id"] for row in events) == sorted((first["id"], stored["id"]))
+    finally:
+        await engine.dispose()
 
 
 @pytest.mark.asyncio

@@ -159,15 +159,16 @@ class _SameVersionInstallUpdateRepository(_InstallUpdateRepository):
     async def get_version_by_label(
         self, package_id: int, version_label: str
     ) -> dict[str, object] | None:
-        if package_id != 7 or version_label != "v15":
+        if package_id != 7 or version_label != "v15-rfixture":
             return None
         return {
-            "id": 15,
+            "id": 16,
             "package_id": package_id,
             "package_key": "local-workflow-a",
             "package_name": "Workflow A",
-            "version_no": 15,
-            "version_label": "v15",
+            "version_no": 16,
+            "version_label": "v15-rfixture",
+            "remote_version_label": "v15",
             "state": "active",
             "schema_version": "spec.v2",
             "spec_hash": "refreshed-spec-hash",
@@ -1085,7 +1086,7 @@ async def test_install_update_uses_active_remote_version_without_listing_all_ver
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("local_content", ["unchanged", "different", "invalid"])
-async def test_install_update_overwrites_same_workflow_version_without_reading_old_content(local_content: str) -> None:
+async def test_install_update_returns_local_revision_of_same_workflow_version(local_content: str) -> None:
     local_spec = _strategy_spec_with_input_alias(None)
     remote_spec = _strategy_spec_with_input_alias("entry")
     if local_content == "unchanged":
@@ -1144,7 +1145,7 @@ async def test_install_update_overwrites_same_workflow_version_without_reading_o
             accepted=True,
             summary=StrategySpecImportSummary(
                 packageKey="local-workflow-a",
-                versionLabel="v15",
+                versionLabel="v15-rfixture",
                 schemaVersion="spec.v2",
                 specHash="refreshed-spec-hash",
                 compatibilityReportCount=0,
@@ -1182,6 +1183,9 @@ async def test_install_update_overwrites_same_workflow_version_without_reading_o
     )
 
     assert response.ok is True
+    assert response.version.id == 16
+    assert response.version.version_label == "v15-rfixture"
+    assert response.version.remote_version_label == "v15"
     assert captured_overwrite == [True]
 
 

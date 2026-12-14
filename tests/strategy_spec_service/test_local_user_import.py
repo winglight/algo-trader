@@ -12,7 +12,7 @@ from src.strategy_spec_service.service import StrategySpecService
 @pytest.fixture
 def local(tmp_path):
     repo = type('Repository', (), {})()
-    repo.import_bundle = AsyncMock()
+    repo.import_bundle = AsyncMock(return_value={'version_label': 'v1'})
     repo.create_deployment = AsyncMock()
     service = StrategySpecService(repository=repo, require_bundle_signature=True, bundle_signature_secret='')
     from ati_shared_sdk.common.historical_runtime.local_example import create_example

@@ -10383,7 +10383,7 @@ class StrategySpecService:
             raise ValueError("spec bundle import failed validation")
         return await self._build_bundle_save_response(
             package_key=bundle.release_metadata.package_key,
-            version_label=bundle.release_metadata.version_label,
+            version_label=import_result.summary.version_label,
             import_result=import_result,
         )
 
@@ -10612,7 +10612,7 @@ class StrategySpecService:
                     mode="json",
                 ),
             }
-        await self.repository.import_bundle(
+        stored = await self.repository.import_bundle(
             bundle=bundle,
             source=request.source,
             overwrite_existing=request.overwrite_existing,
@@ -10623,6 +10623,7 @@ class StrategySpecService:
             remote_version_label=remote_version_label,
             import_diagnostics=response.model_dump(by_alias=True, mode="json"),
         )
+        response.summary.version_label = stored["version_label"]
         self._invalidate_package_list_cache()
         await self._publish_catalog_change(packageKey=bundle.release_metadata.package_key)
         return response
@@ -10974,8 +10975,8 @@ class StrategySpecService:
                 workflow_id=workflow_id,
                 version=target_version_number,
             )
-        # Installing an update always replaces the selected stored version.
-        # Old content is neither validated nor compared before replacement.
+        # The repository keeps an already imported revision immutable, including
+        # when Studio republishes changed content under the same workflow version.
         overwrite_existing = True
         create_request = StrategySpecCreateFromSpecRequest(
             packageKey=package_key,
@@ -11012,7 +11013,7 @@ class StrategySpecService:
         package_detail = await self.get_package(package_id)
         if package_detail is None:
             raise RuntimeError("package disappeared after update install")
-        version_row = await self.repository.get_version_by_label(package_id, remote_version_label)
+        version_row = await self.repository.get_version_by_label(package_id, import_result.summary.version_label)
         version = (
             None if version_row is None else StrategySpecVersionSummary.model_validate(version_row)
         )
@@ -16727,7 +16728,7 @@ class StrategySpecService:
             raise ValueError("cloud workflow import failed validation")
         return await self._build_bundle_save_response(
             package_key=bundle.release_metadata.package_key,
-            version_label=bundle.release_metadata.version_label,
+            version_label=import_result.summary.version_label,
             import_result=import_result,
         )
 

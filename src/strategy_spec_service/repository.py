@@ -15,6 +15,7 @@ from ati_shared_sdk.common.workflow_storage_encryption import (
     WorkflowEncryptionSettingsProvider,
 )
 from ati_shared_sdk.database import BaseRepository
+from ati_shared_sdk.database.engine import AsyncSession
 
 __all__ = ["StrategySpecRepository"]
 
@@ -615,179 +616,148 @@ class StrategySpecRepository(BaseRepository):
         import_diagnostics: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         source_type = "local_user" if source == "local_user" else "import"
-        package_key = bundle.release_metadata.package_key
-        version_label = bundle.release_metadata.version_label
-        package = await self.fetch_one(
-            """
-            SELECT id FROM strategy_packages WHERE package_key = ?
-            """,
-            (package_key,),
-        )
+        release = bundle.release_metadata
+        package_key, remote_label = release.package_key, remote_version_label or release.version_label
+        remote_key = remote_package_key or package_key
+        bundle_hash = self.compute_bundle_hash(bundle)
+        payload = bundle.model_dump(by_alias=True, mode="json")
+        # A refreshed download can have a new timestamp and signature even
+        # when the executable bundle and its source evidence are identical.
+        release_identity = payload["releaseMetadata"].copy()
+        release_identity.pop("exportedAt", None)
+        release_identity.pop("signature", None)
+        identity = {**payload, "releaseMetadata": release_identity}
+        revision = hashlib.sha256(self._dump_json([
+            identity, source, remote_workflow_id, remote_key, remote_label,
+        ]).encode()).hexdigest()
+        diagnostics = {**(import_diagnostics or {}), "bundleRevisionHash": revision}
         name = str(bundle.normalized_spec.metadata.name or "").strip()
         description = self._clean_text(bundle.manifest.metadata.get("description"))
         metadata_json = self._dump_json({**bundle.manifest.metadata, "usage": bundle.normalized_spec.metadata.usage})
-        if package is None:
-            result = await self.execute(
+        version_label = release.version_label
+
+        async with self.session_factory() as session:
+            await session.execute(
                 """
                 INSERT INTO strategy_packages (
                     package_key, name, description, schema_version, package_type,
                     lifecycle_status, source_type, metadata_json
                 ) VALUES (?, ?, ?, ?, ?, 'published', ?, ?)
+                ON DUPLICATE KEY UPDATE package_key = VALUES(package_key)
                 """,
-                (
-                    package_key,
-                    name,
-                    description,
-                    bundle.release_metadata.schema_version,
-                    bundle.manifest.package_type,
-                    source_type,
-                    metadata_json,
-                ),
+                (package_key, name, description, release.schema_version,
+                 bundle.manifest.package_type, source_type, metadata_json),
             )
-            package_id = int(result.lastrowid or 0)
-        else:
-            package_id = int(package["id"])
-            await self.execute(
-                """
-                UPDATE strategy_packages
-                SET name = ?, description = ?, metadata_json = ?, source_type = ?, updated_at = CURRENT_TIMESTAMP
-                WHERE id = ?
-                """,
-                (name, description, metadata_json, source_type, package_id),
+            package = await session.execute(
+                "SELECT id FROM strategy_packages WHERE package_key = ? FOR UPDATE", (package_key,),
             )
-
-        existing = await self.fetch_one(
+            package_id = int(package.mappings().first()["id"])
+            version_query = """
+                SELECT id, import_bundle_hash, import_source, remote_workflow_id, remote_package_key,
+                       remote_version_label, import_diagnostics_json
+                FROM strategy_package_versions WHERE package_id = ? AND version_label = ?
             """
-            SELECT id, version_no FROM strategy_package_versions
-            WHERE package_id = ? AND version_label = ?
-            """,
-            (package_id, version_label),
-        )
-        if existing is not None and not overwrite_existing:
-            raise ValueError(f"package {package_key} version {version_label} already exists")
+            row = (await session.execute(version_query, (package_id, version_label))).mappings().first()
+            if row is not None:
+                if not overwrite_existing:
+                    raise ValueError(f"package {package_key} version {version_label} already exists")
+                same_initial_bundle = (
+                    row["import_bundle_hash"] == bundle_hash
+                    and (row["import_source"], row["remote_workflow_id"],
+                         row["remote_package_key"], row["remote_version_label"])
+                    == (source, remote_workflow_id, remote_key, remote_label)
+                )
+                if not same_initial_bundle and self._load_json_object(
+                    row["import_diagnostics_json"]
+                ).get("bundleRevisionHash") != revision:
+                    # Keep the signed release label in the bundle. The local
+                    # alias distinguishes corrected downloads of that label.
+                    version_label = f"{version_label[:38]}-r{revision[:24]}"
+                    row = (await session.execute(version_query, (package_id, version_label))).mappings().first()
+                    if row is not None and self._load_json_object(
+                        row["import_diagnostics_json"]
+                    ).get("bundleRevisionHash") != revision:
+                        raise ValueError("strategy_bundle_revision_label_conflict")
 
-        if existing is not None:
-            version_id = int(existing["id"])
-            version_no = int(existing["version_no"])
-        else:
-            row = await self.fetch_one(
-                "SELECT COALESCE(MAX(version_no), 0) AS max_version_no FROM strategy_package_versions WHERE package_id = ?",
-                (package_id,),
-            )
-            version_no = int((row or {}).get("max_version_no") or 0) + 1
-            version_id = 0
+            inserted = row is None
+            if inserted:
+                sequence = await session.execute(
+                    "SELECT COALESCE(MAX(version_no), 0) AS max_version_no "
+                    "FROM strategy_package_versions WHERE package_id = ?",
+                    (package_id,),
+                )
+                version_no = int(sequence.mappings().first()["max_version_no"]) + 1
+                storage = await self._bundle_storage_codec.encode_json_for_storage(
+                    payload,
+                    settings=await self._bundle_encryption_settings_provider.current(),
+                    context_id=f"{package_key}:{version_label}",
+                    ref_kind="strategy-spec-bundle",
+                )
+                encrypted = storage.storage_mode == "encrypted"
+                result = await session.execute(
+                    """
+                    INSERT INTO strategy_package_versions (
+                        package_id, version_no, version_label, state, schema_version,
+                        package_manifest_json, normalized_spec_json, compiled_spec_json,
+                        compile_diagnostics_json, simulation_summary_json, compatibility_reports_json,
+                        release_metadata_json, ui_layout_json, bundle_storage_mode,
+                        bundle_encryption_policy_id, encrypted_bundle_json, encrypted_bundle_ref,
+                        bundle_ciphertext_hash, bundle_plaintext_hash, spec_hash, compiler_version,
+                        import_source, import_bundle_hash, imported_by, remote_workflow_id, remote_package_key,
+                        remote_version_label, remote_published_at, update_channel,
+                        installed_from_release_uri, import_diagnostics_json
+                    ) VALUES (?, ?, ?, 'published', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        package_id, version_no, version_label, release.schema_version,
+                        "{}" if encrypted else self._dump_json(payload["manifest"]),
+                        "{}" if encrypted else self._dump_json(payload["normalizedSpec"]),
+                        "{}" if encrypted else self._dump_json(payload["compiledSpec"]),
+                        "{}" if encrypted else self._dump_json(payload["compileDiagnostics"]),
+                        "{}" if encrypted else self._dump_json(payload["simulationSummary"]),
+                        "[]" if encrypted else self._dump_json(payload["compatibilityReports"]),
+                        "{}" if encrypted else self._dump_json(payload["releaseMetadata"]),
+                        "{}" if encrypted else self._dump_json(payload["uiLayout"]),
+                        storage.storage_mode, storage.encryption_policy_id,
+                        storage.payload_json if encrypted else None, storage.encrypted_ref,
+                        storage.ciphertext_hash, storage.plaintext_hash,
+                        release.spec_hash, release.compiler_version, source, bundle_hash, release.exported_by,
+                        remote_workflow_id, remote_key, remote_label,
+                        self._parse_utc_datetime(release.exported_at), update_channel,
+                        installed_from_release_uri, self._dump_json(diagnostics),
+                    ),
+                )
+                version_id = int(result.lastrowid)
+                await session.execute(
+                    """
+                    UPDATE strategy_packages
+                    SET name = ?, description = ?, metadata_json = ?, source_type = ?,
+                        latest_published_version_id = ?, updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                    """,
+                    (name, description, metadata_json, source_type, version_id, package_id),
+                )
+                await self.record_event(
+                    package_id=package_id,
+                    version_id=version_id,
+                    event_scope="import",
+                    event_type="package",
+                    event_name="strategy_spec.imported",
+                    severity="info",
+                    payload={
+                        "packageKey": package_key,
+                        "versionLabel": version_label,
+                        "remoteVersionLabel": remote_label,
+                        "source": source,
+                    },
+                    _session=session,
+                )
+            else:
+                version_id = int(row["id"])
+            await session.commit()
 
-        bundle_hash = self.compute_bundle_hash(bundle)
-        remote_published_at = self._parse_utc_datetime(bundle.release_metadata.exported_at)
-        bundle_payload = bundle.model_dump(by_alias=True, mode="json")
-        bundle_storage = await self._bundle_storage_codec.encode_json_for_storage(
-            bundle_payload,
-            settings=await self._bundle_encryption_settings_provider.current(),
-            context_id=f"{package_key}:{version_label}",
-            ref_kind="strategy-spec-bundle",
-        )
-        store_encrypted_bundle = bundle_storage.storage_mode == "encrypted"
-        package_manifest_json = "{}" if store_encrypted_bundle else self._dump_json(bundle.manifest.model_dump(by_alias=True, mode="json"))
-        normalized_spec_json = "{}" if store_encrypted_bundle else self._dump_json(bundle.normalized_spec.model_dump(by_alias=True, mode="json"))
-        compiled_spec_json = "{}" if store_encrypted_bundle else self._dump_json(bundle.compiled_spec)
-        compile_diagnostics_json = "{}" if store_encrypted_bundle else self._dump_json(bundle.compile_diagnostics)
-        simulation_summary_json = "{}" if store_encrypted_bundle else self._dump_json(bundle.simulation_summary)
-        compatibility_reports_json = "[]" if store_encrypted_bundle else self._dump_json(
-            [item.model_dump(by_alias=True, mode="json") for item in bundle.compatibility_reports]
-        )
-        release_metadata_json = "{}" if store_encrypted_bundle else self._dump_json(bundle.release_metadata.model_dump(by_alias=True, mode="json"))
-        ui_layout_json = "{}" if store_encrypted_bundle else self._dump_json(bundle.ui_layout)
-        values = (
-            package_id,
-            version_no,
-            version_label,
-            bundle.release_metadata.schema_version,
-            package_manifest_json,
-            normalized_spec_json,
-            compiled_spec_json,
-            compile_diagnostics_json,
-            simulation_summary_json,
-            compatibility_reports_json,
-            release_metadata_json,
-            ui_layout_json,
-            bundle_storage.storage_mode,
-            bundle_storage.encryption_policy_id,
-            bundle_storage.payload_json if store_encrypted_bundle else None,
-            bundle_storage.encrypted_ref,
-            bundle_storage.ciphertext_hash,
-            bundle_storage.plaintext_hash,
-            bundle.release_metadata.spec_hash,
-            bundle.release_metadata.compiler_version,
-            source,
-            bundle_hash,
-            bundle.release_metadata.exported_by,
-            remote_workflow_id,
-            remote_package_key or bundle.release_metadata.package_key,
-            remote_version_label or bundle.release_metadata.version_label,
-            remote_published_at,
-            update_channel,
-            installed_from_release_uri,
-            self._dump_json(import_diagnostics or {}),
-        )
-        if existing is not None:
-            await self.execute(
-                """
-                UPDATE strategy_package_versions
-                SET package_id = ?, version_no = ?, version_label = ?, state = 'published',
-                    schema_version = ?, package_manifest_json = ?, normalized_spec_json = ?,
-                    compiled_spec_json = ?, compile_diagnostics_json = ?, simulation_summary_json = ?,
-                    compatibility_reports_json = ?, release_metadata_json = ?, ui_layout_json = ?,
-                    bundle_storage_mode = ?, bundle_encryption_policy_id = ?, encrypted_bundle_json = ?,
-                    encrypted_bundle_ref = ?, bundle_ciphertext_hash = ?, bundle_plaintext_hash = ?,
-                    spec_hash = ?, compiler_version = ?, import_source = ?, import_bundle_hash = ?,
-                    imported_at = CURRENT_TIMESTAMP, imported_by = ?, remote_workflow_id = ?, remote_package_key = ?,
-                    remote_version_label = ?, remote_published_at = ?, update_channel = ?,
-                    installed_from_release_uri = ?, import_diagnostics_json = ?, updated_at = CURRENT_TIMESTAMP
-                WHERE id = ?
-                """,
-                (*values, version_id),
-            )
-        else:
-            result = await self.execute(
-                """
-                INSERT INTO strategy_package_versions (
-                    package_id, version_no, version_label, state, schema_version,
-                    package_manifest_json, normalized_spec_json, compiled_spec_json,
-                    compile_diagnostics_json, simulation_summary_json, compatibility_reports_json,
-                    release_metadata_json, ui_layout_json, bundle_storage_mode,
-                    bundle_encryption_policy_id, encrypted_bundle_json, encrypted_bundle_ref,
-                    bundle_ciphertext_hash, bundle_plaintext_hash, spec_hash, compiler_version,
-                    import_source, import_bundle_hash, imported_by, remote_workflow_id, remote_package_key,
-                    remote_version_label, remote_published_at, update_channel,
-                    installed_from_release_uri, import_diagnostics_json
-                ) VALUES (?, ?, ?, 'published', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                values,
-            )
-            version_id = int(result.lastrowid or 0)
-
-        await self.execute(
-            """
-            UPDATE strategy_packages
-            SET latest_published_version_id = ?, updated_at = CURRENT_TIMESTAMP
-            WHERE id = ?
-            """,
-            (version_id, package_id),
-        )
-        await self.record_event(
-            package_id=package_id,
-            version_id=version_id,
-            event_scope="import",
-            event_type="package",
-            event_name="strategy_spec.imported",
-            severity="info",
-            payload={
-                "packageKey": package_key,
-                "versionLabel": version_label,
-                "source": source,
-                "overwriteExisting": overwrite_existing,
-            },
-        )
+        if inserted:
+            await self._maybe_prune_runtime_events()
         return await self.get_version(version_id)
 
     async def list_packages(self) -> list[dict[str, Any]]:
@@ -1111,13 +1081,15 @@ class StrategySpecRepository(BaseRepository):
         severity: str,
         payload: dict[str, Any] | None = None,
         occurred_at: str | None = None,
+        _session: AsyncSession | None = None,
     ) -> None:
         if self._is_heartbeat_event(event_type=event_type, event_name=event_name):
             return
         occurred_at_value = self._parse_utc_datetime(occurred_at)
         if occurred_at_value is None:
             occurred_at_value = self._format_datetime(datetime.now(timezone.utc))
-        await self.execute(
+        execute = self.execute if _session is None else _session.execute
+        await execute(
             """
             INSERT INTO spec_runtime_events (
                 package_id, version_id, deployment_id, simulation_run_id, run_id,
@@ -1145,7 +1117,8 @@ class StrategySpecRepository(BaseRepository):
                 occurred_at_value,
             ),
         )
-        await self._maybe_prune_runtime_events()
+        if _session is None:
+            await self._maybe_prune_runtime_events()
 
     @staticmethod
     def _is_heartbeat_event(*, event_type: str | None, event_name: str | None) -> bool:
