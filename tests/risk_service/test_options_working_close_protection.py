@@ -145,7 +145,7 @@ async def test_late_peak_cannot_change_protection_after_gap_and_restart(working_
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('mode', ['STOP', 'TIME', 'USER', 'EXPIRED', 'STALE_BOOK', 'ON_PRICE', 'MAX_ATTEMPTS'])
+@pytest.mark.parametrize('mode', ['STOP', 'TIME', 'USER', 'EXPIRED', 'STALE_BOOK', 'OLDER_BOOK', 'ON_PRICE', 'MAX_ATTEMPTS'])
 async def test_only_replaces_a_stale_working_close_after_its_terminal_receipt(working_exit, mode):
     now, details, market = working_exit
     prior = details.orders_evidence.groups[0]
@@ -162,6 +162,9 @@ async def test_only_replaces_a_stale_working_close_after_its_terminal_receipt(wo
         details = details.model_copy(update={'spec': details.spec.model_copy(update={'order_policy': policy})})
     if mode == 'STALE_BOOK':
         market = market.model_copy(update={'expires_at': utc_string(now)})
+    if mode == 'OLDER_BOOK':
+        details = details.model_copy(update={'priced_quote_times': {
+            market.quotes[0].contract_id: utc_string(now + timedelta(milliseconds=1))}})
 
     orders = SimpleNamespace(cancel_group=AsyncMock(), submit_group=AsyncMock())
     repo = SimpleNamespace(get=AsyncMock(return_value=details), input_failure=AsyncMock())

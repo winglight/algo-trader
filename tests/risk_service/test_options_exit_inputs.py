@@ -9,6 +9,13 @@ from src.risk_service.options_guardian import OptionGuardian
 from ati_shared_sdk.common.options.canonical import utc_string
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.models import ExecutionTarget
+from tests.orders.test_options_groups_mariadb import closing, inputs
+
+
+def close_command(target):
+    _, opening = inputs(target)
+    command, _ = closing(opening, target)
+    return command
 
 
 @pytest.fixture
@@ -22,7 +29,7 @@ def exit_scope():
         spec=N(basket_id='basket', legs=[], bindings=[], entry_policy=N(max_leg_skew_ms=1000, max_quote_age_ms=3000),
             exit_policy=N(overnight='DENY', due_at=utc_string(now))),
         exit_policy_override=None, effective_due_at=None, intraday_close_requested_at=None, entry_authorization=None,
-        selected_leg_ids=None, managed_leg_exits=False)
+        selected_leg_ids=None, managed_leg_exits=False, active_close_intent_id='user-close')
 
 
 @pytest.mark.asyncio
@@ -44,7 +51,8 @@ async def test_confirmed_closed_session_retains_exit_without_preparing_or_resend
         executable=True,expires_at=utc_string(clock[0]+timedelta(seconds=3)))))
     orders = N(protection_snapshot=AsyncMock(side_effect=lambda _: N(ownership=N(
         as_of=utc_string(clock[0]),quality_reasons=[]))), submit_group=AsyncMock(return_value='accepted'))
-    repository = N(get=AsyncMock(return_value=exit_scope), authorize_close=AsyncMock(return_value=N(command='pinned')),
+    command = close_command(exit_scope.session.execution_target)
+    repository = N(get=AsyncMock(return_value=exit_scope), authorize_close=AsyncMock(return_value=N(command=command)),
                    clear_exit_session_wait=AsyncMock())
     guardian = OptionGuardian(repository,orders=orders,market=None if discovered_after_construction else market,
         instance_id='guardian')
@@ -76,7 +84,7 @@ async def test_confirmed_closed_session_retains_exit_without_preparing_or_resend
         assert await guardian.close(exit_scope) == 'accepted'
         repository.clear_exit_session_wait.assert_awaited_once()
         market.snapshot.assert_awaited_once()
-        orders.submit_group.assert_awaited_once_with('pinned')
+        orders.submit_group.assert_awaited_once_with(command)
 
 
 @pytest.mark.asyncio
@@ -319,12 +327,14 @@ async def test_exit_reads_quote_and_round_while_renewing_the_writer_without_acco
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('usable', [True, False])
-async def test_exit_reuses_exact_executable_trigger_quote_with_time_to_send(exit_scope, usable):
+@pytest.mark.parametrize('cache', ['current', 'other-scope', 'older-source-time'])
+async def test_exit_reuses_exact_executable_trigger_quote_with_time_to_send(exit_scope, cache):
     now = datetime.now(timezone.utc)
     query = N(scope='close')
-    retained = N(query=query if usable else N(scope='other'), executable=True,
-                 expires_at=utc_string(now+timedelta(seconds=3)))
+    retained = N(query=N(scope='other') if cache == 'other-scope' else query, executable=True,
+                 expires_at=utc_string(now+timedelta(seconds=3)), quotes=[N(contract_id='call', as_of=utc_string(now))])
+    if cache == 'older-source-time':
+        exit_scope.priced_quote_times = {'call': utc_string(now + timedelta(milliseconds=1))}
     replacement = N(executable=True, expires_at=retained.expires_at)
     ownership = N(as_of=utc_string(now), quality_reasons=[])
     exit_scope.market_evidence = retained
@@ -333,8 +343,8 @@ async def test_exit_reuses_exact_executable_trigger_quote_with_time_to_send(exit
                              market=market, instance_id='guardian')
     with patch('src.risk_service.options_guardian.OptionMarketQuery', return_value=query):
         _, quote = await guardian.exit_inputs(exit_scope)
-    assert quote is (retained if usable else replacement)
-    assert market.snapshot.await_count == (0 if usable else 1)
+    assert quote is (retained if cache == 'current' else replacement)
+    assert market.snapshot.await_count == (0 if cache == 'current' else 1)
 
 
 @pytest.mark.asyncio
@@ -431,9 +441,10 @@ async def test_guardian_reacquires_with_orders_epoch_after_a_lost_claim_receipt(
 @pytest.mark.asyncio
 @pytest.mark.parametrize('retained', [False, True])
 async def test_close_freezes_the_captured_quote_once_and_never_reprices_an_ambiguous_retained_command(retained):
-    command, market = object(), object()
+    market = object()
     target = ExecutionTarget(account_id='synthetic', broker='IBKR', environment='PAPER',
         profile_id='paper', expected_generation=1)
+    command = close_command(target)
     details = N(close_authorization=object() if retained else None, spec=N(legs=[]),
                 session=N(protection_session_id='session', execution_target=target, guardian_epoch=2))
     authority = N(command=command)
@@ -456,7 +467,7 @@ async def test_close_freezes_the_captured_quote_once_and_never_reprices_an_ambig
 async def test_failed_permit_freshness_rechecks_retained_authority_before_retry(exit_scope, committed):
     prior = N(close_authorization=None,session=exit_scope.session)
     current = N(close_authorization=object() if committed else None,session=exit_scope.session,spec=exit_scope.spec)
-    exact = N(command=object())
+    exact = N(command=close_command(exit_scope.session.execution_target))
     repository = N(get=AsyncMock(side_effect=[prior,current]), authorize_close=AsyncMock(side_effect=[
         OptionDomainError('EXIT_BLOCKED_PRICE','Price expired at permit validation'), exact]))
     orders = N(submit_group=AsyncMock(return_value='receipt'))
@@ -539,7 +550,7 @@ async def test_canceled_close_renews_before_reconciliation_and_reacquires_after_
     state.lease_expires_at = utc_string(datetime.now(timezone.utc) + timedelta(seconds=2))
     renewed = N(**{**vars(scope), 'session': N(**{**vars(state),
         'lease_expires_at': utc_string(datetime.now(timezone.utc) + timedelta(seconds=30))})})
-    receipt, lease, command = object(), object(), object()
+    receipt, lease, command = object(), object(), close_command(state.execution_target)
     repository = N(record_lease=AsyncMock(return_value=renewed), get=AsyncMock(return_value=renewed),
         authorize_replacement=AsyncMock(side_effect=[OptionDomainError(failure, 'expired in Risk'), N(command=command)]))
     async def reconcile(request):
@@ -564,7 +575,8 @@ async def test_canceled_close_renews_before_reconciliation_and_reacquires_after_
 @pytest.mark.parametrize('outcome', ['committed', 'lease_moved', 'slot_moved', 'intent_moved', 'still_stale', 'lots_changed'])
 async def test_canceled_close_rechecks_authority_and_stays_within_original_scope(canceled_close, outcome):
     before = canceled_close
-    committed = N(replaces_group_id='canceled', permit=N(permit_id='retained'), command=object())
+    committed = N(replaces_group_id='canceled', permit=N(permit_id='retained'),
+                  command=close_command(before.session.execution_target))
     state = N(**vars(before.session))
     if outcome == 'lease_moved':
         state.guardian_epoch += 1
@@ -596,7 +608,7 @@ async def test_canceled_close_rechecks_authority_and_stays_within_original_scope
 
 @pytest.mark.asyncio
 async def test_replacement_does_not_retry_a_failed_send_even_if_the_error_names_quote_expiry(canceled_close):
-    command = object()
+    command = close_command(canceled_close.session.execution_target)
     repository = N(get=AsyncMock(), authorize_replacement=AsyncMock(return_value=N(command=command)))
     orders = N(reconcile_replacement=AsyncMock(return_value=object()),
         submit_group=AsyncMock(side_effect=OptionDomainError('QUOTE_EXPIRED', 'send outcome uncertain')))

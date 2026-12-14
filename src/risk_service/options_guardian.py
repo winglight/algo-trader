@@ -15,7 +15,7 @@ from ati_shared_sdk.common.options.latency import exit_trace, mark, order_attemp
 from ati_shared_sdk.common.options.orders_control import WriterLeaseClaim, WriterLeaseRenew
 from ati_shared_sdk.common.options.protection import (
     ProtectionOrdersQuery, ProtectionTerminalRequest, ProtectionReplacementRequest,
-    require_current_round_orders,
+    protection_quotes_in_order, require_current_round_orders,
 )
 from ati_shared_sdk.common.options.market import OptionMarketQuery
 from ati_shared_sdk.common.options.models import CommandAccepted
@@ -267,7 +267,8 @@ class OptionGuardian:
 
         async def current_market():
             if (observed_market is not None and observed_market.query == market_query and observed_market.executable
-                    and utc_datetime(observed_market.expires_at) > now + timedelta(milliseconds=500)):
+                    and utc_datetime(observed_market.expires_at) > now + timedelta(milliseconds=500)
+                    and protection_quotes_in_order(details, observed_market.quotes)):
                 return observed_market
             return await self.market.snapshot(market_query)
 
@@ -458,7 +459,8 @@ class OptionGuardian:
         market = await self.protection_quote(details)
         now = datetime.now(timezone.utc)
         if (market is None or not market.executable or market.execution_shape is None
-                or not utc_datetime(market.observed_at) <= now < utc_datetime(market.expires_at)):
+                or not utc_datetime(market.observed_at) <= now < utc_datetime(market.expires_at)
+                or not protection_quotes_in_order(details, market.quotes)):
             return
         shape = market.execution_shape
         tick = shape.get('net_tick')

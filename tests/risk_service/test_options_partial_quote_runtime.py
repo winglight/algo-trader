@@ -84,10 +84,10 @@ async def test_partial_quote_ratchets_once_and_upgrades_original_intent_while_sa
                 actor.details[q.protection_session_id] = initial
                 actor.has_quotes = Mock(return_value=True)
                 actor.enqueue = Mock()
-                bid = '2'
+                quote = market_book(spec, '2')
                 async def evaluate(details, **options):
                     return await repo.evaluate(q.protection_session_id, target, owner='guardian', epoch=1,
-                        market=market_book(spec, bid), **options)
+                        market=quote, **options)
                 actor.guardian.evaluate = AsyncMock(side_effect=evaluate)
                 async def tick():
                     actor.quote_changed(q.protection_session_id)
@@ -99,7 +99,7 @@ async def test_partial_quote_ratchets_once_and_upgrades_original_intent_while_sa
                     assert raised.requested_groups == 1
                     assert (await tick()).session.resource_version == raised.session.resource_version
                     actor.enqueue.assert_not_called()
-                    bid = '1.56'
+                    quote = market_book(spec, '1.56')
                     breached = await tick()
                     assert breached.last_evaluation.reason == 'STOP'
                     assert breached.active_close_intent_id == group.intent_id and breached.requested_groups is None
