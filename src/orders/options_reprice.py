@@ -228,8 +228,16 @@ async def finish_confirmed_open(repository, ownership, group_id, request, *, ada
     if any(item.order_group.status not in terminal or item.progress_reasons for item in observed.groups):
         return initial
     adapter_id = await adapter(target)
-    async with repository.sessions() as session:
-        return await resolve(session, observed=observed, adapter_id=adapter_id)
+    try:
+        async with repository.sessions() as session:
+            return await resolve(session, observed=observed, adapter_id=adapter_id)
+    except OptionDomainError as error:
+        if error.code != "ORDER_EVIDENCE_PENDING":
+            raise
+        # The final account-wide gate found an unresolved broker callback.
+        # The transaction rolled back, so the same price instruction can
+        # resume when the original journal has a resolved ownership view.
+        return result("WAITING", reason=error.code)
 
 
 async def transfer_confirmed_open(session, command, proof):

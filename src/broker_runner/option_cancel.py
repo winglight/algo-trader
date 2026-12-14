@@ -28,7 +28,7 @@ class GuardedOptionCancel:
             return None
         require(stored["command_hash"] == command.command_hash and strict_json_loads(stored["command_payload"]) == command.model_dump(mode="json"),
                 "IDEMPOTENCY_CONFLICT", "Native cancellation changed its original command.")
-        require(stored["phase"] == "ACKNOWLEDGED", "OPTION_CANCEL_UNKNOWN", "Cancellation outcome needs order reconciliation; it cannot be resent.")
+        require(stored["phase"] == "ACKNOWLEDGED", "OPTION_CANCEL_UNKNOWN", "The cancellation is awaiting a broker callback and cannot be resent.")
         receipt = OptionCancelReceipt.model_validate(strict_json_loads(stored["receipt_payload"]))
         require(digest(receipt.model_dump(mode="json")) == stored["receipt_hash"], "CANCEL_RECEIPT_INVALID", "Stored cancellation receipt changed.")
         receipt.check(command)
@@ -126,5 +126,5 @@ class GuardedOptionCancel:
             if started:
                 await self.finish(command)
                 if isinstance(exc, Exception):
-                    raise OptionDomainError("OPTION_CANCEL_UNKNOWN", "Cancellation requires order reconciliation; it will not be automatically repeated.", status=503) from exc
+                    raise OptionDomainError("OPTION_CANCEL_UNKNOWN", "The cancellation is awaiting a broker callback. Automatic resubmission is blocked.", status=503) from exc
             raise

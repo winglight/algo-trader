@@ -274,6 +274,7 @@ def test_marker_failure_rolls_back_financial_lots_ownership_and_outbox_but_retai
             identity = await staged(inbox, target, execution(target, command))
             class FailMarker:
                 def __init__(self, session): self.session = session
+                def after_commit(self, callback): self.session.after_commit(callback)
                 async def execute(self, sql, params=None):
                     if "SET processing_state='APPLIED'" in sql:
                         raise RuntimeError("fixture marker commit failure")

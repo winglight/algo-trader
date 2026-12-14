@@ -8,7 +8,7 @@ from ib_async import IB, ContractDetails, Execution, Order, OrderState, Stock
 from algo_trader_broker_adapter_ibkr_paper import IBKRPaperAdapter
 from algo_trader_broker_adapter_ibkr_paper.cash_control import validate_close
 from algo_trader_broker_adapter_ibkr_paper.client import IBAsyncClient
-from algo_trader_broker_adapter_ibkr_paper.options_account_native import PositionSubscription
+from algo_trader_broker_adapter_ibkr_paper.options_account_native import PortfolioSubscription
 from algo_trader_broker_adapter_ibkr_paper.settings import IBGatewaySettings
 
 
@@ -31,8 +31,12 @@ class IBCashNativeFixture:
         ib.execDetailsEvent += client._on_exec_details_event
         ib.client.clientId = ib.wrapper.clientId = 40
         ib.client.connState, ib.client._serverVersion = ib.client.CONNECTED, 178
-        ib.ati_positions = PositionSubscription(ib)
-        ib.ati_positions.ready()
+        def portfolio_subscription(subscribe, native_account):
+            assert subscribe is True and native_account == account
+            ib.wrapper.accountDownloadEnd(account)
+
+        monkeypatch.setattr(ib.client, "reqAccountUpdates", portfolio_subscription)
+        ib.ati_positions = PortfolioSubscription(ib, account, lambda: None)
 
         async def details(request):
             assert request.symbol == "SPY" and request.secType == "STK"
@@ -67,7 +71,7 @@ class IBCashNativeFixture:
         monkeypatch.setattr(ib.client.conn, "sendMsg", socket_send)
 
     def position(self, quantity):
-        self.ib.wrapper.position(self.account, self.contract, quantity, 20.0)
+        self.ib.wrapper.updatePortfolio(self.contract, quantity, 20.0, quantity * 20.0, 20.0, 0.0, 0.0, self.account)
 
     def publish(self, native_id, reference, side, quantity, status, *, filled=0, execution_id=None, position=None):
         order_id = int(native_id)
@@ -98,6 +102,7 @@ class IBCashNativeFixture:
 
     async def close(self):
         self.client._connected.clear()
+        self.client._close_portfolio_stream(self.ib)
         self.client._ib = None
         self.ib.client.connState = self.ib.client.DISCONNECTED
         await self.client._shutdown_sync_executor()

@@ -40,7 +40,7 @@ class StockDispatchRepository:
             require(digest(receipt.model_dump(mode="json")) == stored["receipt_hash"] and receipt.request_hash == command.request_hash,
                     "DISPATCH_RECEIPT_INVALID", "Retained acknowledgement changed.")
             return receipt
-        raise OptionDomainError("EXPOSURE_DISPATCH_UNRESOLVED", "Native command was already attempted; reconcile its original order.", status=503)
+        raise OptionDomainError("EXPOSURE_DISPATCH_UNRESOLVED", "The original order was already attempted and is awaiting a broker callback.", status=503)
 
     async def receipt(self, command):
         async with self.sessions() as session:
@@ -149,5 +149,5 @@ class GuardedStockDispatch:
                 try: await self.repository.finish(command)
                 except Exception: LOGGER.exception("Could not persist unknown native dispatch for order %s", command.intent.order_id)
                 if isinstance(exc, Exception):
-                    raise OptionDomainError("EXPOSURE_DISPATCH_UNRESOLVED", "Native outcome requires reconciliation; automatic resubmission is blocked.", status=503) from exc
+                    raise OptionDomainError("EXPOSURE_DISPATCH_UNRESOLVED", "The original order is awaiting a broker callback. Automatic resubmission is blocked.", status=503) from exc
             raise

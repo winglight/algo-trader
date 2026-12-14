@@ -9870,7 +9870,7 @@ class StrategySpecService:
                     error_type = "broker_preflight_unavailable"
                     reason = "Broker execution service is unavailable. The order was not sent."
                 elif isinstance(exc, OrderServiceResponseError) and exc.status_code >= 500:
-                    reason = f"Orders returned HTTP {exc.status_code}. Submission status requires reconciliation."
+                    reason = f"Orders returned HTTP {exc.status_code}. The original order is awaiting a broker callback."
                 await self.repository.record_event(
                     package_id=int(deployment["package_id"]),
                     version_id=int(deployment["version_id"]),
@@ -9902,7 +9902,7 @@ class StrategySpecService:
             except Exception as exc:
                 submission_unknown = True
                 LOGGER.exception("Unexpected Orders submission error for intent %s", intent_id)
-                reason = "Order submission status could not be confirmed. Reconciliation is required."
+                reason = "The order submission is awaiting a broker callback."
                 await self.repository.record_event(
                     package_id=int(deployment["package_id"]),
                     version_id=int(deployment["version_id"]),
@@ -10025,7 +10025,7 @@ class StrategySpecService:
             risk_decisions=parity_risk_decisions,
         )
         if submission_unknown:
-            raise RuntimeError("workflow_signal_submission_unknown: reconciliation required")
+            raise RuntimeError("workflow_signal_submission_unknown: awaiting original broker callback")
         await finish_completed_flow()
         return deployment
 

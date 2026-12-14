@@ -3637,7 +3637,7 @@ async def test_runtime_order_propagates_future_contract_identity() -> None:
     (OrderServiceResponseError(400, "FUT order must provide local_symbol or last_trade_date"),
      False, "FUT order must provide local_symbol or last_trade_date"),
     (OrderServiceResponseError(500, "Unhandled server exception\nTraceback (most recent call last)"),
-     False, "Orders returned HTTP 500. Submission status requires reconciliation."),
+     False, "Orders returned HTTP 500. The original order is awaiting a broker callback."),
     (OrderServiceResponseError(503, {"code": "broker_preflight_unavailable"}),
      True, "Broker execution service is unavailable. The order was not sent."),
 ])

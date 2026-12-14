@@ -320,7 +320,7 @@ class LegacyExposureAdmission:
         require(self.risk is not None and self.guard is not None, "EXPOSURE_ADMISSION_UNAVAILABLE", "Risk and generation guard are required.")
         await self.guard.guard(target)
         state = await self.repository.prepare(order.id, request)
-        require(state["phase"] in {"PREPARED", "RESERVED"}, "EXPOSURE_DISPATCH_UNRESOLVED", "Previous send requires reconciliation.")
+        require(state["phase"] in {"PREPARED", "RESERVED"}, "EXPOSURE_DISPATCH_UNRESOLVED", "The previous submission is awaiting a broker callback.")
         if state["phase"] == "PREPARED":
             receipt = await self.risk.reserve(request)
             state = await self.repository.record_reservation(target, order.id, receipt)
@@ -353,7 +353,7 @@ class LegacyExposureAdmission:
             except Exception:
                 LOGGER.exception("Could not persist unresolved exposure dispatch for order %s", order.id)
             if isinstance(exc, Exception):
-                raise OptionDomainError("EXPOSURE_DISPATCH_UNRESOLVED", "Broker outcome requires reconciliation.", status=503) from exc
+                raise OptionDomainError("EXPOSURE_DISPATCH_UNRESOLVED", "The original order is awaiting a broker callback.", status=503) from exc
             raise
         try:
             await self.repository.finish(target, order.id, acknowledged=True)

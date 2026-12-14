@@ -1914,7 +1914,7 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         except TimeoutError as exc:
             if budget.when() is None:
                 raise BrokerOrderError(
-                    "Futures order acknowledgement timed out; reconcile the original request",
+                    "Futures order acknowledgement timed out. The original order is awaiting the broker callback.",
                     code="broker_order_outcome_unknown",
                 ) from exc
             LOGGER.warning("Futures order stopped before native send", extra={

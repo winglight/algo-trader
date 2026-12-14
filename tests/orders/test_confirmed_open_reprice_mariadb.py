@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from ati_shared_sdk.common.options.canonical import utc_string
+from ati_shared_sdk.common.options.canonical import canonical_bytes, utc_string
 from ati_shared_sdk.common.options.confirmed_open import ConfirmedOptionOpen
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.models import OptionExecutionSpec, OptionOrderGroupCommand
@@ -68,9 +68,6 @@ def test_confirmed_open_replace(case):
             opening = ConfirmedOptionOpen(order_id=target.account_id, spec=spec)
             service = OptionGroupService(repo, guard=SimpleNamespace(guard=AsyncMock()), risk=None)
             service._confirmed_price = AsyncMock(return_value="alpaca_paper")
-            if case in {"preflight_refused", "global_halt"}:
-                await OptionEventInbox(sessions).receive(target, source="TEST_UNRELATED",
-                    raw_payload=b'{"kind":"unrelated"}', native_event_id="other-order")
             receipt = await service.accept_confirmed_open(opening)
             original, scope = opening.command(1), opening.scope()
             identity = receipt.resource_id
@@ -83,6 +80,10 @@ def test_confirmed_open_replace(case):
                         side_effect=OptionDomainError("ACCOUNT_HALTED" if case == "global_halt" else
                             "BROKER_OPTIONS_CONTRACT_INVALID", "Fixture pre-send refusal")))
                     await service.dispatch(original)
+                    # A later unrelated callback does not undo proof that this
+                    # command never reached the native send boundary.
+                    await OptionEventInbox(sessions).receive(target, source="fixture-native-stream",
+                        raw_payload=b'{"kind":"unrelated"}', native_event_id="other-order")
                 else:
                     await dispatch.begin(original, None)
                     await dispatch.finish(original)
@@ -134,9 +135,11 @@ def test_confirmed_open_replace(case):
             evidence = OptionOwnershipRepository(sessions)
             async def observe(query):
                 return await evidence.snapshot(target, observed_runner_head=0, protection_query=query)
+            admitted = []
             async def finish(*, abandon=False):
                 return await finish_confirmed_open(repo, SimpleNamespace(repository=evidence, protection_snapshot=observe),
-                    identity, request, adapter=AsyncMock(return_value="alpaca_paper"), abandon=abandon)
+                    identity, request, adapter=AsyncMock(return_value="alpaca_paper"), abandon=abandon,
+                    on_admitted=admitted.append)
             if case != "never_sent":
                 assert (await finish()).status == "WAITING"
             if case == "abandoned":
@@ -150,15 +153,25 @@ def test_confirmed_open_replace(case):
                     await fill(1, spec.groups if case == "fully_filled" else 1)
                 await status("FILLED" if case == "fully_filled" else "CANCELED")
             if case == "partially_filled":
-                await inbox.receive(target, source="TEST_UNRELATED", raw_payload=b'{"kind":"unrelated"}',
-                    native_event_id="other-order-before-reprice")
+                fact = dict(kind="STATUS", correlation=native, status="CANCELED", effective_at=when)
+                delayed = await inbox.receive(target, source="fixture-native-stream",
+                    raw_payload=canonical_bytes(fact), native_event_id="delayed-terminal-callback")
                 assert not (await observe(scope)).ownership.complete
+                waiting = await finish()
+                assert (waiting.status, waiting.reason, waiting.successor_group_id) == (
+                    "WAITING", "ORDER_EVIDENCE_PENDING", None)
+                assert await finish() == waiting
+                assert len((await observe(scope)).groups) == 1
+                assert admitted == []
+                await inbox.stage(target, delayed["receipt_id"], fact)
+                assert (await inbox.apply(target, delayed["receipt_id"]))["processing_state"] == "APPLIED"
             result = await finish()
             if case in {"abandoned","fully_filled","unbalanced"}:
                 assert result.status == "SUPERSEDED"
                 assert len((await observe(scope)).groups) == 1
                 return
             assert result.status == "ACCEPTED" and await finish() == result
+            assert [command.order_group.order_group_id for command in admitted] == [result.successor_group_id]
             async with sessions() as session:
                 successor = OptionOrderGroupCommand.model_validate(payload((await row(session,
                     "SELECT request FROM option_order_group WHERE group_id=:id", {"id": result.successor_group_id}))["request"]))
@@ -201,6 +214,8 @@ async def test_close_replacement_and_archive_ignore_another_rounds_fills():
         await terminal(opening, "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "FILLED")
         for index in range(2):
             await record(repo, fills, target, opening, index)
+        other_spec, other = inputs(target, suffix="unrelated")
+        await prepare(repo, sessions, other_spec, other)
         await inbox.receive(target, source="TEST_UNRELATED", raw_payload=b'{"kind":"unrelated"}',
             native_event_id="other-order-before-close")
 
@@ -220,8 +235,6 @@ async def test_close_replacement_and_archive_ignore_another_rounds_fills():
             guardian_epoch=1, order_group_id=previous.order_group.order_group_id))
         assert receipt.account is None and receipt.remaining_groups == 2
 
-        other_spec, other = inputs(target, suffix="unrelated")
-        await prepare(repo, sessions, other_spec, other)
         await record(repo, fills, target, other, 0, fill_id="unrelated-fill")
         assert (await observe(scope)).financial_sequence > receipt.orders.financial_sequence
 
