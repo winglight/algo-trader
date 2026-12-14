@@ -1380,11 +1380,22 @@ def create_app(
         notification_retry_task = asyncio.create_task(
             notification_retry_worker(app), name="notification-delivery-retry"
         )
+        monthly_portfolio_task = None
+        if session_factory is not None:
+            from src.server.portfolio_monthly import MonthlyPortfolio
+
+            app.state.monthly_portfolio = MonthlyPortfolio(session_factory, app)
+            monthly_portfolio_task = asyncio.create_task(app.state.monthly_portfolio.run(), name="monthly-portfolio-review")
         try:
             yield
         except asyncio.CancelledError:
             LOGGER.info("API service lifespan cancelled; shutting down")
         finally:
+            if monthly_portfolio_task is not None:
+                monthly_portfolio_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await monthly_portfolio_task
+                app.state.monthly_portfolio = None
             notification_retry_task.cancel()
             with suppress(asyncio.CancelledError):
                 await notification_retry_task

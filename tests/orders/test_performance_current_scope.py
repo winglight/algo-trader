@@ -110,6 +110,24 @@ def test_ledger_sdk_roundtrip_filters_history_using_verified_current_binding(mon
     asyncio.run(run())
 
 
+@pytest.mark.asyncio
+async def test_monthly_ledger_proves_environment_and_reads_retained_fills_only(monkeypatch):
+    from hashlib import sha256
+
+    repo, calls = setup(monkeypatch, [(200, wire_summary() | {'brokerEnvironment': 'PAPER'})])
+    client = performance_client(repo)
+    try:
+        payload = await client.get_scoped_performance_ledger(as_of='2026-01-01T00:00:00Z')
+        assert payload['accountScope'] == {
+            'adapterId': 'ib', 'environment': 'PAPER',
+            'fingerprint': sha256(b'CURRENT_TEST_ACCOUNT').hexdigest(),
+        }
+        assert all(row['account'] == 'CURRENT_TEST_ACCOUNT' for row in payload['events'])
+        assert calls == ['/broker/account/performance-scope'] * 2
+    finally:
+        await client.aclose()
+
+
 @pytest.mark.parametrize("endpoint", [
     "overview", "calendar", "performance", "charts/daily", "charts/duration",
     "charts/time", "charts/symbols", "charts/weekly", "trades",

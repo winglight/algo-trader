@@ -1305,12 +1305,17 @@ async def get_order(order_id: int, request: Request) -> dict[str, Any]:
 @router.get("/orders/performance/v2/ledger")
 async def get_performance_ledger(
     request: Request, matched_reporting: bool = False, include_account_scope: bool = False,
+    as_of: datetime | None = None,
 ) -> dict[str, Any]:
     from src.orders.performance_service import PerformanceService, PerformanceScopeError
 
+    if as_of is not None and (as_of.utcoffset() is None or as_of > datetime.now(timezone.utc)):
+        raise HTTPException(422, detail="Ledger cutoff must be a timezone-aware past time")
+    scopes = []
     try:
         ledger = await PerformanceService(_get_repository(request)).current_account_ledger(
-            matched_reporting=matched_reporting,
+            matched_reporting=matched_reporting, as_of=as_of,
+            presentation_scope=scopes if include_account_scope else None,
         )
     except PerformanceScopeError as exc:
         code = str(exc)
@@ -1324,6 +1329,8 @@ async def get_performance_ledger(
         account = scope.get("accountId")
         result["accountScope"] = dict(adapterId=scope.get("adapterId"),
                                       fingerprint=sha256(account.encode()).hexdigest() if account else None)
+        if scopes:
+            result["accountScope"]["environment"] = scopes[0].broker_environment
     return result
 
 

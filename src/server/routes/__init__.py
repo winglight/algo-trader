@@ -26,6 +26,7 @@ from . import (
     orders,
     options,
     pnl_shares,
+    portfolio,
     risk,
     screeners,
     strategy_spec,
@@ -68,6 +69,7 @@ def include_routes(app: FastAPI) -> None:
     if options.options_enabled():
         app.include_router(options.router)
     app.include_router(pnl_shares.router)
+    app.include_router(portfolio.router)
     app.include_router(risk.router)
     app.include_router(risk.compat_router)
     app.include_router(screeners.router)
