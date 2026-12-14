@@ -844,11 +844,6 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         account_setter = getattr(active_adapter, "set_account_update_handler", None)
         if callable(account_setter):
             account_setter(_handle_account_summary)
-        reconciliation_setter = getattr(
-            active_adapter, "set_reconciliation_handler", None
-        )
-        if callable(reconciliation_setter):
-            reconciliation_setter(_handle_reconciliation)
         market_data_setter = getattr(
             active_adapter, "set_market_data_update_handler", None
         )
@@ -1046,8 +1041,6 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             account_setter = getattr(active_adapter, "set_account_update_handler", None)
             if callable(account_setter):
                 account_setter(None)
-            if callable(reconciliation_setter):
-                reconciliation_setter(None)
             adapter_start_task.cancel()
             with suppress(asyncio.CancelledError):
                 await adapter_start_task

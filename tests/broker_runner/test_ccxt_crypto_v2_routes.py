@@ -98,6 +98,9 @@ class FakeV2Adapter:
     def set_account_update_handler(self, handler):
         self.account_handler = handler
 
+    def set_reconciliation_handler(self, handler):
+        raise AssertionError("Runner must not register broker reconciliation handlers")
+
     def set_market_data_update_handler(self, handler):
         self.market_data_handler = handler
 
