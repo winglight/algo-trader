@@ -28,6 +28,45 @@ def repository(mock_session_factory):
     policy = RetryPolicy(attempts=3, base_delay=0.01, max_delay=0.1)
     return OrderRepository(session_factory=mock_session_factory, retry_policy=policy)
 
+
+@pytest.mark.asyncio
+async def test_crypto_schema_upgrades_an_existing_database_once(repository):
+    legacy = [{"name": name, "nullable": "NO"} for name in
+              ("signed_contracts_decimal", "mark_notional_decimal", "funding_rate_decimal")]
+    migrated = [{**row, "nullable": "YES"} for row in legacy]
+    unique = [{"name": "crypto_strategy_command_id", "non_unique": 0}]
+    repository._get_available_columns = AsyncMock(return_value={
+        "execution_policy_id", "reduce_only", "margin_mode", "leverage_decimal",
+    })
+    repository.fetch_all = AsyncMock(side_effect=[legacy, [], unique, migrated, unique])
+    repository.execute = AsyncMock()
+
+    await repository.ensure_crypto_strategy_schema()
+    await repository.ensure_crypto_strategy_schema()
+
+    assert repository._crypto_strategy_schema_ready
+    first, second = (call.args[0] for call in repository.execute.await_args_list)
+    assert "MODIFY COLUMN funding_rate_decimal DECIMAL(38,18) NULL" in first
+    assert "ADD UNIQUE KEY IF NOT EXISTS uq_orders_crypto_strategy_command" in second
+
+
+@pytest.mark.asyncio
+async def test_crypto_schema_installs_missing_perpetual_schema_before_the_new_migrations(repository):
+    legacy = [{"name": name, "nullable": "NO"} for name in
+              ("signed_contracts_decimal", "mark_notional_decimal", "funding_rate_decimal")]
+    unique = [{"name": "crypto_strategy_command_id", "non_unique": 0}]
+    repository.fetch_all = AsyncMock(side_effect=[[], legacy, [], unique])
+    repository.execute = AsyncMock()
+
+    await repository.ensure_crypto_strategy_schema()
+
+    assert repository._crypto_strategy_schema_ready
+    perpetual, ledger, optional_terms, commands = (call.args[0] for call in repository.execute.await_args_list)
+    assert "ADD COLUMN IF NOT EXISTS leverage_decimal" in perpetual
+    assert "CREATE TABLE IF NOT EXISTS funding_ledger" in ledger
+    assert "MODIFY COLUMN funding_rate_decimal DECIMAL(38,18) NULL" in optional_terms
+    assert "ADD UNIQUE KEY IF NOT EXISTS uq_orders_crypto_strategy_command" in commands
+
 @pytest.mark.asyncio
 async def test_create_retry_success(repository, mock_session):
     # Mock available columns

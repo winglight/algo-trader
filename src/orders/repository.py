@@ -14,12 +14,14 @@ from ati_shared_sdk.common.accounting.rounding import MoneyRoundingPolicy
 from ati_shared_sdk.common.market_data.equity_calendar import NEW_YORK
 from ati_shared_sdk.common.schemas import FundingLedgerEntryV1, canonical_decimal_string
 from enum import Enum
+from pathlib import Path
 
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from algo_trader_broker_sdk.metadata import validate_adapter_metadata
 
 from ati_shared_sdk.common.orders import OrderSide
 from ati_shared_sdk.database import BaseRepository
+from ati_shared_sdk.database.initialization import split_sql_statements
 from .models import (
     OrderFillRecord,
     FundingLedgerRecord,
@@ -85,14 +87,19 @@ class OrderRepository(BaseRepository):
             )
             return await self.get_by_id(order_id)
         reason = 'Auto-inactive: zombie order (no broker ID)'
+        crypto_fence = (
+            "AND JSON_EXTRACT(raw_payload, '$.metadata.cryptoStrategyMarket') IS NULL"
+            if "raw_payload" in available else ""
+        )
         async with self.session_factory() as session:
             result = await session.execute(
-                """UPDATE orders SET status = ?, rejection_reason = ?, updated_at = ?
+                f"""UPDATE orders SET status = ?, rejection_reason = ?, updated_at = ?
                 WHERE id = ? AND status IN (?, ?) AND created_at <= ?
                 AND (adapter_order_id IS NULL OR adapter_order_id = '')
                 AND COALESCE(filled_quantity, 0) = 0 AND is_deleted = 0
                 AND COALESCE(reduce_only, 0) = 0
-                AND COALESCE(position_effect, '') NOT IN ('CLOSE', 'REDUCE')""",
+                AND COALESCE(position_effect, '') NOT IN ('CLOSE', 'REDUCE')
+                {crypto_fence}""",
                 (OrderStatus.INACTIVE.value, reason, self._format_datetime(datetime.now(timezone.utc)),order_id,
                  OrderStatus.SUBMITTED.value,OrderStatus.PENDING_SUBMIT.value,self._format_datetime(cutoff)))
             if getattr(result,'rowcount',0):
@@ -291,6 +298,7 @@ class OrderRepository(BaseRepository):
         self._orders_columns: set[str] | None = None
         self._columns_lock = asyncio.Lock()
         self._spec_exit_unique_indexes: set[str] = set()
+        self._crypto_strategy_schema_ready = False
 
     async def upsert_funding_entry(
         self, entry: FundingLedgerEntryV1 | Mapping[str, Any]
@@ -479,7 +487,7 @@ class OrderRepository(BaseRepository):
         columns, values = self._build_order_insert_columns(order)
         available = await self._get_available_columns()
         metadata = (order.raw_payload or {}).get("metadata") or {}
-        if metadata.get("cryptoStrategyMarket") is not None and "crypto_strategy_command_id" not in available:
+        if metadata.get("cryptoStrategyMarket") is not None and not self._crypto_strategy_schema_ready:
             raise RuntimeError("crypto_strategy_idempotency_schema_unavailable")
         if order.spec_exit_key and not {"spec_exit_key", "spec_exit_dispatch_state"}.issubset(available):
             raise RuntimeError("spec_exit_admission_schema_unavailable")
@@ -2163,6 +2171,39 @@ class OrderRepository(BaseRepository):
 
         self._orders_columns = None
         await self._get_available_columns()
+
+    async def ensure_crypto_strategy_schema(self) -> None:
+        """Apply the installed, additive crypto migrations during Orders startup."""
+        migrations = Path(__file__).with_name("migrations")
+        ledger_sql = """
+            SELECT COLUMN_NAME AS name, IS_NULLABLE AS nullable FROM information_schema.COLUMNS
+            WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'funding_ledger'
+              AND COLUMN_NAME IN ('signed_contracts_decimal', 'mark_notional_decimal', 'funding_rate_decimal')
+        """
+        unique_key_sql = """
+            SELECT COLUMN_NAME AS name, NON_UNIQUE AS non_unique FROM information_schema.STATISTICS
+            WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'orders'
+              AND INDEX_NAME = 'uq_orders_crypto_strategy_command'
+        """
+        funding_columns = await self.fetch_all(ledger_sql)
+        perpetual_columns = {"execution_policy_id", "reduce_only", "margin_mode", "leverage_decimal"}
+        if not funding_columns or not perpetual_columns.issubset(await self._get_available_columns()):
+            bootstrap = (migrations / "20260815_100000_phase5_perpetual_paper.sql").read_text(encoding="utf-8")
+            for statement in split_sql_statements(bootstrap):
+                await self.execute(statement)
+            self._orders_columns = None
+            funding_columns = await self.fetch_all(ledger_sql)
+        if len(funding_columns) != 3:
+            raise RuntimeError("crypto_strategy_funding_ledger_schema_unavailable")
+        if any(row["nullable"] != "YES" for row in funding_columns):
+            await self.execute((migrations / "20261215_100000_funding_bill_observations.sql").read_text(encoding="utf-8"))
+        expected_index = [{"name": "crypto_strategy_command_id", "non_unique": 0}]
+        if await self.fetch_all(unique_key_sql) != expected_index:
+            await self.execute((migrations / "20261215_110000_crypto_strategy_commands.sql").read_text(encoding="utf-8"))
+            if await self.fetch_all(unique_key_sql) != expected_index:
+                raise RuntimeError("crypto_strategy_idempotency_schema_unavailable")
+            self._orders_columns = None
+        self._crypto_strategy_schema_ready = True
 
     async def ensure_trade_attribution_columns(self) -> None:
         """Ensure explicit trade attribution columns exist for close-order persistence."""

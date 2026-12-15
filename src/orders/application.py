@@ -610,6 +610,11 @@ def create_app(
         except Exception:
             LOGGER.exception("Failed to ensure option contract columns on orders table")
         await repository_obj.validate_adapter_schema()
+        if repository is None:
+            try:
+                await repository_obj.ensure_crypto_strategy_schema()
+            except Exception:
+                LOGGER.exception("Failed to ensure the crypto strategy schema")
 
         assessment_gate=resources.assessment_gate
         if assessment_gate is None and callable(getattr(repository_obj,'session_factory',None)):

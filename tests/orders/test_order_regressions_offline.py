@@ -93,7 +93,7 @@ class Repository(RepositoryMethods):
             "id": "INTEGER PRIMARY KEY", "status": "TEXT", "rejection_reason": "TEXT",
             "updated_at": "TEXT", "created_at": "TEXT", "adapter_order_id": "TEXT",
             "filled_quantity": "REAL DEFAULT 0", "is_deleted": "INTEGER DEFAULT 0",
-            "reduce_only": "INTEGER DEFAULT 0", "position_effect": "TEXT",
+            "reduce_only": "INTEGER DEFAULT 0", "position_effect": "TEXT", "raw_payload": "TEXT",
         }
         self.connection.execute("CREATE TABLE orders (" + ", ".join(
             name + " " + definition for name, definition in definitions.items()
@@ -134,7 +134,7 @@ class Repository(RepositoryMethods):
 
 ALL_COLUMNS = {
     "id", "status", "rejection_reason", "updated_at", "created_at",
-    "adapter_order_id", "filled_quantity", "is_deleted", "reduce_only", "position_effect",
+    "adapter_order_id", "filled_quantity", "is_deleted", "reduce_only", "position_effect", "raw_payload",
 }
 CUTOFF = datetime(2026, 11, 16, 12, 1, tzinfo=timezone.utc)
 
@@ -184,6 +184,7 @@ class UnidentifiedSchemaTests(unittest.IsolatedAsyncioTestCase):
         protections = [
             {"adapter_order_id": "native-id"}, {"filled_quantity": 1}, {"is_deleted": 1},
             {"reduce_only": 1}, {"position_effect": "CLOSE"}, {"position_effect": "REDUCE"},
+            {"raw_payload": '{"metadata":{"cryptoStrategyMarket":{}}}'},
             {"status": "Filled"}, {"created_at": "2026-11-16 12:02:00"},
         ]
         for fields in protections:
@@ -232,12 +233,14 @@ class CallbackTests(unittest.IsolatedAsyncioTestCase):
         service._serialise_record = Mock(return_value={})
         service._channel = lambda value: value
         service._publish_broker_rejection_alert = AsyncMock()
+        service._publish_spec_daily_metrics = AsyncMock()
         service._assessment_gate = object()
         return service
 
     def record(self):
         return SimpleNamespace(
-            id=1, execution_target_id=None, adapter_order_id="offline-native",
+            id=1, command_id="offline-command", metrics_owner_id=None,
+            execution_target_id=None, adapter_order_id="offline-native",
             symbol="OFFLINE", side=SimpleNamespace(value="BUY"), reduce_only=False,
             position_effect=None, filled_quantity=1, avg_fill_price=10, fill_price=10,
             status=SimpleNamespace(value="Filled"),
