@@ -108,7 +108,6 @@ async def confirmed_reprice(group_id: str, operation: str, request: Request, bac
     return await finish_confirmed_open(service.repository, getattr(terminal, "ownership", None),
         group_id, command, adapter=service._adapter_identity,
         abandon=operation == "abandon",
-        refresh_funds=service.current_opening_funds,
         on_admitted=lambda admitted: background.add_task(service.dispatch_admitted_open, admitted))
 
 

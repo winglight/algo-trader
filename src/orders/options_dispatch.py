@@ -9,7 +9,7 @@ from ati_shared_sdk.common.options.errors import require
 from ati_shared_sdk.common.options.models import OptionExecutionSpec, OptionOrderGroupCommand
 from ati_shared_sdk.common.options.option_dispatch import OptionDispatchApproval, native_no_effect_snapshot_hash
 from ati_shared_sdk.common.options.order_events import BrokerCorrelation, BrokerOrderStatusFact, client_order_reference
-from src.orders.confirmed_option_exposure import check_confirmed_open_capacity, check_confirmed_open_funding
+from src.orders.confirmed_option_exposure import check_confirmed_open_capacity
 
 from .options_inbox import OptionEventInbox
 from .options_leases import OptionWriterLeaseRepository
@@ -148,10 +148,8 @@ class OptionGroupDispatchRepository:
             require(state["status"] == "SENDING" and state["admission_phase"] == "AUTHORIZED",
                     "DISPATCH_NOT_STARTED", "Opening send has not started.")
             spec = OptionExecutionSpec.model_validate(payload(state["frozen_spec"]))
-            funds_expiry = await check_confirmed_open_funding(session, spec, group, now, queued=True)
             result = OptionDispatchApproval(command_hash=command.payload_hash, guardian_instance_id="orders-confirmed-open",
-                spec=spec, market=None, checked_at=utc_string(now),
-                valid_until=utc_string(min(utc_datetime(command.expires_at), funds_expiry)))
+                spec=spec, market=None, checked_at=utc_string(now), valid_until=command.expires_at)
             result.check(command, now)
             return result
 

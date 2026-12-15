@@ -9,7 +9,6 @@ from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.canonical import utc_datetime
 from ati_shared_sdk.common.options.models import OptionOrderGroupCommand
 from ati_shared_sdk.common.options.option_dispatch import OptionDispatchNoEffect
-from .confirmed_option_exposure import OPEN_FUNDING_REFUSALS
 from .options_dispatch import OptionGroupDispatchRepository
 from .options_cancel import OptionCancelRepository
 from .options_lease_service import current_execution_target
@@ -29,9 +28,9 @@ async def _read_close_checks(*reads):
 
 
 class OptionGroupService:
-    def __init__(self, repository, *, guard, risk, runner=None, signals=None, account=None):
+    def __init__(self, repository, *, guard, risk, runner=None, signals=None):
         self.repository, self.guard, self.risk = repository, guard, risk
-        self.runner, self.account = runner, account
+        self.runner = runner
         self.emergency = None
         self.copilot = None
         self.paper_authority = None
@@ -40,28 +39,6 @@ class OptionGroupService:
         self.cancels = OptionCancelRepository(repository.sessions)
         self._dispatch_slots = asyncio.Semaphore(4)
         self._account_dispatch_locks = {}
-
-    async def current_opening_funds(self, target, max_age_ms):
-        require(self.account is not None, 'ACCOUNT_FUNDING_UNAVAILABLE',
-                'Confirmed openings need the authenticated Account service.')
-        try:
-            evidence = await self.account.snapshot(target, refresh=False)
-        except OptionDomainError as exc:
-            if exc.code not in {'ACCOUNT_SNAPSHOT_STALE', 'ACCOUNT_SNAPSHOT_NOT_OBSERVED',
-                               'OWNERSHIP_STALE', 'POSITION_SNAPSHOT_STALE', 'ACCOUNT_CAPABILITIES_EXPIRED'}:
-                raise
-        else:
-            elapsed = datetime.now(timezone.utc) - utc_datetime(evidence.observation.as_of)
-            if 0 <= elapsed.total_seconds() * 1000 < max_age_ms:
-                return
-        await self.account.snapshot(target, refresh=True)
-
-    async def retire_unsubmitted_open(self, command, version, reason):
-        from ati_shared_sdk.common.options.cancel import OptionCancelRequest
-        group = command.order_group
-        await self.cancels.request(group.order_group_id, OptionCancelRequest(
-            context=group.execution_target, command_id="retire-"+command.payload_hash,
-            expected_version=version, reason=reason), issuer="options", details=None)
 
     async def _expire_recovered_dispatch(self, command, error):
         if isinstance(error, OptionDispatchNoEffect):
@@ -248,13 +225,10 @@ class OptionGroupService:
             # A queued, expired command cannot start a send. Reject before
             # current broker/funding reads or a full financial projection;
             # SENDING/UNKNOWN attempts still take their read-only recovery.
-            if datetime.now(timezone.utc) >= utc_datetime(command.expires_at):
-                require(group.action == 'OPEN', 'CLOSE_PERMIT_EXPIRED', 'The queued close expired before dispatch.')
-                await self.retire_unsubmitted_open(command, state['resource_version'], 'EXPIRED_BEFORE_SEND')
-                return None
+            require(datetime.now(timezone.utc) < utc_datetime(command.expires_at),
+                    'QUOTE_EXPIRED' if group.action == 'OPEN' else 'CLOSE_PERMIT_EXPIRED',
+                    'The queued order command expired before dispatch.')
             await current_execution_target(self.guard, group.execution_target)
-            if group.action == 'OPEN' and group.reservation_id is None:
-                await self.current_opening_funds(group.execution_target, int(state['account_max_age_ms']))
         if not recover:
             owner = None
             if group.action != "OPEN":
@@ -268,7 +242,10 @@ class OptionGroupService:
                     raise
                 # This attempt did not enter SENDING. Retain a real no-send
                 # proof instead of leaving an invalid opening in the queue.
-                await self.retire_unsubmitted_open(command, state["resource_version"], exc.code)
+                from ati_shared_sdk.common.options.cancel import OptionCancelRequest
+                await self.cancels.request(group.order_group_id, OptionCancelRequest(
+                    context=group.execution_target, command_id="retire-"+command.payload_hash,
+                    expected_version=state["resource_version"], reason=exc.code), issuer="options", details=None)
                 return None
         try:
             handoff_log = LOGGER.warning if perf_counter()-started > 1 else LOGGER.info
@@ -287,7 +264,7 @@ class OptionGroupService:
                 await self._expire_recovered_dispatch(command, exc)
             if not recover:
                 if (group.action == 'OPEN' and group.reservation_id is None
-                        and getattr(exc, 'code', None) in OPEN_FUNDING_REFUSALS | {'BROKER_OPTIONS_CONTRACT_INVALID', 'ACCOUNT_HALTED',
+                        and getattr(exc, 'code', None) in {'BROKER_OPTIONS_CONTRACT_INVALID', 'ACCOUNT_HALTED',
                             'ACCOUNT_RISK_EXCEEDED', 'ACCOUNT_RISK_USAGE_UNAVAILABLE',
                             'ACCOUNT_RISK_NOT_CONFIGURED', 'ACCOUNT_RECOVERY_REQUIRED',
                             'ENTRY_QUOTE_UNAVAILABLE', 'ENTRY_PROTECTION_ALREADY_TRIGGERED', 'ENTRY_LIMIT_AWAY_FROM_BOOK',
@@ -489,10 +466,9 @@ class OptionGroupService:
         receipt = await self.repository.accepted(command)
         if receipt is not None:
             return receipt
-        adapter_id = await self._confirmed_price(request.spec, command.order_group.signed_limit)
-        await self.current_opening_funds(target, request.spec.risk_policy.account_snapshot_max_age_ms)
         receipt = await self.repository.accept(command, request.spec, issuer="options",
-            guardian_instance_id=lease.guardian_instance_id, adapter_id=adapter_id, confirmed_open=True)
+            guardian_instance_id=lease.guardian_instance_id, adapter_id=await self._confirmed_price(request.spec, command.order_group.signed_limit),
+            confirmed_open=True)
         if background is not None:
             background.add_task(self.dispatch_admitted_open,command)
         return receipt

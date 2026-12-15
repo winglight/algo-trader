@@ -551,8 +551,7 @@ def create_app(
         app.state.option_group_service = OptionGroupService(
             resources.option_group_repository or OptionOrderGroupRepository(option_sessions),
             guard=resources.option_context_guard, risk=option_risk,
-            runner=option_runner_client or getattr(resources.option_context_guard, "client", None),
-            signals=option_changes, account=option_account)
+            runner=option_runner_client or getattr(resources.option_context_guard, "client", None), signals=option_changes)
         if resources.redis_manager is not None and option_auth.outbound_token('orders'):
             from ati_shared_sdk.common.options.intraday_paper import PaperEntryAuthorityClient
             options_resolver = ServiceConfigResolver('options', discovery=RedisServiceDiscovery(resources.redis_manager))
@@ -764,8 +763,7 @@ def create_app(
     app.state.option_journal_collector = resources.option_journal_collector
     app.state.option_group_service = (OptionGroupService(resources.option_group_repository,
         guard=resources.option_context_guard, risk=option_risk,
-        runner=option_runner_client or getattr(resources.option_context_guard, "client", None),
-        account=option_account) if resources.option_group_repository is not None else None)
+        runner=option_runner_client or getattr(resources.option_context_guard, "client", None)) if resources.option_group_repository is not None else None)
     app.state.option_ownership_service = (OptionOwnershipService(resources.option_ownership_repository,
         resources.option_context_guard, option_runner_client or getattr(resources.option_context_guard, "client", None))
         if resources.option_ownership_repository is not None else None)
