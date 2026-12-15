@@ -8,6 +8,8 @@ import math
 import re
 from typing import Any, Iterable, Mapping
 
+from ati_shared_sdk.common.strategy_semantics.indicators import atr_series
+
 
 _TIMEFRAME_PATTERN = re.compile(r"^(?:bar_)?(?P<count>\d+)(?P<unit>s|m|h|d)$", re.I)
 
@@ -105,6 +107,28 @@ def rsi_points(bars: Iterable[Mapping[str, Any]], length: int = 14) -> list[dict
     return points
 
 
+def atr_points(bars: Iterable[Mapping[str, Any]], length: int = 14) -> list[dict[str, Any]]:
+    """Calculate Wilder's ATR on chart bars, including gaps from the previous close."""
+
+    times: list[int] = []
+    highs: list[float] = []
+    lows: list[float] = []
+    closes: list[float] = []
+    for bar in bars:
+        timestamp = _timestamp(bar.get("timestamp"))
+        high = _number(bar.get("high"))
+        low = _number(bar.get("low"))
+        close = _number(bar.get("close"))
+        if timestamp is None or high is None or low is None or close is None or high < low:
+            continue
+        times.append(int(timestamp.timestamp()))
+        highs.append(high)
+        lows.append(low)
+        closes.append(close)
+    values = atr_series(highs, lows, closes, max(1, int(length)))
+    return [{"time": time, "value": value} for time, value in zip(times, values, strict=True)]
+
+
 @dataclass(slots=True)
 class _IndicatorState:
     symbol: str
@@ -116,7 +140,7 @@ class _IndicatorState:
 
 
 class BuiltInIndicatorEngine:
-    """Maintain backend-authoritative EMA(3), RSI(14), and DOM CVD series."""
+    """Maintain backend-authoritative EMA(3), RSI(14), ATR(14), and DOM CVD series."""
 
     def __init__(self, *, max_points: int = 10_000) -> None:
         self._max_points = max(100, int(max_points))
@@ -222,6 +246,15 @@ class BuiltInIndicatorEngine:
                     "resetPolicy": "cme_trading_session",
                     "points": cvd,
                 },
+                {
+                    "id": "atr14",
+                    "title": "ATR 14",
+                    "placement": "separate",
+                    "paneKey": "atr",
+                    "style": "line",
+                    "color": "#d97706",
+                    "points": atr_points(state.bars),
+                },
             ],
         }
 
@@ -232,6 +265,7 @@ BUILTIN_INDICATOR_CATALOG = {
         {"id": "ema3", "title": "EMA 3", "placement": "overlay", "source": "bar"},
         {"id": "rsi14", "title": "RSI 14", "placement": "separate", "source": "bar"},
         {"id": "cvd", "title": "CVD (DOM)", "placement": "separate", "source": "dom"},
+        {"id": "atr14", "title": "ATR 14", "placement": "separate", "source": "bar"},
     ],
 }
 
@@ -239,6 +273,7 @@ BUILTIN_INDICATOR_CATALOG = {
 __all__ = [
     "BUILTIN_INDICATOR_CATALOG",
     "BuiltInIndicatorEngine",
+    "atr_points",
     "ema_points",
     "rsi_points",
     "timeframe_seconds",
