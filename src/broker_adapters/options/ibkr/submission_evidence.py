@@ -4,8 +4,9 @@ from types import SimpleNamespace
 
 from algo_trader_broker_adapter_ibkr_paper.options_identity import native_json
 from algo_trader_broker_adapter_ibkr_paper.options_orders import acknowledgement
-from algo_trader_broker_sdk.options import OptionExecutionRequest, OptionScope, option_from_payload
-from ati_shared_sdk.common.options.account_evidence import account_key
+from algo_trader_broker_sdk.options import OptionExecutionRequest, option_from_payload
+from ati_shared_sdk.common.broker.options_validation import scope_of
+from ati_shared_sdk.common.options.account_evidence import account_key, execution_account_key
 from ati_shared_sdk.common.options.canonical import digest, strict_json_loads
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.market_reads import market_scope
@@ -33,9 +34,8 @@ def submission_frame(raw):
 
 async def retained_submission(sessions, observed, raw, prepared, request):
     code = 'DISPATCH_EVIDENCE_INVALID'
-    require(request.expected_generation <= observed.expected_generation and
-            raw['native_event_id'] == prepared.get('order_ref') == request.client_order_id, code,
-            'Historical submission changed its original generation or native reference.')
+    require(raw['native_event_id'] == prepared.get('order_ref') == request.client_order_id, code,
+            'Historical submission changed its native reference.')
     async with sessions() as session:
         record = await _row(session, '''SELECT * FROM broker_option_dispatch
             WHERE account_key=:key AND client_order_id=:client''',
@@ -48,20 +48,18 @@ async def retained_submission(sessions, observed, raw, prepared, request):
     command = OptionOrderGroupCommand.model_validate(_payload(record['request_payload']))
     group = command.order_group
     original = group.execution_target
-    # A retained exit can keep its logical order identity while Runner sends
-    # the exact native request on a newer connection to the same account.
-    prepared_context = original.model_copy(update={'expected_generation': request.expected_generation})
+    # The decoder consumes the original wire scope. Order ownership follows
+    # the stable account and the exact accepted command and native receipt.
+    prepared_context = observed.model_copy(update={'expected_generation': request.expected_generation})
     require(command.payload_hash == record['command_hash'] and
-            account_key(original) == account_key(observed) and original.profile_id == observed.profile_id and
-            market_scope(prepared_context) ==
-            OptionScope(**{name: getattr(request, name) for name in OptionScope.__dataclass_fields__}), code,
-            'Historical submission changed its prepared account or connection.')
-    if prepared_context != original:
-        require(original.environment == 'PAPER' and original.broker == 'IBKR'
-                and request.expected_generation > original.expected_generation
-                and group.action in {'CLOSE', 'REDUCE_RESIDUAL'}
-                and all(leg.position_effect == 'CLOSE' for leg in request.legs), code,
-                'A rebound historical submission must reduce the same IB Paper account.')
+            execution_account_key(original) == execution_account_key(observed) and
+            market_scope(prepared_context) == scope_of(request), code,
+            'Historical submission changed its prepared account or profile.')
+    require((request.command_id, request.plan_hash, request.groups, request.signed_limit) ==
+            (group.command_id, group.plan_hash, group.groups, group.signed_limit) and
+            [(leg.leg_id, leg.binding.canonical_id, leg.side, leg.ratio, leg.position_effect) for leg in request.legs] ==
+            [(leg.leg_id, leg.contract_id, leg.side, leg.ratio_qty, leg.position_intent.split('_TO_')[1])
+             for leg in group.legs], code, 'Historical submission differs from the accepted order and legs.')
     receipt_payload = _payload(record['receipt_payload'])
     require(record['receipt_hash'] == digest(receipt_payload) and isinstance(prepared.get('order'), dict), code,
             'Historical submission lacks intact native acknowledgement evidence.')
@@ -71,7 +69,7 @@ async def retained_submission(sessions, observed, raw, prepared, request):
 
 async def original_submission_target(sessions, observed, raw):
     frame, prepared, request = submission_frame(raw)
-    if request.expected_generation == observed.expected_generation:
+    if scope_of(request) == market_scope(observed):
         return observed
     _, prepared_context, retained = await retained_submission(sessions, observed, raw, prepared, request)
     code = 'DISPATCH_EVIDENCE_INVALID'
@@ -89,7 +87,7 @@ async def original_submission_target(sessions, observed, raw):
 
 async def normalize_empty_historical_submission(journal, target, raw):
     frame, prepared, request = submission_frame(raw)
-    if frame.get('observations') != [] or request.expected_generation > target.expected_generation:
+    if frame.get('observations') != []:
         return None
     original, _, retained = await retained_submission(journal.sessions, target, raw, prepared, request)
     parent = retained.parent_order_ref

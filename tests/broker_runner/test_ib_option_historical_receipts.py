@@ -50,7 +50,7 @@ async def test_repeat_fee_with_inferred_composite_keeps_existing_single_option_i
             source='IB_CALLBACK', source_id='fixture-exec:1', native_revision=1)
 
 
-def historical_submission(*, physical_target=TARGET, reduce_only=False):
+def historical_submission(*, physical_target=TARGET, reduce_only=False, native_position_effect=None):
     _, command = inputs(TARGET)
     if reduce_only:
         command, _ = closing(command, TARGET)
@@ -58,8 +58,9 @@ def historical_submission(*, physical_target=TARGET, reduce_only=False):
     ref = client_order_reference(TARGET, group.order_group_id)
     clock = utc_string(datetime.now(timezone.utc))
     intents = tuple(OptionLegIntent(leg.leg_id, BrokerOptionBinding('ibkr_paper', 'fixture', 'paper',
-        TARGET.account_id, leg.contract_id, str(100 + index), 'fixture-'+leg.leg_id, 'SMART', clock, 'test'),
-        leg.side, leg.position_intent.split('_TO_')[1], leg.ratio_qty) for index, leg in enumerate(group.legs))
+        physical_target.account_id, leg.contract_id, str(100 + index), 'fixture-'+leg.leg_id, 'SMART', clock, 'test'),
+        leg.side, native_position_effect or leg.position_intent.split('_TO_')[1], leg.ratio_qty)
+        for index, leg in enumerate(group.legs))
     request = OptionExecutionRequest(**dataclass_to_payload(scope_of(physical_target)), command_id=group.command_id,
         client_order_id=ref, plan_hash=group.plan_hash, authorization_ref=group.close_permit_id or command.payload_hash,
         quote_snapshot_ref=command.quote_snapshot_hash, valid_until=command.expires_at,
@@ -127,11 +128,11 @@ async def test_empty_submission_recovers_only_the_retained_native_order_link(mon
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('observed_after_another_reconnect', [False, True])
-async def test_empty_rebound_close_replays_to_original_order(monkeypatch, observed_after_another_reconnect):
+@pytest.mark.parametrize('observed_offset', [-1, 0, 1])
+async def test_empty_rebound_close_replays_to_original_order(monkeypatch, observed_offset):
     physical = TARGET.model_copy(update={'expected_generation': TARGET.expected_generation + 1})
     observed = physical.model_copy(update={
-        'expected_generation': physical.expected_generation + int(observed_after_another_reconnect),
+        'expected_generation': physical.expected_generation + observed_offset,
     })
     raw, record = historical_submission(physical_target=physical, reduce_only=True)
     monkeypatch.setattr(submission_evidence, '_row', AsyncMock(return_value=record))
@@ -150,15 +151,16 @@ async def test_empty_rebound_close_replays_to_original_order(monkeypatch, observ
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('reduce_only, changes', [
-    (False, {'expected_generation': TARGET.expected_generation + 1}),
-    (True, {'expected_generation': TARGET.expected_generation - 1}),
-    (True, {'expected_generation': TARGET.expected_generation + 1, 'profile_id':'other-profile'}),
+@pytest.mark.parametrize('changes, native_position_effect', [
+    ({'account_id':'other-account'}, None),
+    ({'profile_id':'other-profile'}, None),
+    ({}, 'OPEN'),
 ])
-async def test_empty_submission_rejects_unauthorized_native_connection(monkeypatch, reduce_only, changes):
+async def test_empty_submission_rejects_changed_account_profile_or_order(monkeypatch, changes, native_position_effect):
     physical = TARGET.model_copy(update=changes)
     observed = TARGET.model_copy(update={'expected_generation': TARGET.expected_generation + 2})
-    raw, record = historical_submission(physical_target=physical, reduce_only=reduce_only)
+    raw, record = historical_submission(physical_target=physical, reduce_only=True,
+                                        native_position_effect=native_position_effect)
     frame = strict_json_loads(raw['raw_payload'])
     frame['observations'] = []
     raw.update(source='IB_OPTION_SUBMISSION', receipt_id='fixture-rebound-rejected', raw_payload=canonical_bytes(frame),
