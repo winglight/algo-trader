@@ -428,6 +428,10 @@ CREATE TABLE IF NOT EXISTS orders (
     account VARCHAR(191) NULL,
     source VARCHAR(191) NULL,
     raw_payload JSON NULL,
+    crypto_strategy_command_id VARCHAR(191) GENERATED ALWAYS AS (
+        CASE WHEN JSON_EXTRACT(raw_payload, '$.metadata.cryptoStrategyMarket') IS NOT NULL
+             THEN command_id ELSE NULL END
+    ) PERSISTENT,
     pricing_trace_json LONGTEXT NULL,
     workflow_id VARCHAR(191) NULL,
     spec_hash VARCHAR(191) NULL,
@@ -447,6 +451,7 @@ CREATE TABLE IF NOT EXISTS orders (
     pricing_policy VARCHAR(64) NULL,
     is_deleted TINYINT(1) NOT NULL DEFAULT 0,
     CONSTRAINT uq_orders_spec_exit_key UNIQUE KEY (spec_exit_key),
+    UNIQUE KEY uq_orders_crypto_strategy_command (crypto_strategy_command_id),
     CONSTRAINT uq_orders_adapter_ref UNIQUE KEY (adapter_id, adapter_order_ref),
     CONSTRAINT uq_orders_adapter_order UNIQUE KEY (adapter_id, adapter_order_id),
     CONSTRAINT uq_orders_execution_target_broker_order UNIQUE KEY (execution_target_id, broker_order_id),
@@ -463,9 +468,9 @@ CREATE TABLE IF NOT EXISTS funding_ledger (
     execution_target_id VARCHAR(191) NOT NULL,
     instrument_id VARCHAR(191) NOT NULL,
     position_group_id VARCHAR(191) NULL,
-    signed_contracts_decimal DECIMAL(38,18) NOT NULL,
-    mark_notional_decimal DECIMAL(38,18) NOT NULL,
-    funding_rate_decimal DECIMAL(38,18) NOT NULL,
+    signed_contracts_decimal DECIMAL(38,18) NULL,
+    mark_notional_decimal DECIMAL(38,18) NULL,
+    funding_rate_decimal DECIMAL(38,18) NULL,
     amount_decimal DECIMAL(38,18) NOT NULL,
     currency VARCHAR(16) NOT NULL,
     source VARCHAR(32) NOT NULL,

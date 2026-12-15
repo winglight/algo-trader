@@ -478,6 +478,9 @@ class OrderRepository(BaseRepository):
         self._hydrate_broker_neutral_order(order)
         columns, values = self._build_order_insert_columns(order)
         available = await self._get_available_columns()
+        metadata = (order.raw_payload or {}).get("metadata") or {}
+        if metadata.get("cryptoStrategyMarket") is not None and "crypto_strategy_command_id" not in available:
+            raise RuntimeError("crypto_strategy_idempotency_schema_unavailable")
         if order.spec_exit_key and not {"spec_exit_key", "spec_exit_dispatch_state"}.issubset(available):
             raise RuntimeError("spec_exit_admission_schema_unavailable")
 

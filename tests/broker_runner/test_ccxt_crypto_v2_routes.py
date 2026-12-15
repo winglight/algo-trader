@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -304,8 +305,82 @@ def test_v2_business_request_cannot_select_a_native_route_or_require_account_hea
         assert response.status_code == 200, response.text
         assert adapter.order_payload['executionTargetId'] == 'okx-spot-demo-paper-1'
         payload['executionTargetId'] = 'caller-cannot-route-to-another-account'
-        assert client.post('/broker/v2/orders',json=payload).status_code == 200
+        assert client.post('/broker/v2/orders', json=payload).status_code == 200
         assert adapter.order_payload['executionTargetId'] == 'okx-spot-demo-paper-1'
+
+
+def test_live_strategy_runner_rechecks_signed_order_book_and_account_before_write(monkeypatch):
+    class Production(FakeV2Adapter):
+        def manifest(self):
+            return BrokerAdapterManifest(
+                adapter_id=self.adapter_id, display_name="OKX Spot (CCXT)", adapter_version="0.1.0",
+                protocol_version="1.0", environment="LIVE", entrypoint="test:create", capabilities=self.capabilities(),
+            )
+
+        def capabilities(self):
+            capabilities = super().capabilities()
+            return replace(capabilities, environment="LIVE", native={
+                **capabilities.native, "executionTargets": {"CRYPTO_SPOT": "spot-live"},
+            })
+
+        async def market_metadata_v2(self, execution_target_id=None):
+            assert execution_target_id == "spot-live"
+            return [{"instrumentId": "crypto-spot:BTC-USDC:OKX", "nativeInstrumentId": "BTC-USD",
+                     "tickSize": "0.1", "lotSize": "0.00000001", "minSize": "0.00001", "metadataHash": "catalog"}]
+
+        async def strategy_market_state_v1(self, target, instrument):
+            assert target == "spot-live" and instrument == "crypto-spot:BTC-USDC:OKX"
+            return {"accountId": "active-live-cash", "executionTargetId": target, "positionDecimal": "0"}
+
+        async def place_order_v2(self, payload):
+            self.order_payload = payload
+            result = self._order_update("SUBMITTED")
+            return {**result, "instrumentId":payload["instrumentId"],
+                    "identity":{**result["identity"], "executionTargetId":payload["executionTargetId"]}}
+
+        async def read_strategy_order(self, target, instrument_id, client_id):
+            assert target == "spot-live" and instrument_id == "crypto-spot:BTC-USDC:OKX"
+            return [TradeUpdate(self.adapter_id, "10001", client_order_id=client_id, status="Submitted",
+                                adapter_metadata={"schemaVersion": 1, "native": {}, "diagnostics": {},
+                                                  "extensions": {"executionTargetId": target, "instrumentId": instrument_id}})]
+
+    adapter = Production()
+    monkeypatch.setattr("src.broker_runner.application.load_adapter", lambda *_args: adapter)
+    settings = BrokerRunnerSettings(profile_registry_enabled=False, adapter_entrypoint="test:create", service_registry_enabled=False)
+    market = {
+        "schemaVersion": "crypto-market.v1", "marketDataInstrumentId": "crypto_spot.BTC-USDC",
+        "nativeInstrumentId": "BTC-USD", "quantityUnit": "BASE", "fixedQuantity": "0.001",
+        "instrument": {
+            "schemaVersion": "instrument.v1", "instrumentId": "crypto-spot:BTC-USDC:OKX",
+            "assetClass": "CRYPTO_SPOT", "displaySymbol": "BTC/USDC", "venue": "OKX",
+            "baseCurrency": "BTC", "quoteCurrency": "USDC", "settlementCurrency": "USDC",
+            "contractMultiplier": "1", "tickSize": "0.1", "quantityStep": "0.00000001",
+            "minimumQuantity": "0.00001", "tradingCalendarId": "CRYPTO_24X7",
+            "valuationPolicyId": "spot.cash.v1", "metadataVersion": 1,
+        },
+    }
+    with TestClient(create_app(settings)) as client:
+        verified = client.post("/broker/execution/crypto-strategy-market", json=market)
+        assert verified.status_code == 200, verified.text
+        headers = {"X-Execution-Purpose": "LEDGER_TRADING"}
+        body = {**order_request(), "instrumentId": "crypto-spot:BTC-USDC:OKX", "expectedStrategyMarket": market,
+                "expectedStrategyState": verified.json()}
+        wrong_book = {**body, "expectedStrategyMarket": {**market, "nativeInstrumentId": "BTC-USDC"}}
+        wrong_account = {**body, "expectedStrategyState": {**verified.json(), "accountId": "retired"}}
+        wrong_lot = {**body, "quantityDecimal": "0.002"}
+        for altered in (wrong_book, wrong_account, wrong_lot):
+            assert client.post("/broker/v2/orders", json=altered, headers=headers).status_code == 400
+            assert adapter.order_payload is None
+        recovery = {"market": market, "executionTargetId": "spot-live", "accountId": "active-live-cash",
+                    "clientOrderId": "ati123", "brokerOrderId": "10001"}
+        route = "/broker/execution/crypto-strategy-order-recovery"
+        assert client.post(route, json={**recovery, "accountId": "different"}).status_code == 400
+        assert client.post(route, json=recovery).json() == {"observations": 1}
+        assert adapter.order_payload is None
+        response = client.post("/broker/v2/orders", json=body, headers=headers)
+        assert response.status_code == 200, response.text
+        assert adapter.order_payload["executionTargetId"] == "spot-live"
+        assert "expectedStrategyMarket" not in adapter.order_payload
 
 
 def test_stock_route_rejects_changed_profile_before_calling_adapter(monkeypatch):

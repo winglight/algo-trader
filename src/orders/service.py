@@ -10,7 +10,7 @@ from decimal import Decimal, ROUND_HALF_UP
 import re
 from sqlalchemy.exc import IntegrityError
 from collections import OrderedDict
-from dataclasses import dataclass, fields, replace
+from dataclasses import dataclass, field, fields, replace
 import hashlib
 import time
 from datetime import datetime, timedelta, timezone
@@ -50,6 +50,7 @@ from ati_shared_sdk.common.schemas import (
 from ati_shared_sdk.common.schemas import ExitSignal as RuntimeExitSignal
 from ati_shared_sdk.common.schemas import OrderIntent as RuntimeOrderIntent
 from ati_shared_sdk.common.schemas import canonical_decimal_string
+from ati_shared_sdk.common.schemas.crypto_market import CryptoMarketContract
 from ati_shared_sdk.common.trade_attribution import (
     CloseOrderAttribution,
     FilledOrderSnapshot,
@@ -92,6 +93,10 @@ _RUNNER_PRE_SEND_CLOSE_REJECTIONS = {
     "FUT": frozenset({"FUTURE_REDUCTION_UNCONFIRMED", "future_order_pre_send_timeout"}),
     "STK": frozenset({"MAX_SYMBOL_POSITION", "POSITION_REDUCTION_UNCONFIRMED", "STOCK_CLOSE_ORDER_WORKING"}),
 }
+_UNKNOWN_BROKER_ORDER_OUTCOMES = frozenset({
+    "broker_order_outcome_unknown",
+    "order_outcome_unknown",  # Returned by installed CCXT adapter versions.
+})
 
 _INDEX_FUTURE_SYMBOLS: frozenset[str] = frozenset(
     {
@@ -314,6 +319,8 @@ class OrderSubmission:
     leverage_decimal: str | None = None
     quantity_decimal: str | None = None
     limit_price_decimal: str | None = None
+    crypto_market: CryptoMarketContract | None = field(default=None, init=False, repr=False)
+    crypto_state: Mapping[str, Any] | None = field(default=None, init=False, repr=False)
 
 
 @dataclass(slots=True, frozen=True)
@@ -466,6 +473,7 @@ class OrderExecutionService:
         self.active_submissions = 0
         self._zombie_monitor_task: asyncio.Task[None] | None = None
         self._ib_warmup_task: asyncio.Task[None] | None = None
+        self._crypto_recovery_task: asyncio.Task[None] | None = None
         self._restore_market_timeouts_task: asyncio.Task[None] | None = None
         self._ib_connection_listener_client: Any | None = None
         configured_zombie_age_threshold = getattr(
@@ -1597,6 +1605,12 @@ class OrderExecutionService:
                 await warmup_task
             except asyncio.CancelledError:
                 pass
+        recovery_task = self._crypto_recovery_task
+        self._crypto_recovery_task = None
+        if recovery_task is not None:
+            recovery_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await recovery_task
         timeout_task = self._restore_market_timeouts_task
         self._restore_market_timeouts_task = None
         if timeout_task is not None:
@@ -1676,6 +1690,18 @@ class OrderExecutionService:
         metadata_sec_type = (
             self._metadata_text(metadata, "sec_type", "secType") or "STK"
         )
+        crypto_order = intent.crypto_order
+        if crypto_order is not None:
+            metadata_sec_type = crypto_order.asset_class
+            metadata_position_effect = crypto_order.position_effect
+            perpetual = crypto_order.asset_class == "CRYPTO_PERPETUAL"
+            resolved_id = (self._crypto_perpetual_instrument_id(intent.symbol) if perpetual
+                           else self._crypto_instrument_id(intent.symbol))
+            if resolved_id != crypto_order.instrument_id:
+                raise OrderExecutionError("Crypto order instrumentId differs from its execution symbol")
+            if (not perpetual and crypto_order.market is None
+                    and (intent.side != "buy" or crypto_order.position_effect != "OPEN")):
+                raise OrderExecutionError("Spec spot exits require a confirmed strategy inventory reservation")
         metadata_notes = self._metadata_text(metadata, "notes", "note")
         position_qty: float | None = self._safe_float(
             metadata.get("current_position")
@@ -1716,6 +1742,10 @@ class OrderExecutionService:
             "runtime_source": runtime_source,
             "reduce_only": bool(intent.reduce_only),
         }
+        if crypto_order and crypto_order.market is not None:
+            if metadata_account or runtime_source not in {"studio", "strategy", "risk"}:
+                raise OrderExecutionError("Signed crypto orders use the system's active account")
+            raw_metadata["cryptoStrategyMarket"] = crypto_order.market.model_dump(by_alias=True, mode="json", exclude_none=True)
         if position_qty is not None:
             raw_metadata.setdefault("current_position", position_qty)
             raw_metadata.setdefault("position", position_qty)
@@ -1778,10 +1808,12 @@ class OrderExecutionService:
             symbol=intent.symbol,
             side=OrderSide.BUY if intent.side == "buy" else OrderSide.SELL,
             quantity=float(intent.quantity),
+            quantity_decimal=crypto_order.quantity_decimal if crypto_order else None,
             order_type=self._intent_order_type(intent.order_type),
             limit_price=float(intent.limit_price)
             if intent.limit_price is not None
             else None,
+            limit_price_decimal=crypto_order.limit_price_decimal if crypto_order else None,
             stop_price=float(intent.stop_price)
             if intent.stop_price is not None
             else None,
@@ -1789,6 +1821,7 @@ class OrderExecutionService:
             exchange=metadata_exchange,
             currency=metadata_currency,
             sec_type=metadata_sec_type,
+            tif="GTC" if crypto_order else None,
             last_trade_date=last_trade_date,
             local_symbol=local_symbol,
             contract_fingerprint=(
@@ -1870,6 +1903,8 @@ class OrderExecutionService:
             if "outside_rth" in metadata
             else self._boolish(metadata.get("outsideRth")),
         )
+        if crypto_order is not None:
+            submission.crypto_market = crypto_order.market
         return await self.submit_order(submission)
 
     async def submit_exit_signal(self, signal: RuntimeExitSignal) -> OrderRecord:
@@ -2145,10 +2180,17 @@ class OrderExecutionService:
             # mutate the caller's original intent if it retries the same object.
             submission = replace(submission)
         submission.reduce_only = self._is_reduce_only_submission(submission)
+        if (submission.crypto_market is None and submission.reduce_only
+                and str(submission.sec_type or "").upper() in {"CRYPTO", "CRYPTO_SPOT", "CRYPTO_PERPETUAL"}):
+            from .crypto_strategy import restore_crypto_exit_market
+            try:
+                await restore_crypto_exit_market(self, submission, metadata)
+            except (ValueError, ArithmeticError, KeyError) as exc:
+                raise OrderExecutionError(str(exc)) from exc
         strategy_owned = str(self._resolve_submission_metrics_owner(submission) or "").startswith(("spec-deployment:","screener-binding:"))
         self.active_submissions += 1
         try:
-            if submission.reduce_only or strategy_owned:
+            if submission.reduce_only or strategy_owned or submission.crypto_market is not None:
                 if submission.reduce_only and self._normalise_position_effect(submission.position_effect) is PositionEffect.REVERSE:
                     raise OrderExecutionError("reduce_only_conflicts_with_reverse")
                 async with self._close_submission_lock:
@@ -2299,7 +2341,8 @@ class OrderExecutionService:
             currency = self._crypto_quote_currency(submission.symbol)
         elif is_crypto_perpetual:
             sec_type = "CRYPTO_PERPETUAL"
-            currency = "USDT"
+            self._crypto_perpetual_instrument_id(submission.symbol)
+            currency = submission.symbol.rsplit(":", 1)[1].upper()
         elif normalized_sec_type == "FUT":
             if (
                 not submission.local_symbol
@@ -2331,8 +2374,20 @@ class OrderExecutionService:
                 .upper()
             )
         submission.currency = currency
+        if submission.crypto_market is not None:
+            client = await self._ensure_ib_client()
+            state = await client.crypto_strategy_market(
+                submission.crypto_market.model_dump(by_alias=True, mode="json", exclude_none=True)
+            )
+            if state.get("instrumentId") != submission.crypto_market.instrument.instrument_id or not state.get("accountId"):
+                raise OrderExecutionError("Crypto strategy account evidence does not match the signed instrument")
+            if not submission.deployment_id or not submission.spec_hash:
+                raise OrderExecutionError("Signed crypto order requires an installed deployment and Spec version")
+            submission.crypto_state = state
+            submission.account = state["accountId"]
 
-        if submission.order_source in {OrderSource.STRATEGY, OrderSource.COPILOT} and order_type in {OrderType.MARKET, OrderType.LIMIT}:
+        if (submission.crypto_market is None and submission.order_source in {OrderSource.STRATEGY, OrderSource.COPILOT}
+                and order_type in {OrderType.MARKET, OrderType.LIMIT}):
             await self._apply_execution_preferences(submission)
             order_type = submission.order_type
             tif = submission.tif
@@ -2373,7 +2428,10 @@ class OrderExecutionService:
         command_id = submission.command_id or str(uuid4())
         from .copilot_assessment import asset_class as asset_class_for_assessment
         assessment_receipt=None;assessment_subject=None
-        if not self._normalise_identifier(submission.client_order_id):
+        if submission.crypto_market is not None:
+            native_identity = f"{command_id}:{submission.spec_hash}:{submission.crypto_market.instrument.instrument_id}"
+            submission.client_order_id = "ati" + hashlib.sha256(native_identity.encode()).hexdigest()[:29]
+        elif not self._normalise_identifier(submission.client_order_id):
             # Persist a stable idempotency key before the adapter call.  UUID
             # length is within Alpaca's client_order_id limit and remains safe
             # for all current adapters.
@@ -2390,6 +2448,14 @@ class OrderExecutionService:
                 active_adapter_id,
             )
         except Exception as exc:
+            if (submission.crypto_market is not None and isinstance(exc, IntegrityError)
+                    and "uq_orders_crypto_strategy_command" in str(exc.orig)):
+                existing = await self._repository.get_by_command_id(command_id)
+                if existing is not None:
+                    saved_market = ((existing.raw_payload or {}).get("metadata") or {}).get("cryptoStrategyMarket")
+                    if saved_market != (submission.raw_payload["metadata"]["cryptoStrategyMarket"]):
+                        raise OrderExecutionError("Crypto strategy command identity conflicts with an existing order") from exc
+                    return existing
             LOGGER.exception(
                 "Failed to persist order prior to IB submission",
                 extra={
@@ -2486,6 +2552,12 @@ class OrderExecutionService:
                 # reduction gate. The ordinary close path cannot own this lot.
                 require(submission.reduce_only and self._exposure_admission is not None,
                         "DELIVERY_CLOSE_INVALID", "Delivery requires separately guarded reduction.")
+            elif submission.crypto_market is not None:
+                from .crypto_strategy import admit_crypto_strategy
+                try:
+                    await admit_crypto_strategy(self, pending_record, submission)
+                except ValueError as exc:
+                    raise OrderExecutionError(str(exc)) from exc
             elif submission.reduce_only:
                 from .managed_stop import handoff
                 if extended_stock_close:
@@ -2527,7 +2599,9 @@ class OrderExecutionService:
                     await self._repository.reject_prepared_spec_exit(pending_record, str(exc))
                 self._inflight_submission_ids.discard(pending_record.id)
                 return await self._read_spec_exit_record(pending_record)
-            if isinstance(exc, IBOrderError) and exc.code == "broker_order_outcome_unknown":
+            if ((isinstance(exc, IBOrderError) and exc.code in _UNKNOWN_BROKER_ORDER_OUTCOMES)
+                    or dispatch_started and submission.crypto_market is not None
+                    and isinstance(exc, (httpx.TransportError, TimeoutError))):
                 LOGGER.error(
                     "Broker order submission outcome is unknown; automatic retry is blocked",
                     extra={
@@ -2791,7 +2865,7 @@ class OrderExecutionService:
                              raw_payload={"metadata": metadata})
         expected_opened = self._parse_datetime_hint(metadata.get("expected_position_opened_at"))
         owned_scope = metadata.get("strategy_position_scope")
-        if owned_scope is not None:
+        if owned_scope is not None and submission.crypto_market is None:
             from .strategy_positions import owned_close_scope, StrategyPositionError
             try:
                 owned = await owned_close_scope(self, pending, owned_scope, quantity=position_qty)
@@ -3134,21 +3208,24 @@ class OrderExecutionService:
     @staticmethod
     def _crypto_instrument_id(symbol: str) -> str:
         normalized = str(symbol or "").strip().upper()
-        if normalized not in {"BTC/USDT", "ETH/USDT"}:
+        if normalized not in {"BTC/USDT", "ETH/USDT", "BTC/USDC"}:
             raise OrderExecutionError(
-                "CCXT Crypto Spot only supports BTC/USDT and ETH/USDT"
+                "Unsupported OKX crypto spot product"
             )
         return f"crypto-spot:{normalized.replace('/', '-')}:OKX"
 
     @staticmethod
     def _crypto_perpetual_instrument_id(symbol: str) -> str:
         normalized = str(symbol or "").strip().upper()
-        if normalized not in {"BTC/USDT:USDT", "ETH/USDT:USDT"}:
-            raise OrderExecutionError(
-                "CCXT Perpetual only supports BTC/USDT:USDT and ETH/USDT:USDT"
-            )
-        base = normalized.split("/", 1)[0]
-        return f"crypto-perpetual:{base}-USDT:USDT:OKX"
+        markets = {
+            "BTC/USDT:USDT": "BTC-USDT:USDT",
+            "ETH/USDT:USDT": "ETH-USDT:USDT",
+            "BTC/USDC:USDC": "BTC-USDC:USDC",
+            "BTC/USD:USDC": "BTC-USD_UM:USDC",
+        }
+        if normalized not in markets:
+            raise OrderExecutionError("Unsupported OKX linear perpetual product")
+        return f"crypto-perpetual:{markets[normalized]}:OKX"
 
     def _validate_crypto_spot_submission(
         self,
@@ -3164,6 +3241,10 @@ class OrderExecutionService:
             )
         if tif != "GTC":
             raise OrderExecutionError("CCXT Crypto Spot orders require GTC")
+        if submission.quantity_decimal is not None:
+            self._validate_crypto_decimal_projection(submission.quantity_decimal, submission.quantity, "quantity")
+        if submission.limit_price_decimal is not None:
+            self._validate_crypto_decimal_projection(submission.limit_price_decimal, submission.limit_price, "limit price")
         effect = self._normalise_position_effect(submission.position_effect)
         if effect in {PositionEffect.REDUCE, PositionEffect.REVERSE}:
             raise OrderExecutionError(
@@ -3182,48 +3263,23 @@ class OrderExecutionService:
             raise OrderExecutionError(
                 "CRYPTO_PERPETUAL requires quantityDecimal as a decimal string"
             )
-        try:
-            normalized_quantity = canonical_decimal_string(submission.quantity_decimal)
-        except (TypeError, ValueError) as exc:
-            raise OrderExecutionError("quantityDecimal is invalid") from exc
-        if Decimal(normalized_quantity) != Decimal(str(submission.quantity)):
-            raise OrderExecutionError(
-                "quantity and quantityDecimal must represent the same value"
-            )
+        self._validate_crypto_decimal_projection(submission.quantity_decimal, submission.quantity, "quantity")
         if order_type is OrderType.LIMIT:
             if not str(submission.limit_price_decimal or "").strip():
                 raise OrderExecutionError(
                     "Perpetual LIMIT orders require limitPriceDecimal"
                 )
-            try:
-                normalized_limit = canonical_decimal_string(
-                    submission.limit_price_decimal
-                )
-            except (TypeError, ValueError) as exc:
-                raise OrderExecutionError("limitPriceDecimal is invalid") from exc
-            if submission.limit_price is None or Decimal(normalized_limit) != Decimal(
-                str(submission.limit_price)
-            ):
-                raise OrderExecutionError(
-                    "limit_price and limitPriceDecimal must represent the same value"
-                )
+            self._validate_crypto_decimal_projection(submission.limit_price_decimal, submission.limit_price, "limit price")
         if order_type not in {OrderType.LIMIT, OrderType.MARKET}:
             raise OrderExecutionError(
                 "CCXT Perpetual only supports LIMIT and MARKET orders"
             )
         if tif not in {"GTC", "IOC"}:
             raise OrderExecutionError("CCXT Perpetual only supports GTC and IOC")
-        if (
-            str(submission.execution_policy_id or "").strip()
-            != "okx-demo-usdt-perpetual-isolated-2x-v1"
-        ):
-            raise OrderExecutionError(
-                "A reviewed Phase 5 executionPolicyId is required"
-            )
         if submission.margin_mode not in (None, "", "ISOLATED"):
             raise OrderExecutionError("marginMode cannot override ISOLATED")
         if submission.leverage_decimal not in (None, "", "2"):
-            raise OrderExecutionError("leverageDecimal cannot override fixed 2x")
+            raise OrderExecutionError("Perpetual leverage comes from Broker Runner")
         raw = submission.raw_payload if isinstance(submission.raw_payload, Mapping) else {}
         forbidden_native = {
             "tdMode",
@@ -3249,6 +3305,15 @@ class OrderExecutionService:
                 "Perpetual risk-increasing orders require positionEffect=OPEN"
             )
 
+    @staticmethod
+    def _validate_crypto_decimal_projection(exact: str, quantity: float | None, label: str) -> None:
+        try:
+            projected = float(canonical_decimal_string(exact))
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise OrderExecutionError(f"Crypto {label} is not a valid decimal") from exc
+        if not math.isfinite(projected) or projected <= 0 or quantity != projected:
+            raise OrderExecutionError(f"Crypto {label} differs from its exact decimal value")
+
     def _crypto_neutral_fields(
         self,
         submission: OrderSubmission,
@@ -3265,21 +3330,19 @@ class OrderExecutionService:
             "asset_class": "CRYPTO_PERPETUAL" if perpetual else "CRYPTO_SPOT",
             "venue": self._crypto_venue(),
 
-            "quantity_decimal": canonical_decimal_string(str(submission.quantity)),
+            "quantity_decimal": canonical_decimal_string(submission.quantity_decimal or str(submission.quantity)),
             "price_decimal": (
                 canonical_decimal_string(
                     submission.limit_price_decimal
-                    if perpetual and submission.limit_price_decimal is not None
+                    if submission.limit_price_decimal is not None
                     else str(submission.limit_price)
                 )
                 if submission.limit_price is not None
                 else None
             ),
         }
-        if perpetual:
-            result["quantity_decimal"] = canonical_decimal_string(
-                submission.quantity_decimal
-            )
+        if submission.crypto_state is not None:
+            result["execution_target_id"] = submission.crypto_state["executionTargetId"]
         if perpetual:
             result.update(
                 {
@@ -3289,7 +3352,7 @@ class OrderExecutionService:
                     if submission.reduce_only
                     else PositionEffect.OPEN,
                     "margin_mode": "ISOLATED",
-                    "leverage_decimal": "2",
+                    "leverage_decimal": submission.leverage_decimal,
                 }
             )
         if broker_order_id:
@@ -3330,7 +3393,7 @@ class OrderExecutionService:
             "instrumentId": self._crypto_instrument_id(submission.symbol),
             "side": self._normalise_side(submission.side).value,
             "orderType": "MARKET" if order_type is OrderType.MARKET else "LIMIT",
-            "quantityDecimal": canonical_decimal_string(str(submission.quantity)),
+            "quantityDecimal": canonical_decimal_string(submission.quantity_decimal or str(submission.quantity)),
             "limitPriceDecimal": (
                 canonical_decimal_string(submission.limit_price_decimal or str(submission.limit_price))
                 if submission.limit_price is not None
@@ -3346,6 +3409,9 @@ class OrderExecutionService:
             "legId": None,
         }
         purpose = ((submission.raw_payload or {}).get('metadata') or {}).get('executionPurpose', 'LEDGER_TRADING')
+        if submission.crypto_market is not None:
+            payload["expectedStrategyMarket"] = submission.crypto_market.model_dump(by_alias=True, mode="json", exclude_none=True)
+            payload["expectedStrategyState"] = submission.crypto_state
         update = BrokerOrderUpdateV2.model_validate(await method(payload, execution_purpose=purpose))
         if (
             update.instrument_id != payload["instrumentId"]
@@ -3449,9 +3515,15 @@ class OrderExecutionService:
         # Persist native funding facts without selecting or validating a broker
         # identity here. Runner repeats financial admission at the final writer.
         prepared = await client.prepare_perpetual_order(payload)
+        native_policy = prepared.get("executionPolicy") or {}
+        submission.leverage_decimal = native_policy.get("leverageDecimal") or "2"
+        submission.execution_policy_id = native_policy.get("executionPolicyId") or submission.execution_policy_id
         for item in prepared.get('fundingEntries', []):
             await self._repository.upsert_funding_entry(item)
         purpose = ((submission.raw_payload or {}).get('metadata') or {}).get('executionPurpose', 'LEDGER_TRADING')
+        if submission.crypto_market is not None:
+            payload["expectedStrategyMarket"] = submission.crypto_market.model_dump(by_alias=True, mode="json", exclude_none=True)
+            payload["expectedStrategyState"] = submission.crypto_state
         update = BrokerOrderUpdateV2.model_validate(await method(payload, execution_purpose=purpose))
         if (
             update.instrument_id != instrument_id
@@ -3493,7 +3565,7 @@ class OrderExecutionService:
                     "perpetualExecutionPolicy": {
                         "executionPolicyId": submission.execution_policy_id,
                         "marginMode": "ISOLATED",
-                        "leverageDecimal": "2",
+                        "leverageDecimal": submission.leverage_decimal,
                         "reduceOnly": bool(submission.reduce_only),
                     },
                 },
@@ -4364,7 +4436,8 @@ class OrderExecutionService:
         rule_id_value = _truncate_varchar(submission.rule_id)
         command_id_value = _truncate_varchar(command_id)
         client_order_id_value = _truncate_varchar(submission.client_order_id)
-        account_value = _truncate_varchar(submission.account) if self._is_reduce_only_submission(submission) else None
+        account_value = (_truncate_varchar(submission.account)
+                         if submission.crypto_state is not None or self._is_reduce_only_submission(submission) else None)
         parent_order_id_value = _truncate_varchar(submission.parent_order_id)
         invoker_value = _truncate_varchar(submission.invoker)
         invoker_type_value = _truncate_varchar(submission.invoker_type)
@@ -4382,6 +4455,9 @@ class OrderExecutionService:
             submission.position_effect
         )
         spec_exit_key = self._spec_exit_submission_key(submission)
+        awaits_native_acknowledgement = bool(spec_exit_key) or (
+            submission.sec_type in {"CRYPTO_SPOT", "CRYPTO_PERPETUAL"}
+        )
 
         record = OrderRecord(
             command_id=command_id_value,
@@ -4398,7 +4474,7 @@ class OrderExecutionService:
             price=submission.limit_price,
             limit_price=submission.limit_price,
             stop_price=submission.stop_price,
-            status=OrderStatus.PENDING_SUBMIT if spec_exit_key else OrderStatus.SUBMITTED,
+            status=OrderStatus.PENDING_SUBMIT if awaits_native_acknowledgement else OrderStatus.SUBMITTED,
             order_timestamp=now,
             order_source=submission.order_source,
             strategy=strategy_value,
@@ -4415,9 +4491,7 @@ class OrderExecutionService:
                 else _truncate_varchar(submission.margin_mode)
             ),
             leverage_decimal=(
-                "2"
-                if str(submission.sec_type or "").upper() == "CRYPTO_PERPETUAL"
-                else canonical_decimal_string(submission.leverage_decimal)
+                canonical_decimal_string(submission.leverage_decimal)
                 if submission.leverage_decimal not in (None, "")
                 else None
             ),
@@ -4461,7 +4535,7 @@ class OrderExecutionService:
             metrics_owner_id=metrics_owner_value,
         )
         owned_scope = (record.raw_payload or {}).get("metadata", {}).get("strategy_position_scope")
-        if owned_scope is not None:
+        if owned_scope is not None and submission.crypto_market is None:
             from .strategy_positions import owned_close_scope, StrategyPositionError
             try:
                 owned = await owned_close_scope(self, record, owned_scope)
@@ -4471,7 +4545,8 @@ class OrderExecutionService:
             record.position_opened_at = self._parse_datetime_hint(owned["openedAt"])
             record.entry_strategy_ids = [record.metrics_owner_id]
             record.entry_strategy_names = [record.strategy_name] if record.strategy_name else []
-        preview_attribution = None if owned_scope is not None else await self._preview_exit_trade_attribution(record)
+        preview_attribution = (None if owned_scope is not None or submission.crypto_market is not None
+                               else await self._preview_exit_trade_attribution(record))
         if preview_attribution is not None:
             self._apply_trade_attribution_owner(record, preview_attribution)
             record.position_side = preview_attribution.position_side
@@ -4495,6 +4570,10 @@ class OrderExecutionService:
             performance_metadata["performanceEntryLinks"] = list(record.entry_order_links or [])
         performance_payload["metadata"] = performance_metadata
         record.raw_payload = performance_payload
+        if submission.crypto_market is not None:
+            perpetual = submission.crypto_market.instrument.asset_class == "CRYPTO_PERPETUAL"
+            for key, value in self._crypto_neutral_fields(submission, perpetual=perpetual).items():
+                setattr(record, key, value)
         return await self._repository.create(record)
 
     def _resolve_submission_metrics_owner(
@@ -5618,6 +5697,13 @@ class OrderExecutionService:
                             record.id,
                         )
                         break
+        extensions = (update.adapter_metadata or {}).get("extensions") or {}
+        if extensions.get("assetClass") in {"CRYPTO_SPOT", "CRYPTO_PERPETUAL"}:
+            if (record is None or record.adapter_id != update.adapter_id
+                    or record.instrument_id != extensions.get("instrumentId")
+                    or record.execution_target_id not in (None, extensions.get("executionTargetId"))):
+                return None
+            return record
         if record is None:
             from .future_protection import recover_native_protection, native_protection_ref
             record = await recover_native_protection(self, update)
@@ -10958,6 +11044,7 @@ class OrderExecutionService:
                 client = self._ib_client_factory()
             self._configure_ib_client_handlers(client)
             self._ib_client = client
+            self._queue_crypto_order_recovery(client)
         return self._ib_client
 
     async def _active_adapter_identity(self) -> tuple[str, str]:
@@ -10988,6 +11075,35 @@ class OrderExecutionService:
         except Exception as exc:
             LOGGER.warning("IB warmup failed: %s", exc)
         return None
+
+    def _queue_crypto_order_recovery(self, client: Any) -> None:
+        recover = getattr(client, "recover_crypto_strategy_order", None)
+        if callable(recover) and (self._crypto_recovery_task is None or self._crypto_recovery_task.done()):
+            self._crypto_recovery_task = asyncio.create_task(
+                self._recover_crypto_orders(recover), name="orders_crypto_native_recovery",
+            )
+
+    async def _recover_crypto_orders(self, recover) -> None:
+        try:
+            records = await self._repository.list_open_orders()
+        except Exception:
+            LOGGER.warning("Could not load retained crypto order commands", exc_info=True)
+            return
+        for record in records:
+            if (record.adapter_id != "ccxt_crypto" or record.id in self._inflight_submission_ids
+                    or not record.client_order_id or not record.account or not record.execution_target_id):
+                continue
+            market = ((record.raw_payload or {}).get("metadata") or {}).get("cryptoStrategyMarket")
+            if not isinstance(market, Mapping):
+                continue
+            try:
+                await recover({
+                    "market": market, "executionTargetId": record.execution_target_id, "accountId": record.account,
+                    "clientOrderId": record.client_order_id, "brokerOrderId": record.broker_order_id,
+                })
+            except Exception as exc:
+                LOGGER.warning("Native observation unavailable for retained crypto command",
+                               extra={"orders.id": record.id, "orders.recovery_error": type(exc).__name__})
 
     def _configure_ib_client_handlers(self, client: Any) -> None:
         setter = getattr(client, "set_trade_update_handler", None)
@@ -11027,6 +11143,7 @@ class OrderExecutionService:
         normalized_state = str(state or "").strip().lower()
         if normalized_state in {"connected", "restored"}:
             self._reset_ib_gateway_failure_streak()
+            self._queue_crypto_order_recovery(self._ib_connection_listener_client)
         if normalized_state in {"disconnected", "reconnecting"}:
             asyncio.create_task(
                 self._handle_ib_connection_state_failure(normalized_state, payload),

@@ -9,16 +9,23 @@ from ati_shared_sdk.common.schemas import (FundingLedgerEntryV1, InstrumentRefV1
 )
 
 
-async def prepare_perpetual_order(client, request, target):
+async def prepare_perpetual_order(client, request, target, *, include_funding: bool = True):
     instrument_id, quantity_decimal = request.instrument_id, request.quantity_decimal
-    native = dataclass_to_payload(client.manifest()).get("capabilities", {}).get("native", {})
+    manifest = dataclass_to_payload(client.manifest())
+    native = manifest.get("capabilities", {}).get("native", {})
     perpetual_policy = native.get("perpetualPolicy") if isinstance(native, Mapping) else None
+    live = manifest.get("environment") == "LIVE"
+    market_targets = native.get("marketDataTargets", {}) if isinstance(native, Mapping) else {}
+    market_target = market_targets.get("CRYPTO_PERPETUAL") if isinstance(market_targets, Mapping) else None
+    if not market_target:
+        raise BrokerError("Perpetual market-data target is unavailable")
     ledger_unavailable = (
         isinstance(perpetual_policy, Mapping)
         and perpetual_policy.get("fundingLedgerCoverage") == "unavailable"
     )
+    read_funding = include_funding and not request.reduce_only and not ledger_unavailable
     required_methods = ("market_metadata_v2", "market_data_objects_v1", "position_risk_v1")
-    if not ledger_unavailable:
+    if read_funding:
         required_methods += ("funding_ledger_v1",)
     if any(not callable(getattr(client, name, None)) for name in required_methods):
         raise BrokerError(
@@ -26,22 +33,23 @@ async def prepare_perpetual_order(client, request, target):
         )
     try:
         metadata_rows = await client.market_metadata_v2(target)
-        market_rows = await client.market_data_objects_v1(
-            "okx-perpetual-demo-market-1"
-        )
+        market_rows = await client.market_data_objects_v1(market_target)
         risk_rows = await client.position_risk_v1(target)
-        funding_rows = [] if ledger_unavailable else await client.funding_ledger_v1(target)
+        funding_rows = await client.funding_ledger_v1(target) if read_funding else []
         funding_entries = [
             FundingLedgerEntryV1.model_validate(row) for row in funding_rows
         ]
-        if any(
-            item.execution_target_id != target or item.source != "BROKER_ACTUAL"
-            for item in funding_entries
-        ):
-            raise ValueError("perpetual funding ledger target/source mismatch")
         metadata_by_instrument = {
             str(item.get("instrumentId") or ""): item for item in metadata_rows
         }
+        if any(
+            item.execution_target_id != target
+            or item.source != "BROKER_ACTUAL"
+            or item.instrument_id not in metadata_by_instrument
+            or item.currency != metadata_by_instrument[item.instrument_id].get("settlementCurrency")
+            for item in funding_entries
+        ):
+            raise ValueError("perpetual funding ledger market/target mismatch")
         metadata = next(
             item
             for item in metadata_rows
@@ -60,7 +68,7 @@ async def prepare_perpetual_order(client, request, target):
         for item in all_envelopes:
             item_metadata = metadata_by_instrument.get(item.instrument_id)
             if (
-                item.market_data_target_id != "okx-perpetual-demo-market-1"
+                item.market_data_target_id != market_target
                 or item.source != "OKX"
                 or not isinstance(item_metadata, Mapping)
                 or item.metadata_hash != item_metadata.get("metadataHash")
@@ -92,30 +100,29 @@ async def prepare_perpetual_order(client, request, target):
             None,
         )
         current_contracts = position_risk.signed_contracts_decimal if position_risk is not None else "0"
+        leverage = str((perpetual_policy or {}).get("fixedLeverage") or "")
         mode_matches = (
             isinstance(perpetual_policy, Mapping)
             and perpetual_policy.get("positionMode") == "ONE_WAY"
             and perpetual_policy.get("marginMode") == "ISOLATED"
-            and str(perpetual_policy.get("fixedLeverage")) == "2"
-            and native.get("paperOnly") is True
+            and (live or leverage == "2")
+            and (position_risk is None or position_risk.leverage_decimal == leverage)
+            and native.get("paperOnly") is (not live)
         )
         policy = PerpetualExecutionPolicyV1(
             schemaVersion="perpetual-execution-policy.v1",
-            executionPolicyId="okx-demo-usdt-perpetual-isolated-2x-v1",
+            executionPolicyId=f"okx-{'live' if live else 'demo'}-{instrument.settlement_currency.lower()}-perpetual-isolated-{leverage}x-v1",
             executionTargetId=target,
-            marketDataTargetId="okx-perpetual-demo-market-1",
+            marketDataTargetId=market_target,
             riskDomainId="crypto_perpetual_24x7",
             positionMode="ONE_WAY",
             marginMode="ISOLATED",
-            leverageDecimal="2",
-            settlementCurrency="USDT",
-            allowedInstrumentIds=[
-                "crypto-perpetual:BTC-USDT:USDT:OKX",
-                "crypto-perpetual:ETH-USDT:USDT:OKX",
-            ],
+            leverageDecimal=leverage,
+            settlementCurrency=instrument.settlement_currency,
+            allowedInstrumentIds=[instrument.instrument_id],
             orderTypes=["MARKET", "LIMIT"],
             timeInForce=["GTC", "IOC"],
-            live=False,
+            live=live,
         )
         decision = evaluate_perpetual_order_risk(
             policy=policy,
@@ -141,7 +148,11 @@ async def prepare_perpetual_order(client, request, target):
             + ", ".join(decision.reasons)
         )
 
+    coverage = "unavailable" if ledger_unavailable else "not_requested"
+    if read_funding:
+        coverage = "broker_observed"
     return {
         "fundingEntries": [item.model_dump(by_alias=True, mode="json") for item in funding_entries],
-        "fundingLedgerCoverage": "unavailable" if ledger_unavailable else "broker_observed",
+        "fundingLedgerCoverage": coverage,
+        **({"executionPolicy": policy.model_dump(by_alias=True, mode="json")} if live else {}),
     }

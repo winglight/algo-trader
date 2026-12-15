@@ -28,6 +28,7 @@ from ati_shared_sdk.redis_client.serialization import serialize_message
 from src.server.risk import OrderEvaluationResponse, RiskEventPayload
 from src.strategy_spec_service import service as strategy_spec_service_module
 from src.strategy_spec_service.schemas import (
+    StrategySpecCreateFromSpecRequest,
     StrategySpecPerformanceDetailResponse,
     StrategySpecRuntimeLogGroupsResponse,
     StrategySpecDeploymentSummary,
@@ -169,6 +170,75 @@ class _FakeOrdersClient:
             unrealized_pnl=None,
         )
         return SimpleNamespace(order=order)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("perpetual", [False, True])
+async def test_signed_crypto_spec_submits_exact_intent_only_on_confirmed_bar(monkeypatch, perpetual):
+    repository, orders, risk = _FakeRepository(), _FakeOrdersClient(), _FakeRiskClient(True)
+    service = StrategySpecService(repository=repository, orders_client=orders, risk_client=risk)
+    market = {
+        "schemaVersion": "crypto-market.v1", "marketDataInstrumentId": "crypto_spot.BTC-USDC",
+        "nativeInstrumentId": "BTC-USD", "quantityUnit": "BASE", "fixedQuantity": "0.01234567",
+        "instrument": {
+            "schemaVersion": "instrument.v1", "instrumentId": "crypto-spot:BTC-USDC:OKX",
+            "assetClass": "CRYPTO_SPOT", "displaySymbol": "BTC/USDC", "venue": "OKX",
+            "baseCurrency": "BTC", "quoteCurrency": "USDC", "settlementCurrency": "USDC",
+            "contractMultiplier": "1", "tickSize": "0.1", "quantityStep": "0.00000001",
+            "minimumQuantity": "0.00001", "tradingCalendarId": "CRYPTO_24X7",
+            "valuationPolicyId": "spot.cash.v1", "metadataVersion": 1,
+        },
+    }
+    symbol = "BTC/USDC:USDC" if perpetual else "BTC/USDC"
+    if perpetual:
+        market.update(marketDataInstrumentId="crypto_future.BTC-USDC", nativeInstrumentId="BTC-USDC-SWAP",
+                      quantityUnit="CONTRACTS", fixedQuantity="1.23")
+        market["instrument"].update(
+            instrumentId="crypto-perpetual:BTC-USDC:USDC:OKX", assetClass="CRYPTO_PERPETUAL",
+            displaySymbol=symbol, perpetualContractKind="LINEAR", contractMultiplier="0.01",
+            quantityStep="0.01", minimumQuantity="0.01", valuationPolicyId="crypto.perpetual.linear.usdc.v1",
+        )
+    spec = StrategySpecDocument.model_validate({
+        "metadata": {"workflowId": "crypto-e2e", "name": "Crypto"},
+        "cryptoMarket": market,
+        "exitEngineSpec": _bundle_with_exit_engine().normalized_spec.exit_engine_spec.model_dump(by_alias=True),
+        "stageGraphSpec": {"outputNodeId": "orders", "nodes": [
+            {"nodeId":"orders","type":"execution.trade_signal_batch","title":"Batch",
+             "outputObjectType":"trade_signal_batch"},
+        ], "edges": []},
+        "dataSubscriptionSpec": {"subscriptions": [
+            {"subscriptionId":"btc-6h","symbol":"BTC-USDC","stream":"bars","timeframe":"6h",
+             "metadata":{"instrumentId":market["marketDataInstrumentId"]}},
+        ]},
+    })
+    bundle = service._build_bundle_from_spec(StrategySpecCreateFromSpecRequest(
+        packageKey="crypto-e2e", versionLabel="v1", name="Crypto", normalizedSpec=spec,
+    ))
+    assert bundle.release_metadata.signature is not None
+    deployment = {"deployment_id": 8, "package_id": 7, "version_id": 17,
+                  "package_key": "crypto-e2e", "runtime_override": {}}
+    binding = service._build_subscription_bindings(bundle, deployment)[0]
+    assert binding["symbol"] == symbol
+    assert binding["expectedNativeInstrumentId"] == market["nativeInstrumentId"]
+
+    async def evaluate(_engine, workflow, **kwargs):
+        assert workflow.execution_profile.symbol == symbol
+        return SimpleNamespace(status="completed", error=None, output={
+            "signals":[{"action":"sell" if perpetual else "buy","symbol":symbol,
+                        "timestamp":kwargs["variables"]["eventTimestamp"]}],
+        })
+
+    monkeypatch.setattr(StrategyStudioWorkflowEngine, "run", evaluate)
+    trigger = {"timeframe":"6h","timestamp":"2025-03-08T06:00:00Z","barStart":"2025-03-08T00:00:00Z"}
+    await service._emit_runtime_signal_flow(bundle=bundle, deployment=deployment, trigger={**trigger,"isClosed":False})
+    assert not orders.intents
+    await service._emit_runtime_signal_flow(bundle=bundle, deployment=deployment, trigger={**trigger,"isClosed":True})
+    assert len(orders.intents) == 1
+    intent = orders.intents[0]
+    assert intent["cryptoOrder"]["quantityDecimal"] == market["fixedQuantity"]
+    assert intent["cryptoOrder"]["market"]["nativeInstrumentId"] == market["nativeInstrumentId"]
+    assert intent["cryptoOrder"]["positionEffect"] == "OPEN"
+    assert intent["symbol"] == symbol
 
 
 class _RejectingOrdersClient:

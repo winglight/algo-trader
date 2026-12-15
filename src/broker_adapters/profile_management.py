@@ -12,6 +12,8 @@ def creation_environment(adapter_type, config, payload):
     }.get(adapter_type.adapter_type, str(payload.get("environment") or "PAPER").strip().upper())
     if adapter_type.adapter_type == "alpaca_paper":
         expected_environment = str(config.get("alpaca_environment", "paper")).upper()
+    if adapter_type.adapter_type == "ccxt_crypto":
+        expected_environment = okx_environment(config)
     requested_environment = str(
         payload.get("environment") or expected_environment
     ).strip().upper()
@@ -46,6 +48,12 @@ def normalize_update_config(profile, config, *, changed):
             "Trading environment is fixed to this account profile; create a separate profile for another environment.",
             status_code=422,
         )
+    if profile.adapter_type == "ccxt_crypto" and okx_environment(config) != profile.environment:
+        raise BrokerAccountManagementError(
+            "BROKER_PROFILE_ENVIRONMENT_INVALID",
+            "Create a separate OKX profile for another connection environment.",
+            status_code=422,
+        )
     if profile.adapter_type == "ibkr_paper" and changed:
         config = {**dict(profile.config), **validate_statement_config(config)}
     if profile.adapter_type == "projectx_topstep" and (
@@ -58,6 +66,17 @@ def normalize_update_config(profile, config, *, changed):
             status_code=422,
         )
     return config
+
+
+def okx_environment(config):
+    sandbox, live = config.get("sandbox", True), config.get("live", False)
+    if type(sandbox) is not bool or type(live) is not bool or sandbox == live:
+        raise BrokerAccountManagementError(
+            "BROKER_PROFILE_ENVIRONMENT_INVALID",
+            "Select either OKX Demo or OKX production.",
+            status_code=422,
+        )
+    return "LIVE" if live else "PAPER"
 
 
 def normalize_update_secrets(adapter_type, secrets):

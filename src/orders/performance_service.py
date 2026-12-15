@@ -196,6 +196,8 @@ class PerformanceService:
                 continue
             if adapter_id and str(row.get("fill_adapter_id") or "") != adapter_id:
                 continue
+            native_fill = (decoded(row.get("fill_metadata"), {}).get("native") or {}
+                           if row.get("asset_class") in {"CRYPTO_SPOT", "CRYPTO_PERPETUAL"} else {})
             facts.append(
                 {
                     **row,
@@ -205,8 +207,8 @@ class PerformanceService:
                     or row.get("created_at"),
                     "adapter_id": row.get("fill_adapter_id"),
                     "order_filled_quantity": row.get("filled_quantity"),
-                    "quantity": row.get("execution_quantity"),
-                    "price": row.get("execution_price"),
+                    "quantity": native_fill.get("fillQuantityDecimal") or row.get("execution_quantity"),
+                    "price": native_fill.get("fillPriceDecimal") or row.get("execution_price"),
                     "commission": row.get("execution_commission"),
                     "realized_pnl": row.get("execution_reported_pnl"),
                     "currency": row.get("execution_currency") or row.get("currency"),

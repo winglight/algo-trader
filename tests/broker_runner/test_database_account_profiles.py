@@ -233,6 +233,25 @@ async def test_generic_profile_service_accepts_reviewed_third_provider_in_user_s
 
 
 @pytest.mark.asyncio
+async def test_okx_profile_creation_keeps_production_and_demo_separate():
+    catalog = reviewed_adapter_types()["ccxt_crypto"]
+    repository = _Repository(catalog)
+    service = BrokerAccountProfileService(repository)
+    config = {"exchange_id": "okx", "sandbox": False, "live": True, "allowed_symbols": "BTC/USDC"}
+    payload = {
+        "profile_id": "okx_live", "adapter_type": "ccxt_crypto", "config": config,
+        "secrets": {"api_key": "fixture-key", "secret": "fixture-secret", "passphrase": "fixture-phrase"},
+    }
+    with pytest.raises(BrokerAccountManagementError) as error:
+        await service.create_profile({**payload, "environment": "PAPER"}, actor="admin")
+    assert error.value.code == "BROKER_PROFILE_ENVIRONMENT_INVALID"
+
+    result = await service.create_profile(payload, actor="admin")
+    assert result["environment"] == "LIVE"
+    assert result["configured"] is True and result["active"] is False
+
+
+@pytest.mark.asyncio
 async def test_create_separates_secrets_and_rejects_install_injection() -> None:
     repository = _Repository(_catalog())
     service = BrokerAccountProfileService(repository)

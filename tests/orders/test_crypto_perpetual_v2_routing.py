@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from ati_shared_sdk.common.orders import OrderSide, OrderStatus
+from ati_shared_sdk.common.schemas.runtime_objects import OrderIntent
 from src.orders.config import OrdersServiceSettings
 from src.orders.models import OrderRecord, OrderType, PositionEffect
 from src.orders.service import (
@@ -65,6 +66,10 @@ class _Client:
         from types import SimpleNamespace
         return SimpleNamespace(connected=True)
 
+    async def prepare_execution(self, **request):
+        assert request["instrument_id"] == INSTRUMENT_ID
+        return {"orderType": "LMT", "limitPrice": "60000", "timeInForce": "GTC"}
+
     async def prepare_perpetual_order(self, payload):
         from types import SimpleNamespace
         from src.broker_runner.perpetual_admission import prepare_perpetual_order
@@ -97,7 +102,7 @@ class _Client:
                 "perpetualContractKind": "LINEAR",
                 "contractMultiplier": "0.001",
                 "tickSize": "0.1",
-                "quantityStep": "1",
+                "quantityStep": "0.01",
                 "minimumQuantity": "1",
                 "minimumNotional": None,
                 "tradingCalendarId": "CRYPTO_24X7",
@@ -260,6 +265,46 @@ async def test_perpetual_submit_is_explicit_risk_gated_and_audited(monkeypatch,a
     assert result.leverage_decimal == "2"
     assert result.quantity_decimal == "1"
     assert service._inflight_submission_ids == set()
+
+
+@pytest.mark.asyncio
+async def test_perpetual_intent_retains_exact_quantity_without_runner_configuration(monkeypatch):
+    client = _Client()
+    service = OrderExecutionService(
+        repository=_Repository(),  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+        ib_client_factory=lambda: client,  # type: ignore[arg-type]
+    )
+    service._broker_manifest_cache = MANIFEST
+
+    async def no_global_risk(_submission):
+        return None
+
+    monkeypatch.setattr(service, "_enforce_global_risk_gate", no_global_risk)
+    intent = OrderIntent.model_validate({
+        "source": "studio",
+        "intentId": "strategy-open",
+        "symbol": "BTC/USDT:USDT",
+        "side": "buy",
+        "orderType": "limit",
+        "quantity": 1.23,
+        "limitPrice": 60000,
+        "ts": _time(),
+        "metadata": {"positionGroupId": 7, "currentPosition": 0},
+        "cryptoOrder": {
+            "instrumentId": INSTRUMENT_ID,
+            "assetClass": "CRYPTO_PERPETUAL",
+            "quantityUnit": "CONTRACTS",
+            "quantityDecimal": "1.2300",
+            "limitPriceDecimal": "60000",
+            "positionEffect": "OPEN",
+        },
+    })
+    result = await service.submit_order_intent(intent)
+    assert client.submitted[0]["quantityDecimal"] == "1.23"
+    assert result.quantity_decimal == "1.23"
+    assert "executionTargetId" not in client.submitted[0]
+    assert "executionPolicyId" not in client.submitted[0]
 
 
 @pytest.mark.asyncio

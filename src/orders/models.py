@@ -428,9 +428,9 @@ class FundingLedgerRecord(BaseModel):
     execution_target_id: str = ""
     instrument_id: str = ""
     position_group_id: str | None = None
-    signed_contracts_decimal: str = "0"
-    mark_notional_decimal: str = "0"
-    funding_rate_decimal: str = "0"
+    signed_contracts_decimal: str | None = None
+    mark_notional_decimal: str | None = None
+    funding_rate_decimal: str | None = None
     amount_decimal: str = "0"
     currency: str = "USDT"
     source: str = "BROKER_ACTUAL"
@@ -451,7 +451,8 @@ class FundingLedgerRecord(BaseModel):
             "funding_rate_decimal",
             "amount_decimal",
         ):
-            values[name] = canonical_decimal_string(values.get(name) or "0")
+            if values.get(name) is not None:
+                values[name] = canonical_decimal_string(values[name])
         return cls(**values)
 
 

@@ -1343,6 +1343,12 @@ async def get_strategy_positions(request: Request, symbol: str) -> dict[str, Any
     performance = PerformanceService(repository)
     scopes = []
     try:
+        if "/" in symbol:
+            from src.orders.crypto_strategy import owned_crypto_positions
+
+            crypto = await owned_crypto_positions(_get_service(request), symbol)
+            if crypto is not None:
+                return crypto
         ledger = await performance.current_account_ledger(presentation_scope=scopes)
         try:
             async with asyncio.timeout(ACCOUNT_IDENTITY_READ_TIMEOUT_SECONDS):

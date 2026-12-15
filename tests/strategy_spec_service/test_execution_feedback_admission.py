@@ -95,6 +95,44 @@ def test_old_package_still_imports_with_compatible_report(setup):
     repo.import_bundle.assert_awaited_once()
 
 
+def test_crypto_spec_can_be_installed_without_admitting_strategy_execution(setup):
+    repo, service, request, client = setup
+    payload = request.normalized_spec.model_dump(by_alias=True, mode="json")
+    payload["dataSubscriptionSpec"]["subscriptions"] = [{
+        "subscriptionId": "btc-6h", "symbol": "BTC-USDC", "stream": "bars", "timeframe": "6h",
+        "metadata": {"instrumentId": "crypto_spot.BTC-USDC"},
+    }]
+    payload["cryptoMarket"] = {
+        "schemaVersion": "crypto-market.v1",
+        "marketDataInstrumentId": "crypto_spot.BTC-USDC",
+        "nativeInstrumentId": "BTC-USDC",
+        "quantityUnit": "BASE",
+        "fixedQuantity": "0.01234567",
+        "instrument": {
+            "schemaVersion": "instrument.v1", "instrumentId": "crypto-spot:BTC-USDC:OKX",
+            "assetClass": "CRYPTO_SPOT", "displaySymbol": "BTC/USDC", "venue": "OKX",
+            "baseCurrency": "BTC", "quoteCurrency": "USDC", "settlementCurrency": "USDC",
+            "contractMultiplier": "1", "tickSize": "0.1", "quantityStep": "0.00000001",
+            "minimumQuantity": "0.00001", "tradingCalendarId": "CRYPTO_24X7",
+            "valuationPolicyId": "spot.cash.v1", "metadataVersion": 1,
+        },
+    }
+    request = request.model_copy(update={"normalized_spec": StrategySpecDocument.model_validate(payload)})
+    bundle = service._build_bundle_from_spec(request)
+    result = client.post("/spec/packages/import", json={"bundle": bundle.model_dump(by_alias=True, mode="json")})
+    assert result.status_code == 200
+    assert result.json()["accepted"] is True
+    assert bundle.compatibility_reports[0].compatible is False
+    assert bundle.normalized_spec.crypto_market.fixed_quantity == "0.01234567"
+    repo.import_bundle.assert_awaited_once()
+
+    repo.bundle = bundle
+    result = client.post("/spec/deployments", json={"packageId": 7, "versionId": 11})
+    assert result.status_code == 400
+    assert "crypto_strategy_requires_an_executable_signal_graph" in result.json()["detail"]
+    repo.create_deployment.assert_not_awaited()
+
+
 def test_signed_executable_builder_and_from_spec_route_fail_closed(setup):
     repo, service, request, client = setup
     spec = with_feedback(repo.bundle).normalized_spec

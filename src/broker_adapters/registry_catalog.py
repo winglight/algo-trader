@@ -46,7 +46,7 @@ EXTERNAL_PROFILES = {
     "ccxt_crypto": AdapterProfileDefinition(
         profile_id="ccxt_crypto",
         validation_timeout_seconds=45.0,
-        display_name="OKX Demo Spot + USDT Perpetual (CCXT)",
+        display_name="OKX Spot + Linear Perpetual (CCXT)",
         plugin_name="ccxt_crypto",
         source_kind="package",
         entrypoint="algo_trader_broker_adapter_ccxt_crypto:create_adapter",
@@ -102,6 +102,8 @@ def registry_definitions(enabled_profile_ids, env, discovered):
         definitions["alpaca_paper"] = alpaca_definition
 
     ccxt_definition = EXTERNAL_PROFILES["ccxt_crypto"]
+    if str(env.get("BROKER_RUNNER_CCXT_CRYPTO_LIVE") or "").strip().lower() in {"1", "true", "yes", "on"}:
+        ccxt_definition = replace(ccxt_definition, environment="LIVE")
     if package_ccxt_crypto_entrypoint:
         if package_ccxt_crypto_entrypoint != ccxt_definition.entrypoint:
             raise AdapterProfileError(

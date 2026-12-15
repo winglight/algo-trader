@@ -76,6 +76,7 @@ from ati_shared_sdk.common.workflow_runtime import (
     StrategyStudioWorkflowNode,
     StrategyStudioWorkflowOutputContract,
 )
+from ati_shared_sdk.common.schemas import canonical_decimal_string
 from ati_shared_sdk.common.schemas import (
     ExitEngineSpec,
     OrderIntent,
@@ -1968,6 +1969,11 @@ class StrategySpecService:
         symbol_override: str | None,
     ) -> str | None:
         override = (symbol_override or "").strip()
+        market = getattr(bundle.normalized_spec, "crypto_market", None)
+        if market is not None:
+            if override and override.upper() != market.execution_symbol:
+                raise ValueError("crypto_strategy_symbol_override_forbidden")
+            return market.execution_symbol
         if override:
             return override
         subscriptions = bundle.normalized_spec.data_subscription_spec.subscriptions
@@ -1994,6 +2000,7 @@ class StrategySpecService:
             symbol_override if symbol_override is not None else deployment.get("symbol_override") if deployment else None,
         )
         wiring = bundle.normalized_spec.execution_wiring_spec
+        market = getattr(bundle.normalized_spec, "crypto_market", None)
         bindings: list[dict[str, Any]] = []
         for item in bundle.normalized_spec.data_subscription_spec.subscriptions:
             resolved_symbol = symbol or str(item.symbol or "").strip().upper()
@@ -2030,6 +2037,20 @@ class StrategySpecService:
                     "topic": topic,
                     "cacheKey": cache_key,
                     "metadata": item.metadata,
+                    **({
+                        "secType": market.instrument.asset_class,
+                        "exchange": market.instrument.venue,
+                        "currency": market.instrument.settlement_currency,
+                        "expectedNativeInstrumentId": market.native_instrument_id,
+                        "contractIdentity": {
+                            "symbol": market.execution_symbol,
+                            "instrumentId": market.instrument.instrument_id,
+                            "localSymbol": market.native_instrument_id,
+                            "secType": market.instrument.asset_class,
+                            "exchange": market.instrument.venue,
+                            "currency": market.instrument.settlement_currency,
+                        },
+                    } if market is not None else {}),
                 }
             )
         return bindings
@@ -3665,7 +3686,8 @@ class StrategySpecService:
         if isinstance(exc, _HistoryCacheTransportUnavailable):
             return True
         if isinstance(exc, RuntimeError) and str(exc).startswith(
-            ("history_cache_not_ready", "startup_history_cache_not_ready", "startup_history_cache_warm_timeout", "startup_history_cache_status_unavailable")
+            ("history_cache_not_ready", "startup_history_cache_not_ready", "startup_history_cache_warm_timeout",
+             "startup_history_cache_status_unavailable", "crypto_market_binding_unavailable")
         ):
             return True
         if isinstance(exc, MarketDataServiceUnavailable):
@@ -5189,6 +5211,8 @@ class StrategySpecService:
             .upper()
             or None
         )
+        if sec_type in {"CRYPTO", "CRYPTO_SPOT", "CRYPTO_PERPETUAL"}:
+            return True, None
         if sec_type is None and exchange is None and cls._is_index_future_symbol(symbol):
             sec_type = "FUT"
             exchange = "CME"
@@ -5346,7 +5370,10 @@ class StrategySpecService:
         binding: Mapping[str, Any],
     ) -> dict[str, Any]:
         qualifier = self._broker_contract_qualifier
+        expected_native_id = binding.get("expectedNativeInstrumentId")
         if qualifier is None:
+            if expected_native_id is not None:
+                raise RuntimeError("crypto_market_binding_unavailable: active broker contract qualifier is unavailable")
             return dict(binding)
         request: dict[str, Any] = {"symbol": str(binding.get("symbol") or "").strip().upper()}
         existing_identity = binding.get("contractIdentity")
@@ -5368,12 +5395,20 @@ class StrategySpecService:
         try:
             qualified = await qualifier(request)
         except Exception as exc:
+            if expected_native_id is not None:
+                raise RuntimeError("crypto_market_binding_unavailable: active broker could not qualify the signed market") from exc
             LOGGER.warning(
                 "Unable to qualify market-data contract for %s: %s",
                 request["symbol"],
                 exc,
             )
             return dict(binding)
+        if expected_native_id is not None and (
+            not isinstance(qualified, Mapping)
+            or qualified.get("localSymbol") != expected_native_id
+            or qualified.get("instrumentId") != (existing_identity or {}).get("instrumentId")
+        ):
+            raise RuntimeError("crypto_market_binding_unavailable: active broker reports a different native instrument")
         return self._binding_with_market_data_contract_identity(
             binding,
             {"contract": qualified},
@@ -6827,7 +6862,7 @@ class StrategySpecService:
         return timedelta(seconds=max(base_seconds * multiplier, minimum_seconds))
 
     @staticmethod
-    def _require_trading_execution_capabilities(value: Any) -> None:
+    def _require_trading_execution_capabilities(value: Any, *, storing_package: bool = False) -> None:
         # Schema support is not a durable fill/checkpoint adapter. This must
         # also guard already-stored packages and direct service invocations.
         if has_execution_feedback(value):
@@ -6835,6 +6870,10 @@ class StrategySpecService:
                 "execution_feedback_trading_unsupported: source.execution_feedback "
                 "requires a durable applied-fill adapter; native stateful research only"
             )
+        spec = getattr(value, "normalized_spec", value)
+        if (not storing_package and isinstance(spec, StrategySpecDocument) and spec.crypto_market is not None
+                and not spec.stage_graph_spec.output_node_id):
+            raise ValueError("crypto_strategy_requires_an_executable_signal_graph")
 
     def _build_workflow_definition(
         self,
@@ -6948,7 +6987,11 @@ class StrategySpecService:
                 for edge in normalized_spec.stage_graph_spec.edges
             ],
             outputNodeId=normalized_spec.stage_graph_spec.output_node_id,
-            metadata={"specHash": normalized_spec.spec_hash or bundle.release_metadata.spec_hash},
+            metadata={
+                "specHash": normalized_spec.spec_hash or bundle.release_metadata.spec_hash,
+                **({"cryptoMarket": normalized_spec.crypto_market.model_dump(by_alias=True, mode="json", exclude_none=True)}
+                   if normalized_spec.crypto_market is not None else {}),
+            },
         )
 
     def _validate_deployment_workflow(
@@ -8159,6 +8202,7 @@ class StrategySpecService:
             else bundle
         )
         workflow = self._build_workflow_definition(effective_bundle, deployment)
+        crypto_market = getattr(effective_spec, "crypto_market", None)
         bundle_manifest = getattr(bundle, "manifest", None)
         ml_runtime_spec = (
             self._require_verified_ml_runtime_spec(bundle)
@@ -8953,7 +8997,7 @@ class StrategySpecService:
                 # SHADOW is observation-only. It intentionally stops before
                 # position-group creation, Risk/EE, and Order submission.
                 continue
-            quantity = self._resolve_runtime_quantity(deployment, signal)
+            quantity = float(crypto_market.fixed_quantity) if crypto_market is not None else self._resolve_runtime_quantity(deployment, signal)
             order_type = self._normalize_order_type(
                 dict(deployment.get("runtime_override") or {}).get("orderType")
             )
@@ -8982,6 +9026,30 @@ class StrategySpecService:
                     "CLOSE" if signal_intent_type == "EXIT" else "OPEN"
                 )
             ).strip().upper()
+            crypto_order = None
+            if crypto_market is not None:
+                if trigger is None or trigger.get("isClosed") is not True:
+                    continue
+                if symbol != crypto_market.execution_symbol or order_type not in {"market", "limit"}:
+                    raise ValueError("crypto_strategy_signal_product_or_order_type_mismatch")
+                if signal_position_effect not in {"OPEN", "CLOSE", "REDUCE"}:
+                    raise ValueError("crypto_strategy_signal_position_effect_unsupported")
+                closing = signal_position_effect in {"CLOSE", "REDUCE"}
+                if not closing and crypto_market.quantity_unit == "BASE" and side != "BUY":
+                    continue
+                exact_price = canonical_decimal_string(str(limit_price)) if order_type == "limit" and limit_price is not None else None
+                crypto_order = {
+                    "instrumentId": crypto_market.instrument.instrument_id,
+                    "assetClass": crypto_market.instrument.asset_class,
+                    "quantityUnit": crypto_market.quantity_unit,
+                    "quantityDecimal": crypto_market.fixed_quantity,
+                    "limitPriceDecimal": exact_price,
+                    "positionEffect": "CLOSE" if closing else "OPEN",
+                    "market": crypto_market,
+                }
+                if closing and signal.get("exactQuantity") is not None:
+                    crypto_order["quantityDecimal"] = crypto_market.validate_quantity(signal["exactQuantity"])
+                    quantity = float(crypto_order["quantityDecimal"])
             signal_stamp = hashlib.sha1(
                 json.dumps(
                     {
@@ -8991,6 +9059,9 @@ class StrategySpecService:
                         "reason": signal.get("reason"),
                         "price": signal.get("entryPrice") or signal.get("price"),
                         "contract": self._contract_identity_token(contract_identity),
+                        **({"specHash": effective_spec.spec_hash, "bucket": trigger.get("barStart"),
+                            "instrumentId": crypto_market.instrument.instrument_id, "effect": signal_position_effect}
+                           if crypto_market is not None else {}),
                     },
                     sort_keys=True,
                     ensure_ascii=False,
@@ -9036,7 +9107,8 @@ class StrategySpecService:
                         or current.get("version_id") != deployment.get("version_id")):
                     raise RuntimeError("workflow_signal_recovery_deployment_changed")
                 deployment = current
-            sec_type = str(contract_identity.get("sec_type") or "").strip().upper()
+            sec_type = (crypto_market.instrument.asset_class if crypto_market is not None else
+                        str(contract_identity.get("sec_type") or "").strip().upper())
             cooldown_block = (
                 self._resolve_entry_cooldown_block(
                     deployment,
@@ -9745,6 +9817,9 @@ class StrategySpecService:
                 localSymbol=self._string_or_none(contract_identity.get("local_symbol")),
                 contractId=self._coerce_int(contract_identity.get("contract_id")),
                 lastTradeDate=self._string_or_none(contract_identity.get("last_trade_date")),
+                cryptoOrder=crypto_order,
+                reduceOnly=bool(crypto_order and crypto_order["quantityUnit"] == "CONTRACTS"
+                                and crypto_order["positionEffect"] == "CLOSE"),
                 trace={
                     "strategyId": str(deployment["package_key"]),
                     "correlationId": correlation_id,
@@ -10420,7 +10495,7 @@ class StrategySpecService:
                 message=RESEARCH_ONLY_AUDIT_IMPORT_ERROR,
             ))
         try:
-            self._require_trading_execution_capabilities(bundle)
+            self._require_trading_execution_capabilities(bundle, storing_package=True)
         except ValueError as exc:
             issues.append(StrategySpecImportIssue(
                 severity="error",
@@ -12170,6 +12245,14 @@ class StrategySpecService:
         )
         overlay = self._runtime_rule_overlay_from_runtime_override(deployment.get("runtime_override"))
         effective = self._merge_runtime_rule_payload(base, overlay)
+        crypto_market = getattr(bundle.normalized_spec, "crypto_market", None)
+        if crypto_market is not None:
+            override = self._normalize_runtime_override(deployment.get("runtime_override"))
+            if override.get("quantity") is not None:
+                raise ValueError("crypto_strategy_quantity_override_forbidden")
+            symbol = self._resolve_deployment_symbol(bundle, self._string_or_none(deployment.get("symbol_override")))
+            effective = self._apply_symbol_override_to_runtime_rules(effective, symbol)
+            return self._spec_with_runtime_rule_payload(bundle.normalized_spec, effective)
         effective = self._apply_screener_quantity_to_runtime_rules(
             effective,
             deployment.get("runtime_override"),
@@ -16792,7 +16875,7 @@ class StrategySpecService:
         request: StrategySpecCreateFromSpecRequest,
         *, local_user: bool = False,
     ) -> StrategyPackageBundle:
-        self._require_trading_execution_capabilities(request.normalized_spec)
+        self._require_trading_execution_capabilities(request.normalized_spec, storing_package=True)
         spec = request.normalized_spec.model_copy(deep=True)
         spec.metadata.name = request.name.strip() or spec.metadata.name
         spec.metadata.tags = [str(item).strip() for item in request.tags if str(item).strip()]
@@ -16868,8 +16951,9 @@ class StrategySpecService:
                 StrategySpecCompatibilityReport(
                     runtimeFamily="algo-trader-local",
                     runtimeVersion="default",
-                    compatible=True,
-                    issues=[],
+                    compatible=spec.crypto_market is None or bool(spec.stage_graph_spec.output_node_id),
+                    issues=(["crypto_strategy_requires_an_executable_signal_graph"]
+                            if spec.crypto_market is not None and not spec.stage_graph_spec.output_node_id else []),
                     warnings=[],
                 )
             ],

@@ -143,10 +143,10 @@ def profile_settings(profile_id: str, source: Mapping[str, str]) -> dict[str, ob
         live = parse_strict_bool(
             source.get(f"{prefix}LIVE"), name=f"{prefix}LIVE", default=False
         )
-        if exchange_id != "okx" or not sandbox or live:
+        if exchange_id != "okx" or sandbox == live:
             raise AdapterProfileError(
                 "broker_profile_configuration_invalid",
-                "CCXT Crypto Phase 4 requires exchange=okx, SANDBOX=true, LIVE=false",
+                "OKX requires SANDBOX=true for Demo or LIVE=true for production",
             )
         allowed_symbols = tuple(
             item.strip().upper()
@@ -155,10 +155,10 @@ def profile_settings(profile_id: str, source: Mapping[str, str]) -> dict[str, ob
             ).split(",")
             if item.strip()
         )
-        if not allowed_symbols or set(allowed_symbols) - {"BTC/USDT", "ETH/USDT"}:
+        if not allowed_symbols or set(allowed_symbols) - {"BTC/USDT", "ETH/USDT", "BTC/USDC"}:
             raise AdapterProfileError(
                 "broker_profile_configuration_invalid",
-                f"{prefix}ALLOWED_SYMBOLS must be a subset of BTC/USDT,ETH/USDT",
+                f"{prefix}ALLOWED_SYMBOLS must be a subset of BTC/USDT,ETH/USDT,BTC/USDC",
             )
         api_key = str(source.get(f"{prefix}API_KEY") or "").strip()
         secret = str(source.get(f"{prefix}SECRET") or "").strip()
@@ -166,18 +166,15 @@ def profile_settings(profile_id: str, source: Mapping[str, str]) -> dict[str, ob
         if not all((api_key, secret, passphrase)):
             raise AdapterProfileError(
                 "broker_profile_configuration_invalid",
-                "OKX Demo requires API_KEY, SECRET, and PASSPHRASE",
+                "OKX requires API_KEY, SECRET, and PASSPHRASE",
             )
         execution_target_id = str(
-            source.get(f"{prefix}EXECUTION_TARGET_ID") or "okx-spot-demo-paper-1"
+            source.get(f"{prefix}EXECUTION_TARGET_ID") or ("" if live else "okx-spot-demo-paper-1")
         ).strip()
         market_data_target_id = str(
-            source.get(f"{prefix}MARKET_DATA_TARGET_ID") or "okx-spot-demo-market-1"
+            source.get(f"{prefix}MARKET_DATA_TARGET_ID") or ("" if live else "okx-spot-demo-market-1")
         ).strip()
-        if (
-            execution_target_id != "okx-spot-demo-paper-1"
-            or market_data_target_id != "okx-spot-demo-market-1"
-        ):
+        if not live and (execution_target_id != "okx-spot-demo-paper-1" or market_data_target_id != "okx-spot-demo-market-1"):
             raise AdapterProfileError(
                 "broker_profile_configuration_invalid",
                 "CCXT Crypto target IDs must match the reviewed Phase 4 identities",
@@ -194,6 +191,8 @@ def profile_settings(profile_id: str, source: Mapping[str, str]) -> dict[str, ob
         if not perpetual_symbols or set(perpetual_symbols) - {
             "BTC/USDT:USDT",
             "ETH/USDT:USDT",
+            "BTC/USDC:USDC",
+            "BTC/USD:USDC",
         }:
             raise AdapterProfileError(
                 "broker_profile_configuration_invalid",
@@ -210,25 +209,23 @@ def profile_settings(profile_id: str, source: Mapping[str, str]) -> dict[str, ob
             name=f"{perpetual_prefix}FIXED_LEVERAGE",
             default=2,
             minimum=1,
-            maximum=2,
+            maximum=125 if live else 2,
         )
-        if position_mode != "ONE_WAY" or margin_mode != "ISOLATED" or fixed_leverage != 2:
+        if position_mode != "ONE_WAY" or margin_mode != "ISOLATED" or (sandbox and fixed_leverage != 2):
             raise AdapterProfileError(
                 "broker_profile_configuration_invalid",
-                "CCXT Crypto perpetual context requires ONE_WAY, ISOLATED, fixed 2x",
+                "OKX perpetual requires one-way isolated mode. The existing Demo profile uses 2x leverage.",
             )
         perpetual_execution_target_id = str(
             source.get(f"{perpetual_prefix}EXECUTION_TARGET_ID")
-            or "okx-perpetual-demo-paper-1"
+            or ("" if live else "okx-perpetual-demo-paper-1")
         ).strip()
         perpetual_market_data_target_id = str(
             source.get(f"{perpetual_prefix}MARKET_DATA_TARGET_ID")
-            or "okx-perpetual-demo-market-1"
+            or ("" if live else "okx-perpetual-demo-market-1")
         ).strip()
-        if (
-            perpetual_execution_target_id != "okx-perpetual-demo-paper-1"
-            or perpetual_market_data_target_id != "okx-perpetual-demo-market-1"
-        ):
+        if not live and (perpetual_execution_target_id != "okx-perpetual-demo-paper-1"
+                         or perpetual_market_data_target_id != "okx-perpetual-demo-market-1"):
             raise AdapterProfileError(
                 "broker_profile_configuration_invalid",
                 "CCXT Crypto perpetual target IDs must match the Phase 5 identities",

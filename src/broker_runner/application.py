@@ -1760,9 +1760,53 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
             raise BrokerError('A perpetual instrument is required.', code='broker_v2_contract_invalid')
         return await prepare_perpetual_order(_active_adapter(), request, request.execution_target_id)
 
+    @app.post("/broker/execution/crypto-strategy-market")
+    async def crypto_strategy_market(payload: Mapping[str, Any]) -> dict[str, Any]:
+        from ati_shared_sdk.common.schemas.crypto_market import CryptoMarketContract
+        from .crypto_strategy_admission import strategy_market_state
+
+        market = _parse_v2(CryptoMarketContract, payload)
+        target = _execution_target_for_asset_class(market.instrument.asset_class)
+        active = _active_adapter()
+        if not target:
+            raise BrokerConnectionError("Crypto execution target is unavailable")
+        state = await strategy_market_state(active, target, market)
+        if _active_adapter() is not active:
+            raise BrokerConnectionError("Execution connection changed during crypto market validation")
+        return state
+
+    @app.post("/broker/execution/crypto-strategy-order-recovery")
+    async def recover_crypto_strategy_order(payload: Mapping[str, Any]) -> dict[str, Any]:
+        from ati_shared_sdk.common.schemas.crypto_market import CryptoMarketContract
+        from .crypto_strategy_admission import strategy_market_state
+
+        market = _parse_v2(CryptoMarketContract, payload.get("market"))
+        target = _execution_target_for_asset_class(market.instrument.asset_class)
+        active = _active_adapter()
+        if not target or target != payload.get("executionTargetId") or not payload.get("accountId"):
+            raise BrokerError("The retained order belongs to another execution account", code="broker_order_origin_mismatch")
+        before = await strategy_market_state(active, target, market)
+        if before["accountId"] != payload["accountId"]:
+            raise BrokerError("The retained order belongs to another execution account", code="broker_order_origin_mismatch")
+        method = _v2_method("read_strategy_order")
+        client_id = str(payload.get("clientOrderId") or "")
+        updates = await method(target, market.instrument.instrument_id, client_id)
+        after = await strategy_market_state(active, target, market)
+        if (_active_adapter() is not active or after["accountId"] != before["accountId"]
+                or after["metadataHash"] != before["metadataHash"] or not updates
+                or updates[0].client_order_id != client_id
+                or (payload.get("brokerOrderId") and updates[0].adapter_order_id != payload["brokerOrderId"])):
+            raise BrokerError("The retained order identity changed during recovery", code="broker_order_origin_mismatch")
+        for update in updates:
+            await _handle_trade_update(update)
+        return {"observations": len(updates)}
+
     @app.post("/broker/v2/orders")
     async def v2_order(payload: Mapping[str, Any], http_request: Request) -> dict[str, Any]:
-        request, asset = _native_v2_request(payload)
+        business = dict(payload)
+        strategy_market = business.pop("expectedStrategyMarket", None)
+        expected_state = business.pop("expectedStrategyState", None)
+        request, asset = _native_v2_request(business)
         active = _active_adapter()
         method = _v2_method("place_order_v2")
         from .execution_purpose import verify_execution_purpose
@@ -1772,9 +1816,24 @@ def create_app(settings: BrokerRunnerSettings | None = None) -> FastAPI:
         await _guard_execution_context(None, active)
         async with ordinary_entry(app, active):
             verify_execution_purpose(active, http_request.headers.get('X-Execution-Purpose'))
+            if strategy_market is not None:
+                from ati_shared_sdk.common.schemas.crypto_market import CryptoMarketContract
+                from .crypto_strategy_admission import strategy_market_state, verify_strategy_order
+
+                market = _parse_v2(CryptoMarketContract, strategy_market)
+                state = await strategy_market_state(active, request.execution_target_id, market)
+                if not isinstance(expected_state, Mapping) or state["instrumentId"] != request.instrument_id or any(
+                    state[key] != expected_state.get(key)
+                    for key in ("accountId", "executionTargetId", "positionDecimal", "metadataHash")
+                ):
+                    raise BrokerError("Crypto strategy market or position changed before execution",
+                                      code="crypto_strategy_state_changed")
+                verify_strategy_order(request, market, state)
             if asset == 'CRYPTO_PERPETUAL':
                 from .perpetual_admission import prepare_perpetual_order
-                await prepare_perpetual_order(active, request, request.execution_target_id)
+                await prepare_perpetual_order(
+                    active, request, request.execution_target_id, include_funding=False
+                )
             result = await method(request.model_dump(by_alias=True, mode="json"))
         return _v2_payload(_parse_v2(BrokerOrderUpdateV2, result))
 
