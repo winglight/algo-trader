@@ -139,6 +139,55 @@ async def test_transient_cloud_outage_retries_original_lease_before_it_expires(f
 
 
 @pytest.mark.asyncio
+async def test_cloud_rollout_can_outlast_original_renewal_retry_budget():
+    now = datetime.now(timezone.utc)
+    manager = Manager()
+    manager.value['runtime_lease']['expires_at'] = (now + timedelta(minutes=5)).isoformat()
+    renewed = {**manager.value, 'runtime_lease': {**manager.value['runtime_lease'],
+                'expires_at': (now + timedelta(hours=6)).isoformat()}}
+    refresh = Mock(side_effect=[PermissionError('cloud_request_failed:503:unavailable')] * 7 + [renewed])
+    broadcast = AsyncMock()
+    monitor = LicenseMonitor(manager, signals=None, redis_client=object(), refresh=refresh,
+                             broadcast=broadcast, enabled=lambda _state: True, clock=lambda: now)
+    monitor.state = manager.value
+    await monitor.due()
+
+    for delay in (30, 60, 120, 240, 240, 240, 240):
+        assert monitor.renewal_retry is not None
+        retry_at = monitor.renewal_retry[1]
+        assert retry_at == now + timedelta(seconds=delay)
+        now = retry_at
+        await monitor.due()
+
+    assert refresh.call_count == 8
+    assert monitor.renewal_retry is None
+    assert monitor.state == manager.writes[-1] == renewed
+    assert broadcast.await_count == 2  # Original expiry and the recovered lease.
+
+
+@pytest.mark.asyncio
+async def test_delayed_retry_does_not_run_past_lease_hard_deadline():
+    now = datetime.now(timezone.utc)
+    manager = Manager()
+    manager.value['runtime_lease'].update(
+        expires_at=(now + timedelta(seconds=10)).isoformat(),
+        offline_hard_deadline_at=(now + timedelta(minutes=1)).isoformat(),
+    )
+    refresh = Mock(side_effect=ConnectionError('Cloud unavailable'))
+    monitor = LicenseMonitor(manager, signals=None, redis_client=None, refresh=refresh,
+                             broadcast=AsyncMock(), enabled=lambda _state: True, clock=lambda: now)
+    monitor.state = manager.value
+    await monitor.due()
+    assert monitor.renewal_retry is not None
+
+    now += timedelta(minutes=1)
+    await monitor.due()
+
+    refresh.assert_called_once_with(manager)
+    assert monitor.renewal_retry is None
+
+
+@pytest.mark.asyncio
 async def test_renewal_retry_is_discarded_on_binding_change_and_cloud_refusal():
     now = datetime.now(timezone.utc)
     manager = Manager()

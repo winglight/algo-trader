@@ -85,18 +85,23 @@ class LicenseMonitor:
 
     async def renew(self):
         identity = self.lease_identity()
+        hard = _parse_dt((self.state.get('runtime_lease') or {}).get('offline_hard_deadline_at'))
         retry = self.renewal_retry
         attempts = retry[2] if retry is not None and retry[0] == identity else 0
         self.renewal_retry = None
-        if not self.enabled(self.state):
+        if not self.enabled(self.state) or (attempts and hard is not None and self.clock() >= hard):
             return False
         try:
             self.state = await asyncio.to_thread(self.refresh, self.manager)
             return True
         except Exception as error:
-            hard = _parse_dt((self.state.get('runtime_lease') or {}).get('offline_hard_deadline_at'))
-            if transient_renewal_error(error) and all(identity) and attempts < len(RENEWAL_RETRY_DELAYS):
-                next_attempt = self.clock() + timedelta(seconds=RENEWAL_RETRY_DELAYS[attempts])
+            # A Cloud rollout can outlast the initial backoff. Keep retrying at
+            # the capped delay while the existing binding is in its grace window.
+            if transient_renewal_error(error) and all(identity) and (
+                hard is not None or attempts < len(RENEWAL_RETRY_DELAYS)
+            ):
+                delay = RENEWAL_RETRY_DELAYS[min(attempts, len(RENEWAL_RETRY_DELAYS) - 1)]
+                next_attempt = self.clock() + timedelta(seconds=delay)
                 if hard is None or next_attempt < hard:
                     self.renewal_retry = (identity, next_attempt, attempts + 1)
                     LOGGER.warning('Cloud lease renewal temporarily unavailable; retry %d scheduled', attempts + 1)
