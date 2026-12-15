@@ -8,6 +8,7 @@ from algo_trader_broker_sdk.options import OptionExecutionRequest, OptionScope, 
 from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import digest, strict_json_loads
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
+from ati_shared_sdk.common.options.market_reads import market_scope
 from ati_shared_sdk.common.options.models import OptionOrderGroupCommand
 from ati_shared_sdk.common.options.option_dispatch import OptionDispatchReceipt
 from ati_shared_sdk.common.options.order_events import BrokerOrderLinkFact
@@ -45,25 +46,34 @@ async def retained_submission(sessions, observed, raw, prepared, request):
             _payload(record['native_payload']) == prepared['request'], code,
             'Historical submission differs from its acknowledged native preparation.')
     command = OptionOrderGroupCommand.model_validate(_payload(record['request_payload']))
-    original = command.order_group.execution_target
+    group = command.order_group
+    original = group.execution_target
+    # A retained exit can keep its logical order identity while Runner sends
+    # the exact native request on a newer connection to the same account.
+    prepared_context = original.model_copy(update={'expected_generation': request.expected_generation})
     require(command.payload_hash == record['command_hash'] and
             account_key(original) == account_key(observed) and original.profile_id == observed.profile_id and
-            OptionScope('options/1.0', account_key(original), original.profile_id, original.expected_generation,
-                        original.account_id, original.environment.lower()) ==
+            market_scope(prepared_context) ==
             OptionScope(**{name: getattr(request, name) for name in OptionScope.__dataclass_fields__}), code,
             'Historical submission changed its prepared account or connection.')
+    if prepared_context != original:
+        require(original.environment == 'PAPER' and original.broker == 'IBKR'
+                and request.expected_generation > original.expected_generation
+                and group.action in {'CLOSE', 'REDUCE_RESIDUAL'}
+                and all(leg.position_effect == 'CLOSE' for leg in request.legs), code,
+                'A rebound historical submission must reduce the same IB Paper account.')
     receipt_payload = _payload(record['receipt_payload'])
     require(record['receipt_hash'] == digest(receipt_payload) and isinstance(prepared.get('order'), dict), code,
             'Historical submission lacks intact native acknowledgement evidence.')
     retained = OptionDispatchReceipt.model_validate(receipt_payload).check(command)
-    return original, retained
+    return original, prepared_context, retained
 
 
 async def original_submission_target(sessions, observed, raw):
     frame, prepared, request = submission_frame(raw)
     if request.expected_generation == observed.expected_generation:
         return observed
-    original, retained = await retained_submission(sessions, observed, raw, prepared, request)
+    _, prepared_context, retained = await retained_submission(sessions, observed, raw, prepared, request)
     code = 'DISPATCH_EVIDENCE_INVALID'
     require(isinstance(frame.get('observations'), list) and frame['observations'], code,
             'Historical submission lacks intact native acknowledgement evidence.')
@@ -74,14 +84,14 @@ async def original_submission_target(sessions, observed, raw):
     require(retained.parent_order_ref is not None and retained.parent_order_ref == decoded.parent_order_ref and
             decoded.status not in {'SUBMISSION_UNKNOWN', 'REJECTED'}, code,
             'Historical callback did not confirm the retained native parent.')
-    return original
+    return prepared_context
 
 
 async def normalize_empty_historical_submission(journal, target, raw):
     frame, prepared, request = submission_frame(raw)
     if frame.get('observations') != [] or request.expected_generation > target.expected_generation:
         return None
-    original, retained = await retained_submission(journal.sessions, target, raw, prepared, request)
+    original, _, retained = await retained_submission(journal.sessions, target, raw, prepared, request)
     parent = retained.parent_order_ref
     require(retained.status in {'ACKNOWLEDGED', 'PARTIALLY_FILLED', 'FILLED', 'CANCEL_PENDING', 'CANCELED'}
             and parent is not None and parent.isascii() and parent.isdecimal() and int(parent) > 0,

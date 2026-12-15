@@ -17,7 +17,7 @@ from algo_trader_broker_adapter_ibkr_paper.options_orders import acknowledgement
 from src.broker_adapters.options.ibkr import dispatch_recovery, options_fee_revisions, submission_evidence
 from src.broker_adapters.options.ibkr.extension import IBOptionHostExtension
 from src.broker_runner.options_normalization import scope_of
-from tests.orders.test_options_groups_mariadb import inputs
+from tests.orders.test_options_groups_mariadb import closing, inputs
 
 
 TARGET = ExecutionTarget(account_id='fixture-ib', broker='IBKR', environment='PAPER',
@@ -50,21 +50,24 @@ async def test_repeat_fee_with_inferred_composite_keeps_existing_single_option_i
             source='IB_CALLBACK', source_id='fixture-exec:1', native_revision=1)
 
 
-def historical_submission():
+def historical_submission(*, physical_target=TARGET, reduce_only=False):
     _, command = inputs(TARGET)
+    if reduce_only:
+        command, _ = closing(command, TARGET)
     group = command.order_group
     ref = client_order_reference(TARGET, group.order_group_id)
     clock = utc_string(datetime.now(timezone.utc))
     intents = tuple(OptionLegIntent(leg.leg_id, BrokerOptionBinding('ibkr_paper', 'fixture', 'paper',
         TARGET.account_id, leg.contract_id, str(100 + index), 'fixture-'+leg.leg_id, 'SMART', clock, 'test'),
-        leg.side, 'OPEN', leg.ratio_qty) for index, leg in enumerate(group.legs))
-    request = OptionExecutionRequest(**dataclass_to_payload(scope_of(TARGET)), command_id=group.command_id,
-        client_order_id=ref, plan_hash=group.plan_hash, authorization_ref=command.payload_hash,
+        leg.side, leg.position_intent.split('_TO_')[1], leg.ratio_qty) for index, leg in enumerate(group.legs))
+    request = OptionExecutionRequest(**dataclass_to_payload(scope_of(physical_target)), command_id=group.command_id,
+        client_order_id=ref, plan_hash=group.plan_hash, authorization_ref=group.close_permit_id or command.payload_hash,
         quote_snapshot_ref=command.quote_snapshot_hash, valid_until=command.expires_at,
         capability_revision='fixture', groups=group.groups, order_type='LMT', signed_limit=group.signed_limit,
         tif='DAY', max_slippage='0', legs=intents)
     order = dict(account='DU00000', orderRef=ref, orderId=19, clientId=1, totalQuantity=group.groups,
-                 lmtPrice=group.signed_limit, action='BUY', openClose='O', orderType='LMT', tif='DAY', outsideRth=False)
+                 lmtPrice=group.signed_limit, action='BUY', openClose='C' if reduce_only else 'O',
+                 orderType='LMT', tif='DAY', outsideRth=False)
     contract = dict(secType='BAG', comboLegs=[dict(conId=int(leg.binding.broker_contract_id), ratio=leg.ratio,
         action=leg.side, exchange='SMART', openClose=0) for leg in intents])
     prepared = dict(source='IB_OPTION_PREPARATION_V1', request=dataclass_to_payload(request), order_ref=ref, order=order)
@@ -121,6 +124,52 @@ async def test_empty_submission_recovers_only_the_retained_native_order_link(mon
     with pytest.raises(OptionDomainError, match='differs from its acknowledged native preparation'):
         await extension.process_source(journal, current, raw)
     normalize.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('observed_after_another_reconnect', [False, True])
+async def test_empty_rebound_close_replays_to_original_order(monkeypatch, observed_after_another_reconnect):
+    physical = TARGET.model_copy(update={'expected_generation': TARGET.expected_generation + 1})
+    observed = physical.model_copy(update={
+        'expected_generation': physical.expected_generation + int(observed_after_another_reconnect),
+    })
+    raw, record = historical_submission(physical_target=physical, reduce_only=True)
+    monkeypatch.setattr(submission_evidence, '_row', AsyncMock(return_value=record))
+    assert await submission_evidence.original_submission_target(sessions, observed, raw) == physical
+
+    frame = strict_json_loads(raw['raw_payload'])
+    frame['observations'] = []
+    raw.update(source='IB_OPTION_SUBMISSION', receipt_id='fixture-rebound-close', raw_payload=canonical_bytes(frame),
+               observed_target=observed.model_dump(mode='json'))
+    journal = SimpleNamespace(sessions=sessions, normalize=AsyncMock())
+    assert await IBOptionHostExtension().process_source(journal, observed, raw) is True
+    destination, identity, fact = journal.normalize.await_args.args
+    assert destination == TARGET and identity == raw['receipt_id']
+    assert fact.kind == 'LINK' and fact.correlation.broker_order_id == '101'
+    assert fact.correlation.client_order_ref == raw['native_event_id']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('reduce_only, changes', [
+    (False, {'expected_generation': TARGET.expected_generation + 1}),
+    (True, {'expected_generation': TARGET.expected_generation - 1}),
+    (True, {'expected_generation': TARGET.expected_generation + 1, 'profile_id':'other-profile'}),
+])
+async def test_empty_submission_rejects_unauthorized_native_connection(monkeypatch, reduce_only, changes):
+    physical = TARGET.model_copy(update=changes)
+    observed = TARGET.model_copy(update={'expected_generation': TARGET.expected_generation + 2})
+    raw, record = historical_submission(physical_target=physical, reduce_only=reduce_only)
+    frame = strict_json_loads(raw['raw_payload'])
+    frame['observations'] = []
+    raw.update(source='IB_OPTION_SUBMISSION', receipt_id='fixture-rebound-rejected', raw_payload=canonical_bytes(frame),
+               observed_target=observed.model_dump(mode='json'))
+    monkeypatch.setattr(submission_evidence, '_row', AsyncMock(return_value=record))
+    journal = SimpleNamespace(sessions=sessions, normalize=AsyncMock())
+
+    with pytest.raises(OptionDomainError, match='DISPATCH_EVIDENCE_INVALID'):
+        await IBOptionHostExtension().process_source(journal, observed, raw)
+
+    journal.normalize.assert_not_awaited()
 
 
 @pytest.mark.asyncio
