@@ -7,6 +7,8 @@ import asyncio
 import httpx
 import pytest
 
+from ati_shared_sdk.common.options.account_evidence import BrokerAccountObservation
+from ati_shared_sdk.common.options.canonical import utc_string
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.models import ExecutionTarget
 from ati_shared_sdk.common.options.orders_client import OptionOrdersClient
@@ -86,6 +88,47 @@ def test_account_runner_budget_covers_the_complete_native_read():
     from src.account.application import _build_broker_runner_client_factory
     client = _build_broker_runner_client_factory({}, None, options_service_token="a" * 32)()
     assert client._timeout == 60
+
+
+@pytest.mark.asyncio
+async def test_cold_ownership_projection_refreshes_both_aged_sources_in_parallel():
+    target = ExecutionTarget(broker='IBKR', environment='PAPER', account_id='account',
+        profile_id='profile', expected_generation=1)
+    now = datetime.now(timezone.utc)
+    old_ownership = N(execution_target=target, as_of=utc_string(now - timedelta(seconds=7)))
+    old_observation = BrokerAccountObservation.model_construct(execution_target=target,
+        as_of=utc_string(now - timedelta(seconds=6)))
+    new_ownership = N(execution_target=target, as_of=utc_string(now))
+    new_observation = BrokerAccountObservation.model_construct(execution_target=target, as_of=utc_string(now))
+    capabilities = N(execution_target=target)
+    funds_restarted, ownership_restarted = asyncio.Event(), asyncio.Event()
+
+    async def read_funds(_):
+        if broker.option_account_observation.await_count == 1:
+            return old_observation
+        funds_restarted.set()
+        await ownership_restarted.wait()
+        return new_observation
+
+    async def read_ownership(_):
+        if orders.option_ownership.await_count == 1:
+            return old_ownership
+        ownership_restarted.set()
+        await funds_restarted.wait()
+        return new_ownership
+
+    repository = N(clock=lambda: now, record=AsyncMock(return_value={'checkpoint': 'fresh'}),
+        latest=AsyncMock(return_value={'complete': True}))
+    broker = N(guard_target=AsyncMock(), option_account_observation=AsyncMock(side_effect=read_funds),
+        option_account_capabilities=AsyncMock(return_value=capabilities))
+    orders = N(option_ownership=AsyncMock(side_effect=read_ownership))
+    service = OptionAccountEvidenceService(repository, broker=broker, orders=orders)
+
+    assert await asyncio.wait_for(service.snapshot(target, refresh=True), 2) == {'complete': True}
+    repository.record.assert_awaited_once_with(new_observation, new_ownership, capabilities)
+    repository.latest.assert_awaited_once_with(target, max_age_ms=5000, exact_context=True, checkpoint='fresh')
+    assert broker.option_account_observation.await_count == orders.option_ownership.await_count == 2
+    broker.option_account_capabilities.assert_awaited_once_with(target)
 
 
 @pytest.mark.asyncio

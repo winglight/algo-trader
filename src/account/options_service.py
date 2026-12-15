@@ -139,17 +139,21 @@ class OptionAccountEvidenceService:
             (observation, capabilities), captured = self._read_result(broker_read)
             ownership, owned = self._read_result(orders_read)
             if isinstance(observation, BrokerAccountObservation):
-                # A slow source can outlive the other observation's original
-                # window. Reread only the older source once, retaining each
-                # real timestamp. Repository.latest still owns the age check.
-                now = self.repository.clock()
-                native_at = utc_datetime(observation.as_of)
-                orders_at = utc_datetime(ownership.as_of)
-                if min(native_at, orders_at) < now - timedelta(seconds=4):
-                    if native_at < orders_at:
-                        observation = await self.broker.option_account_observation(target)
-                    else:
-                        ownership = await self._read_ownership(target)
+                # A slow first read can age both observations. Refresh each
+                # source that needs it once, in parallel when both have aged.
+                refresh_before = self.repository.clock() - timedelta(seconds=4)
+                refresh_broker = utc_datetime(observation.as_of) < refresh_before
+                refresh_orders = utc_datetime(ownership.as_of) < refresh_before
+                if refresh_broker or refresh_orders:
+                    async with asyncio.TaskGroup() as group:
+                        if refresh_broker:
+                            broker_read = group.create_task(self._timed_read(self.broker.option_account_observation(target)))
+                        if refresh_orders:
+                            orders_read = group.create_task(self._timed_read(self._read_ownership(target)))
+                    if refresh_broker:
+                        observation, _ = self._read_result(broker_read)
+                    if refresh_orders:
+                        ownership, _ = self._read_result(orders_read)
             valid_until = getattr(capabilities, 'valid_until', None)
             if valid_until is not None and (utc_datetime(valid_until)-datetime.now(timezone.utc)).total_seconds() <= 10:
                 capabilities = await self.broker.option_account_capabilities(target)
