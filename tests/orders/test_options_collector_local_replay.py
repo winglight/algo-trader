@@ -116,30 +116,17 @@ async def test_catchup_finishes_local_projection_after_a_partially_acquired_sour
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('code, status, expected_level', [
-    ('OPTION_CONTEXT_REQUIRED', 422, 'INFO'),
-    ('BROKER_CONNECTION_UNAVAILABLE', 422, 'WARNING'),
-    ('BROKER_CONNECTION_UNAVAILABLE', 503, 'WARNING'),
-    ('BROKER_OPTIONS_TRANSPORT_UNAVAILABLE', 503, 'WARNING'),
-    ('BROKER_CONNECTION_UNAVAILABLE', 403, 'ERROR'),
-    ('ACCOUNT_FEE_CONFLICT', 409, 'ERROR'),
-])
-async def test_catchup_distinguishes_a_missing_option_connection_from_fee_errors(code, status, expected_level, caplog):
+async def test_catchup_projects_retained_callbacks_without_requesting_broker_fees():
     collector = OptionJournalCollector(None, None, None)
     head = dict(consumed_sequence=2, observed_runner_head=2)
     collector.collect = AsyncMock(return_value=head)
     collector._replay_retained = AsyncMock()
-    collector.account_fees = N(collect=AsyncMock(side_effect=OptionDomainError(code, 'Fixture fee source error', status=status)))
-    caplog.set_level('INFO', logger=module.__name__)
+    legacy_fee_reader = AsyncMock(side_effect=AssertionError('Catch-up must use retained fees'))
+    collector.account_fees = N(collect=legacy_fee_reader)
 
     assert await collector.catch_up(TARGET) == head
     collector._replay_retained.assert_awaited_once_with(TARGET, refresh_identity=True)
-    collector.account_fees.collect.assert_awaited_once_with(TARGET, limit=100)
-    record, = caplog.records
-    assert record.levelname == expected_level
-    assert bool(record.exc_info) == (expected_level == 'ERROR')
-    if expected_level != 'ERROR':
-        assert code in record.getMessage()
+    legacy_fee_reader.assert_not_awaited()
 
 
 @pytest.mark.asyncio
