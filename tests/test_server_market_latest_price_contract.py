@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from ati_shared_sdk.common.license_state import LocalLicenseManager
 from tests.license_redis import make_license_manager
 from src.server.market_data import (
+    MarketDataServiceClient,
     MarketDataSubscriptionConfig,
     MarketDataSubscriptionResponse,
 )
@@ -140,6 +141,28 @@ def test_gateway_latest_price_route_exposes_market_data_service_path(tmp_path) -
     # breaking existing consumers; the price field remains the contract core.
     assert {"price"}.issubset(payload)
     assert client.symbols == ["MNQ"]
+
+
+def test_gateway_preserves_exact_latest_price_subscription(tmp_path) -> None:
+    class SubscribedPriceClient(MarketDataServiceClient):
+        async def _request(self, method, path, *, params):
+            assert method == "GET" and path == "/market/price/latest"
+            assert params == dict(subscription_id="MNQ", snapshot="false", force_refresh="false", include_identity="true")
+            return dict(subscription_id="MNQ", symbol="MNQ", contract_id=42, local_symbol="MNQZ6",
+                        price=30624.25, price_source="bar_close_5s", timestamp="2026-06-22T01:13:09Z")
+
+    app = FastAPI()
+    app.state.auth_optional = True
+    app.state.market_data_client = SubscribedPriceClient("http://market-data")
+    app.state.license_manager = _license_manager_with_market_data(tmp_path)
+    app.include_router(market_routes.router)
+
+    with TestClient(app) as http:
+        response = http.get("/market/price/latest?subscription_id=MNQ")
+    assert response.status_code == 200
+    body = response.json()
+    assert (body["subscription_id"], body["contract_id"], body["local_symbol"]) == ("MNQ", 42, "MNQZ6")
+    assert body["price_source"] == "bar_close_5s"
 
 
 @pytest.mark.asyncio

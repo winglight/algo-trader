@@ -1129,16 +1129,24 @@ def test_latest_price_route_checks_subscription_cache_before_snapshot() -> None:
                 "price": 29812.0,
             }
 
+        async def get_subscribed_latest_price(self, subscription_id):
+            assert subscription_id == "MNQ"
+            return dict(status="ok", subscription_id=subscription_id, symbol="MNQ",
+                        contract_id=42, local_symbol="MNQZ6", price=29812.25)
+
     service = _LatestPriceService()
     app = _build_subscription_app(service)
 
     with TestClient(app) as client:
         response = client.get("/market/price/latest?subscription_id=MNQ")
+        exact = client.get("/market/price/latest?subscription_id=MNQ&snapshot=false&include_identity=true")
 
     assert response.status_code == 200
     assert response.json() == {"price": 29812.0}
+    assert exact.json() == {"price": 29812.25, "symbol": "MNQ", "subscription_id": "MNQ",
+                            "contract_id": 42, "local_symbol": "MNQZ6", "status": "ok"}
     assert service.price_calls == [
-        {"subscription_id": "MNQ", "force_refresh": False, "snapshot": True}
+        {"subscription_id": "MNQ", "force_refresh": False, "snapshot": True},
     ]
 
 
@@ -1158,6 +1166,19 @@ def test_latest_price_symbol_route_forwards_force_refresh() -> None:
 
     assert response.status_code == 200
     assert response.json() == {"price": 29814.0}
+
+
+@pytest.mark.asyncio
+async def test_subscribed_latest_price_uses_the_native_publication_and_requires_an_active_stream():
+    service = MarketDataService(MarketDataServiceSettings())
+    service._subscriptions["MNQ"] = SimpleNamespace(config=SimpleNamespace(enable_latest_price=True))
+    service._latest_price["MNQ"] = {"price": 110, "delivery_kind": "READ"}
+    assert await service.get_subscribed_latest_price("MNQ") is None
+    published = {"price": 112, "timestamp": "2026-12-15T17:00:00Z", "delivery_kind": "PUSH"}
+    service._native_latest_price["MNQ"] = published
+    assert await service.get_subscribed_latest_price("MNQ") == published
+    service._subscriptions["MNQ"].config.enable_latest_price = False
+    assert await service.get_subscribed_latest_price("MNQ") is None
 
 
 @pytest.mark.asyncio

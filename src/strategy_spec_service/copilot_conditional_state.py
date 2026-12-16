@@ -1,4 +1,4 @@
-"""Advance conditional entries with qualified finalized bars or native trades."""
+"""Advance conditional entries with qualified finalized bars and latest prices."""
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -8,7 +8,8 @@ from src.copilot_entry_protection import touched_protection
 UTC = timezone.utc
 BAR = timedelta(minutes=5)
 MAX_FINAL_EVENT_AGE = timedelta(seconds=60)
-MAX_LIVE_TRADE_AGE = timedelta(seconds=5)
+POST_CLOSE_PRICE_AGE = timedelta(seconds=15)
+POST_CLOSE_PRICE_SOURCES = {"market_data_latest_price_after_close", "live_trade_after_close"}
 MAX_RETEST_BARS = 3
 BAR_STATES = frozenset({"waiting_breakout", "waiting_retest", "waiting_entry"})
 ACTIVE = BAR_STATES | {"waiting_price", "waiting_touch", "waiting_review", "waiting_data_review"}
@@ -65,20 +66,6 @@ class FinalBar:
         return cls(symbol, identity, local_symbol, subscription_id, start, end, low, high, close)
 
 
-@dataclass(frozen=True)
-class LiveTrade:
-    time: datetime
-    price: Decimal
-
-    @classmethod
-    def from_native(cls, payload):
-        if (not isinstance(payload, dict) or payload.get("past_limit") not in (False, None)
-                or payload.get("unreported") not in (False, None)):
-            raise ValueError("reported native trade required")
-        amount(payload["size"])
-        return cls(from_iso(payload["time"]), amount(payload["price"]))
-
-
 def first_target(plan):
     protection = plan.get("protection") or {}
     if protection.get("firstTakeProfitQuantity"):
@@ -123,9 +110,9 @@ def release_price(plan, bar, now):
     return None, cap
 
 
-def live_release_price(receipt, trade, now):
-    if (not timedelta(0) <= now - trade.time <= MAX_LIVE_TRADE_AGE
-            or trade.time <= from_iso(receipt["liveEntrySince"])):
+def latest_price_release(receipt, quote, now):
+    if (not quote.is_current(now, POST_CLOSE_PRICE_AGE)
+            or quote.time <= from_iso(receipt["liveEntrySince"])):
         return "COPILOT_CONDITIONAL_TRADE_STALE", None
     plan = receipt["conditionalPlan"]
     try:
@@ -134,7 +121,7 @@ def live_release_price(receipt, trade, now):
                                  (plan["breakoutPrice"], plan["stopLossPrice"], first_target(plan)))
     except (ValueError, ArithmeticError):
         return "COPILOT_CONDITIONAL_PRICE_BOUNDARY_UNAVAILABLE", None
-    price = trade.price
+    price = quote.price
     long = plan["side"] == "buy"
     if touched_protection(plan["side"], price, price, stop, target):
         return "COPILOT_CONDITIONAL_EXIT_LEVEL_ALREADY_TOUCHED", None

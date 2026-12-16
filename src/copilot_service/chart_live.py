@@ -1,11 +1,11 @@
-"""Capture and describe the open chart bar and the most recent traded price."""
+"""Capture and describe the open chart bar and the latest price."""
 
 from datetime import timedelta
 
 from ati_shared_sdk.common.copilot.facts import numeric, resolve_facts
 from ati_shared_sdk.common.workflow_timeframes import normalize_workflow_timeframe_token, require_fixed_bar_timeframe_seconds
 
-from .conditional_advice import HISTORICAL_BAR_PATH, fresh_trade, stamp
+from .conditional_advice import HISTORICAL_BAR_PATH, fresh_latest_price, stamp
 
 CURRENT_BAR_PATH = '/market/bar/latest'
 PRICE_PATH = '/market/price/latest'
@@ -90,15 +90,15 @@ def append_live_observations(result, context, user):
                   and part.get('source') == 'market-data' and part.get('nativePath') == PRICE_PATH
                   and part['data'].get('symbol') == symbol), None)
     try:
-        fresh = quote and fresh_trade(quote['data'], symbol, stamp(context['capturedAt'])) is not None
+        fresh = quote and fresh_latest_price(quote['data'], symbol, stamp(context['capturedAt'])) is not None
     except (AttributeError, KeyError, TypeError, ValueError):
         fresh = False
     if fresh:
-        price = fact(quote, 'price', 'live_trade', '最新成交价' if chinese else 'Latest trade')
-        time = fact(quote, 'timestamp', 'live_trade_time', '成交时间' if chinese else 'Trade time')
-        live.append(f'快照时最新成交 {price}（{time}）。' if chinese else f'Latest trade at capture {price} ({time}).')
+        price = fact(quote, 'price', 'latest_price', '最新价格' if chinese else 'Latest price')
+        time = fact(quote, 'timestamp', 'latest_price_time', '行情时间' if chinese else 'Price timestamp')
+        live.append(f'快照时最新价格 {price}（{time}）。' if chinese else f'Latest price at capture {price} ({time}).')
     else:
-        live.append('快照时无可核验的新鲜成交价。' if chinese else 'A fresh traded price was unavailable at capture.')
+        live.append('快照时未取得有效的最新价格。' if chinese else 'A fresh latest price was unavailable at capture.')
     grounded = resolve_facts(dict(answer=' '.join(live), facts=facts), context)
     return dict(result, answer=result['answer'] + '\n\n' + grounded['answer'],
                 facts=result['facts'] + grounded['facts'],

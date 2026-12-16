@@ -2811,6 +2811,16 @@ class MarketDataPriceResponse(BaseModel):
     )
 
 
+class MarketDataSubscribedPriceResponse(MarketDataPriceResponse):
+    """Latest price with identity returned by the native subscription."""
+
+    subscription_id: str | None = None
+    symbol: str | None = None
+    contract_id: int | None = None
+    local_symbol: str | None = None
+    status: str | None = None
+
+
 class MarketDataServiceError(RuntimeError):
     """Base exception raised for market data proxy errors."""
 
@@ -3815,6 +3825,7 @@ class MarketDataServiceClient:
         subscription_id: str | None = None,
         snapshot: bool = True,
         force_refresh: bool = False,
+        include_identity: bool = False,
     ) -> MarketDataPriceResponse:
         normalized_identifier = str(subscription_id or symbol).strip()
         params: dict[str, Any] = {}
@@ -3824,11 +3835,16 @@ class MarketDataServiceClient:
             params["symbol"] = normalized_identifier
         params["snapshot"] = "true" if snapshot else "false"
         params["force_refresh"] = "true" if force_refresh else "false"
+        if include_identity:
+            params["include_identity"] = "true"
         payload = await self._request(
             "GET",
             "/market/price/latest",
             params=params,
         )
+        if include_identity:
+            # Do not infer or backfill the identity of an exact subscription read.
+            return MarketDataSubscribedPriceResponse.model_validate(payload)
         hints = self._subscription_cache.get(normalized_identifier, {})
         normalized = self._normalize_snapshot_payload(
             payload,

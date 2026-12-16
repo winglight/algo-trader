@@ -1592,6 +1592,7 @@ async def get_latest_price(
         False,
         description="Actively request a fresh broker price instead of returning cached data.",
     ),
+    include_identity: bool = Query(False, description="Include native latest-price subscription and contract identity"),
     service: MarketDataService = Depends(_get_service),
 ) -> dict[str, Any]:
     subscription_id_value = (
@@ -1610,7 +1611,9 @@ async def get_latest_price(
     )
     )
     try:
-        if subscription_id_value:
+        if subscription_id_value and include_identity and not snapshot and not force_refresh:
+            latest = await service.get_subscribed_latest_price(subscription_id_value)
+        elif subscription_id_value:
             latest = await service.get_latest_price(
                 subscription_id_value,
                 force_refresh=force_refresh,
@@ -1681,7 +1684,12 @@ async def get_latest_price(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="No latest price data available for symbol",
         )
-    return _latest_price_payload(latest)
+    payload = _latest_price_payload(latest)
+    if include_identity:
+        payload.update({key: latest[key] for key in (
+            "subscription_id", "symbol", "contract_id", "local_symbol", "status",
+        ) if latest.get(key) is not None})
+    return payload
 
 
 @router.get("/dom/latest")

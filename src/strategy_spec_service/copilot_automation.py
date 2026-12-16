@@ -12,11 +12,12 @@ from ati_shared_sdk.common.change_signals import RESYNC_TOPIC
 from ati_shared_sdk.common.change_workers import run_change_worker
 from ati_shared_sdk.common.copilot.authorization import ProductAuthority
 from ati_shared_sdk.common.copilot.contracts import canonical
+from ati_shared_sdk.common.market_data.api import MarketDataSubscriptionStartRequest, MarketDataSubscriptionStopRequest
 from ati_shared_sdk.common.session_risk import session_calendar
 from src.broker_session_calendar import BrokerSessionCalendar
 from src.copilot_conditional_events import RUN_CHANGED, automation_run_identity
 from src.copilot_repository import CopilotRepository
-from .copilot_automation_contract import REVIEW_GRACE, TASKS, TaskConfig, first_review, review_interval, schedule, windows
+from .copilot_automation_contract import REVIEW_GRACE, TASKS, TaskConfig, first_review, schedule, windows
 from .copilot_conditional import (
     JOURNAL, MAX_FINAL_EVENT_AGE, locked, notify, read_row, read_source, reject,
 )
@@ -359,6 +360,8 @@ class Automation:
             return
         start, end = opened.start, opened.end
         runtime["windowEnd"] = end.timestamp()
+        await self.sync_market_subscriptions(row, config, runtime, now)
+        now = datetime.now(UTC)
         if await self.pause_analysis_for_monitor(row, runtime):
             return
         turn_id = runtime.get("turn")
@@ -457,30 +460,55 @@ class Automation:
         runtime["latchedWatches"] = sorted(latched)
         return None
 
-    async def launch(self, row, identity, config, runtime, end, start, cause, event, *, slot):
+    async def sync_market_subscriptions(self, row, config, runtime, now):
+        if runtime.get("marketSubscriptionCheckAt", 0) > now.timestamp():
+            return
+        runtime["marketSubscriptionCheckAt"] = now.timestamp() + 5
         try:
             market = await self.trader._ensure_market_data_client()
-            if runtime.get("subscribedTo") != runtime["contract"]["conId"]:
-                from ati_shared_sdk.common.market_data.api import MarketDataSubscriptionStartRequest
-                contract = runtime["contract"]
-                subscription = await market.start_subscription(MarketDataSubscriptionStartRequest(
-                    owner_id="copilot-task:" + row["id"], source="copilot",
-                    symbol=config.symbol, sec_type=contract["secType"], exchange=contract.get("exchange"),
-                    currency=contract.get("currency"), local_symbol=contract["localSymbol"], contract=contract,
-                    enable_dom=False, enable_ticker=False,
-                    enable_bars=True, enable_latest_price=True, bar_timeframe=config.timeframe,
-                    bar_size=config.timeframe, bar_use_rth=False,
-                ))
-                runtime["subscribedTo"] = contract["conId"]
-                runtime["marketSubscription"] = subscription.subscription_id
-            if config.timeframe == "5m":
-                rows = await market.list_subscriptions(include_historical=False, symbols=[config.symbol],
-                                                       streams=["bars"], cache_ttl_seconds=0.0)
-                cid, local, stream = read_source(rows, config.symbol)
-                if (cid, local) == (runtime["contract"]["conId"], runtime["contract"]["localSymbol"]):
-                    runtime["barSource"] = stream
         except Exception:
-            runtime.pop("barSource", None)
+            LOGGER.warning("Copilot market data client unavailable | symbol=%s", config.symbol)
+            return
+        if market is None:
+            return
+        contract = runtime["contract"]
+        owner = "copilot-task:" + row["id"]
+        coordinates = dict(owner_id=owner, source="copilot", symbol=config.symbol, sec_type=contract.get("secType"),
+                           exchange=contract.get("exchange"), currency=contract.get("currency"),
+                           local_symbol=contract["localSymbol"], contract=contract, bar_use_rth=False,
+                           enable_dom=False, enable_ticker=False)
+
+        async def subscribe(price):
+            try:
+                async with asyncio.timeout(3):
+                    result = await market.start_subscription(MarketDataSubscriptionStartRequest(
+                        **coordinates, enable_latest_price=price, enable_bars=not price,
+                        **({} if price else dict(bar_timeframe=config.timeframe, bar_size=config.timeframe)),
+                    ))
+                return result
+            except Exception as error:
+                LOGGER.warning("Copilot %s subscription unavailable | symbol=%s code=%s",
+                               "latest price" if price else "bar", config.symbol,
+                               getattr(error, "code", None) or type(error).__name__)
+                return None
+
+        # Each stream has its own native subscription ID and can recover independently.
+        price, bars = await asyncio.gather(subscribe(True), subscribe(False))
+        if price is not None:
+            runtime["priceSubscription"] = price.subscription_id
+        if bars is not None:
+            runtime["marketSubscription"] = bars.subscription_id
+            if config.timeframe == "5m":
+                try:
+                    cid, local, stream = read_source([bars], config.symbol)
+                    if (cid, local) == (contract["conId"], contract["localSymbol"]):
+                        runtime["barSource"] = stream
+                except Exception:
+                    runtime.pop("barSource", None)
+        if price is not None and bars is not None:
+            runtime["marketSubscriptionCheckAt"] = now.timestamp() + 60
+
+    async def launch(self, row, identity, config, runtime, end, start, cause, event, *, slot):
         parent = await self.turns.resolve(identity["owner"], dict(domain="chart", instrument=config.symbol,
                                           timeframe=config.timeframe, automationTask=row["id"]))
         if parent["activeTurn"]:
@@ -502,7 +530,10 @@ class Automation:
             _automation=dict(taskId=row["id"], revision=row["revision"], cause=cause, event=event,
                              **({"scheduledAt": slot.timestamp()} if slot is not None else {}),
                              deadline=min(end.timestamp(), now.timestamp()+45), configuration=config.model_dump(),
-                             contractId=runtime["contract"]["conId"], accountId=scope["accountId"],
+                             contractId=runtime["contract"]["conId"],
+                             localSymbol=runtime["contract"].get("localSymbol"),
+                             priceSubscriptionId=runtime.get("priceSubscription"),
+                             accountId=scope["accountId"],
                              environment=scope["environment"])))
         runtime.update(turn=receipt["id"], lastStart=now.timestamp(), watches=[], status="analyzing")
 
@@ -615,11 +646,21 @@ class Automation:
                     for order in orders.items:
                         if order.status in {"PendingSubmit", "PreSubmitted", "Submitted", "PartiallyFilled"}:
                             await self.trader._orders_client.cancel_order(order.id, reason="Copilot task window closed")
-        if runtime.get("marketSubscription"):
+        if runtime.get("marketSubscription") or runtime.get("priceSubscription"):
             market = await self.trader._ensure_market_data_client()
             if market is not None:
-                await market.stop_subscription(runtime["marketSubscription"], owner_id="copilot-task:" + row["id"],
-                                               source="copilot", symbol=runtime["contract"]["symbol"])
+                symbol = runtime["contract"]["symbol"]
+                owner = "copilot-task:" + row["id"]
+                # Older task state recorded only the bar ID, even when both streams were started.
+                await market.stop_subscription(MarketDataSubscriptionStopRequest(
+                    subscription_id=runtime.get("priceSubscription") or symbol, owner_id=owner,
+                    source="copilot", symbol=symbol, enable_latest_price=False,
+                ))
+                if runtime.get("marketSubscription"):
+                    await market.stop_subscription(MarketDataSubscriptionStopRequest(
+                        subscription_id=runtime["marketSubscription"], owner_id=owner,
+                        source="copilot", symbol=symbol, enable_bars=False,
+                    ))
 
 
 def public_task(row):

@@ -59,6 +59,34 @@ def test_absent_asset_and_forged_object_identity_do_not_create_context_facts():
     assert {'OBJECT_IDENTITY_MISMATCH','ASSET_REFERENCE_REQUIRED'}==set(mismatched['missingInputs'])
 
 
+@pytest.mark.parametrize(('contract_id', 'expected_gap'), [(42, None), (77, 'MARKET_PRICE_CONTRACT_MISMATCH')])
+def test_automation_freezes_exact_subscription_price_without_snapshot_fallback(contract_id, expected_gap):
+    prices = []
+
+    def native(request):
+        if request.url.path == '/market/price/latest':
+            prices.append(dict(request.url.params))
+            return httpx.Response(200, json=dict(
+                subscription_id='MNQ', symbol='MNQ', contract_id=contract_id, local_symbol='MNQZ6',
+                price=26103.75, price_source='bar_close_5s', timestamp=(NOW-timedelta(seconds=2)).isoformat(),
+            ))
+        return httpx.Response(503)
+
+    async def resolve():
+        return 'http://core'
+
+    client = NativeContextClient(resolve, 'fixture-secret', transport=httpx.MockTransport(native), clock=lambda: NOW)
+    packet = asyncio.run(client.capture({'domain':'chart', 'instrument':'MNQ', 'timeframe':'5m'},
+                                        username='owner', roles=[], price_subscription=('MNQ', 42, 'MNQZ6')))
+    assert prices == [{'subscription_id':'MNQ', 'snapshot':'false', 'include_identity':'true'}]
+    quote = next((part['data'] for part in packet['parts'] if part['kind']=='market.price'), None)
+    if expected_gap:
+        assert quote is None and expected_gap in packet['missingInputs']
+    else:
+        assert quote['price'] == 26103.75 and quote['sourceAgeSeconds'] == 2
+        assert quote['price_source'] == 'bar_close_5s'
+
+
 def test_options_valuation_uses_native_leg_references_without_price_or_account_overrides():
     import json
     legs=[{'leg_id':'fixture-leg','contract':{'underlying':'QQQ','expiration':'2026-11-13','right':'CALL','strike':'500'},'side':'BUY','ratio':1}]
@@ -294,14 +322,14 @@ def test_chart_chat_uses_completed_bars_for_trend_and_levels_on_two_timeframes(h
         assert 'MARKET_CURRENT_BAR_UNAVAILABLE' not in context['missingInputs']
     else:
         assert 'The forming bar is unavailable.' in result['answer']
-    assert 'Latest trade at capture 113.25' in result['answer']
+    assert 'Latest price at capture 113.25' in result['answer']
     assert '999' not in result['answer']
     parts = {part['kind']: part['id'] for part in context['parts']}
     facts = {fact['id']: fact['sources'][0] for fact in result['facts']}
     assert facts['support'] == dict(evidenceRef=parts['market.bars'], pointer='/items/8/low')
     assert facts['resistance'] == dict(evidenceRef=parts['market.bars'], pointer='/items/9/high')
     assert facts['higher_close'] == dict(evidenceRef=parts['market.bars.' + higher], pointer='/items/11/close')
-    assert facts['live_trade'] == dict(evidenceRef=parts['market.price'], pointer='/price')
+    assert facts['latest_price'] == dict(evidenceRef=parts['market.price'], pointer='/price')
 
 
 def test_closed_future_or_wrong_timeframe_bar_is_not_reported_as_forming():

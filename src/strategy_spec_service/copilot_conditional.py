@@ -21,8 +21,8 @@ from ati_shared_sdk.redis_client.pubsub import PubSubChannel
 from src.copilot_conditional_events import CLOSE_CHANNEL, STATUS_TOPIC
 from src.copilot_entry_protection import STOP_TOUCHED, TARGET_TOUCHED, touched_protection
 from .copilot_conditional_state import (
-    ACTIVE, BAR, MAX_FINAL_EVENT_AGE, MAX_LIVE_TRADE_AGE, MAX_RETEST_BARS, UTC, FinalBar, amount, cap_allows_trigger,
-    entry_cap, expire, first_target, live_release_price, step, terminal,
+    ACTIVE, BAR, MAX_FINAL_EVENT_AGE, POST_CLOSE_PRICE_AGE, POST_CLOSE_PRICE_SOURCES, MAX_RETEST_BARS, UTC, FinalBar, amount, cap_allows_trigger,
+    entry_cap, expire, first_target, latest_price_release, step, terminal,
 )
 from .copilot_plans import (
     ProtectionChoices, SCHEMA, apply_confirmed_choices, authority,
@@ -223,7 +223,7 @@ async def make_plan(service, evidence, now, *, target_index=0, protected=None, c
         "maxRetestBars": MAX_RETEST_BARS if evidence["trigger"] == "close_break_retest" else 0,
         "tickSize": str(tick), "contract": {"id": cid, "localSymbol": local},
         "sourceSubscriptionId": stream, "entryPriceBoundary": boundary,
-        "priceEvidence": "live_trade_after_close" if getattr(service, "copilot_live_entry", None) is not None
+        "priceEvidence": "market_data_latest_price_after_close" if getattr(service, "copilot_live_entry", None) is not None
                          else "finalized_trade_bar_close",
         "adviceValidUntil": deadline,
         **({"minimumGrossRewardRisk": format(minimum, "f")} if minimum is not None else {}),
@@ -272,10 +272,10 @@ async def verify_arming_price(service, plan):
     monitor = getattr(service, 'copilot_live_entry', None)
     contract = plan['contract']
     identity = plan['symbol'], contract['id'], contract['localSymbol']
-    trade = await monitor.trade_for_admission(identity) if monitor is not None else None
-    if trade is None or not timedelta(0) <= _now() - trade.time <= MAX_LIVE_TRADE_AGE:
+    quote = await monitor.price_for_admission(identity) if monitor is not None else None
+    if quote is None or not quote.is_current(_now(), POST_CLOSE_PRICE_AGE):
         raise reject('COPILOT_CONDITIONAL_PRE_ARM_TRADE_UNAVAILABLE')
-    touched = touched_protection(plan['side'], trade.price, trade.price,
+    touched = touched_protection(plan['side'], quote.price, quote.price,
                                  amount(plan['stopLossPrice']), amount(first_target(plan)))
     if touched:
         raise reject(STOP_TOUCHED if touched == 'stop' else TARGET_TOUCHED)
@@ -515,7 +515,7 @@ async def consume_operation(service, operation, bar):
         if update is current:
             return
         if update["status"] == "setup_confirmed" and current.get("dispatchMode") == "standard":
-            if current["conditionalPlan"].get("priceEvidence") == "live_trade_after_close":
+            if current["conditionalPlan"].get("priceEvidence") in POST_CLOSE_PRICE_SOURCES:
                 entry_started = _now()
                 update = expire({**update, "status":"waiting_entry", "liveEntrySince":entry_started.isoformat()}, entry_started)
                 await persist(repository, update)
@@ -558,6 +558,17 @@ async def restore_automated_entries(service):
         await notify(service, update)
 
 
+async def restore_manual_price_watches(service):
+    repository = service.repository
+    rows = await repository.fetch_all(f"""SELECT receipt_json FROM {JOURNAL}
+        WHERE state='conditional' AND expires_at > ?
+          AND JSON_UNQUOTE(JSON_EXTRACT(receipt_json,'$.status')) IN
+                  ('waiting_breakout','waiting_retest','waiting_entry')
+          AND JSON_EXTRACT(receipt_json,'$._provenance.automation') IS NULL""", (_now().timestamp(),))
+    for row in rows:
+        service.copilot_live_entry.update(json.loads(row["receipt_json"]))
+
+
 async def consume_current_price(service, operation, identity, quote):
     from .copilot_current_price import accepts_current_price, plan_identity
 
@@ -583,7 +594,7 @@ async def consume_current_price(service, operation, identity, quote):
     await notify(service, update)
 
 
-async def consume_live_trade(service, operation, identity, trade):
+async def consume_latest_price(service, operation, identity, quote):
     repository = service.repository
     async with locked(repository, operation, require=False) as acquired:
         if not acquired:
@@ -593,7 +604,7 @@ async def consume_live_trade(service, operation, identity, trade):
             return
         current = _receipt(row)
         plan = current["conditionalPlan"]
-        if (plan.get("priceEvidence") != "live_trade_after_close" or current["status"] != "waiting_entry"
+        if (plan.get("priceEvidence") not in POST_CLOSE_PRICE_SOURCES or current["status"] != "waiting_entry"
                 or (plan["symbol"], plan["contract"]["id"], plan["contract"]["localSymbol"]) != identity):
             return
         now = _now()
@@ -603,7 +614,7 @@ async def consume_live_trade(service, operation, identity, trade):
         if update is not current:
             await persist(repository, update)
         else:
-            reason, _ = live_release_price(current, trade, now)
+            reason, _ = latest_price_release(current, quote, now)
             if reason in {"COPILOT_CONDITIONAL_TRADE_STALE", "COPILOT_CONDITIONAL_PRICE_OUTSIDE_BOUNDARY"}:
                 return
             if reason is not None:
@@ -613,7 +624,7 @@ async def consume_live_trade(service, operation, identity, trade):
                 from .copilot_conditional_handoff import attempt
                 # Advance the revision even if pretrade validation refuses the tick.
                 update = {**current, "revision":current["revision"] + 1}
-                update = await attempt(service, update, trade, _now, persist, conditional_rollout_enabled)
+                update = await attempt(service, update, quote, _now, persist, conditional_rollout_enabled)
     await notify(service, update)
 
 

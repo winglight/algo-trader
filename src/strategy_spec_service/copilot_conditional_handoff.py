@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from ati_shared_sdk.common.copilot.contracts import canonical
 from src.copilot_entry_protection import fill_protection
 
-from .copilot_conditional_state import LiveTrade, amount, live_release_price, release_price
+from .copilot_conditional_state import POST_CLOSE_PRICE_SOURCES, amount, latest_price_release, release_price
 from .copilot_current_price import CurrentPrice, favorable_entry_price
 from .copilot_direct import evaluate, order_snapshot, prepare_native_intent, submit_native_intent
 from .copilot_order_protection import build, restore
@@ -15,13 +15,13 @@ async def attempt(service, confirmed, observation, clock, persist, rollout_enabl
     """Called under the existing same-operation lock, with no broker lookup."""
     repo = service.repository
     plan = confirmed["conditionalPlan"]
-    live = isinstance(observation, LiveTrade)
-    current = isinstance(observation, CurrentPrice)
-    price = observation.price if current or live else observation.close
+    latest = isinstance(observation, CurrentPrice)
+    current = latest and confirmed["status"] == "waiting_price"
+    price = observation.price if latest else observation.close
 
     def recheck_manual_price():
-        if live:
-            return live_release_price(confirmed, observation, clock())
+        if latest:
+            return latest_price_release(confirmed, observation, clock())
         return release_price(plan, observation, clock())
 
     async def invalidated(reason, *, status="invalidated"):
@@ -29,12 +29,12 @@ async def attempt(service, confirmed, observation, clock, persist, rollout_enabl
         await persist(repo, result)
         return result
 
-    if current:
-        entry_verified = confirmed["status"] == "waiting_price"
-    elif live:
-        entry_verified = confirmed["status"] == "waiting_entry" and plan.get("priceEvidence") == "live_trade_after_close"
+    if latest:
+        entry_verified = current or (
+            confirmed["status"] == "waiting_entry" and plan.get("priceEvidence") in POST_CLOSE_PRICE_SOURCES
+        )
     else:
-        entry_verified = (plan.get("priceEvidence") != "live_trade_after_close"
+        entry_verified = (plan.get("priceEvidence") not in POST_CLOSE_PRICE_SOURCES
                           and confirmed["lastBarEnd"] == observation.end.isoformat())
     if not (confirmed.get("setupConfirmed") is True and confirmed.get("dispatchMode") == "standard" and entry_verified):
         return await invalidated("COPILOT_CONDITIONAL_RELEASE_UNAVAILABLE")
@@ -105,8 +105,7 @@ async def attempt(service, confirmed, observation, clock, persist, rollout_enabl
 
     # Existing Risk reads 'pending' and 'started' owners. Store the exact
     # protection first, before the ordinary Orders intent can be delivered.
-    evidence = ({"observedMarketPrice":str(price), "releasePriceSource":"market_data_latest_price"} if current else
-                {"observedTradePrice":str(price), "releasePriceSource":"realtime_trade"} if live else
+    evidence = ({"observedMarketPrice":str(price), "releasePriceSource":"market_data_latest_price"} if latest else
                 {"observedClosePrice":str(price), "releasePriceSource":"finalized_trade_bar_close"})
     pending = {**confirmed, "status":"outcome_unknown", "reason":"COPILOT_CONDITIONAL_OUTCOME_UNKNOWN",
                "orderProtection":value, "_preparedNative":prepared, "brokerSubmitted":False,

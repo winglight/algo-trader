@@ -191,8 +191,13 @@ class CopilotService:
                         scope.pop(key,None)
                 scope.update(instrument=analysis['instrument'],timeframe=analysis['timeframe'])
             try:
+                quote_scope = {}
+                if automatic and 'priceSubscriptionId' in automatic:
+                    quote_scope = {'price_subscription': (automatic['priceSubscriptionId'],
+                                                          automatic['contractId'], automatic['localSymbol'])}
                 async with asyncio.timeout(automation_remaining() if automatic else None):
                     context=await self.context.capture(scope,username=payload['_principal'],roles=payload.get('_principalRoles',[]),
+                                                       **quote_scope,
                                                        **({'question':payload['text']} if payload['feature']=='chat' else {}))
             except TimeoutError:
                 if not automatic:

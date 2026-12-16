@@ -713,15 +713,15 @@ def create_app(
         current_prices = None
         if redis_manager is not None and repository is not None:
             from .copilot_conditional import (
-                abandon_live_entry, consume_current_price, consume_live_trade, listen_confirmed_bars,
-                restore_automated_entries, sweep_conditional_expiry, _now,
+                abandon_live_entry, consume_current_price, consume_latest_price, listen_confirmed_bars,
+                restore_automated_entries, restore_manual_price_watches, sweep_conditional_expiry, _now,
             )
             from .copilot_current_price import CurrentPriceMonitor
             from .copilot_live_entry import LiveEntryMonitor
 
             conditional_service = app.state.strategy_spec_service
-            live_entry = LiveEntryMonitor(broker_capability_client, _now,
-                partial(consume_live_trade, conditional_service), partial(abandon_live_entry, conditional_service))
+            live_entry = LiveEntryMonitor(broker_capability_client, conditional_service._ensure_market_data_client, _now,
+                partial(consume_latest_price, conditional_service), partial(abandon_live_entry, conditional_service))
             conditional_service.copilot_live_entry = live_entry
             ready = asyncio.Event()
             app.state.copilot_conditional_listener_ready = ready
@@ -730,11 +730,16 @@ def create_app(
             copilot_signals = ChangeSignals(redis_manager, key=CHANGE_STREAM)
             automation = Automation(conditional_service, broker_capability_client, signals=copilot_signals)
             conditional_service.copilot_automation = automation
+            def observe_copilot_price(identity, previous, quote):
+                automation.observed_price(identity, previous, quote)
+                live_entry.observe(identity, quote)
+
             current_prices = CurrentPriceMonitor(
-                _now, partial(consume_current_price, conditional_service), automation.observed_price,
+                _now, partial(consume_current_price, conditional_service), observe_copilot_price,
             )
             conditional_service.copilot_current_prices = current_prices
             await restore_automated_entries(conditional_service)
+            await restore_manual_price_watches(conditional_service)
             conditional_tasks = [
                 asyncio.create_task(automation.run(), name="copilot-automation"),
                 asyncio.create_task(automation.listen_run_changes(), name="copilot-automation-run-events"),

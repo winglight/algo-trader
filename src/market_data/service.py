@@ -3370,6 +3370,15 @@ class MarketDataService:
             snapshot=snapshot_flag,
         )
 
+    async def get_subscribed_latest_price(self, subscription_id: str) -> Mapping[str, Any] | None:
+        """Read the last native publication from an active latest-price subscription."""
+        async with self._subscriptions_lock:
+            handle = self._subscriptions.get(subscription_id)
+            if handle is None or not handle.config.enable_latest_price:
+                return None
+            payload = self._native_latest_price.get(subscription_id)
+            return dict(payload) if payload is not None else None
+
     async def get_latest_price(
         self,
         subscription_id: str,

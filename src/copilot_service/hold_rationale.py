@@ -93,8 +93,8 @@ def describe_rejection(reason, side, values, chinese, minimum_reward_risk):
                 f'{minimum_reward_risk:f}:1 gross reward/risk. This setup needs at least {required.normalize():f} points.')
     if reason == 'COPILOT_ADVICE_TRIGGER_TOO_FAR':
         price, distance, budget = (values[key] for key in ('price', 'distance', 'budget'))
-        return (f'候选水平 {level:.2f} 距最新成交 {price:.2f} 有 {distance:.2f} 点，超过 {budget:.2f} 点上限。'
-                if chinese else f'Level {level:.2f} is {distance:.2f} points from the latest trade at {price:.2f}, '
+        return (f'候选水平 {level:.2f} 距最新价格 {price:.2f} 有 {distance:.2f} 点，超过 {budget:.2f} 点上限。'
+                if chinese else f'Level {level:.2f} is {distance:.2f} points from the latest price at {price:.2f}, '
                 f'above the {budget:.2f}-point limit.')
     if reason == 'COPILOT_ADVICE_TRIGGER_ALREADY_PASSED':
         bar_start = values.get('bar_start')
@@ -129,13 +129,13 @@ def describe_rejection(reason, side, values, chinese, minimum_reward_risk):
     bar_start, source = values['bar_start'], values['source']
     if chinese:
         field = '高点' if values['field'] == 'high' else '低点'
-        source_text = ('最新实际成交价' if source == 'trade' else
+        source_text = ('最新价格' if source == 'latest_price' else
                        f'{"完结" if source == "closed" else "形成中"} K 线{field}（{bar_start:%Y-%m-%d %H:%M UTC} 开盘）')
         relation = '高于' if observed > threshold else '低于' if observed < threshold else '等于'
         limit = '止损' if values['invalidated'] == 'stop' else '目标'
         detail = f'候选水平 {level:.2f} 的{limit}已触及。{source_text}为 {observed:.2f}，{relation}{limit}阈值 {threshold:.2f}。'
         return detail + (missing_target if values.get('target_missing') else '')
-    source_text = ('The latest trade' if source == 'trade' else
+    source_text = ('The latest price' if source == 'latest_price' else
                    f'The {"completed" if source == "closed" else "forming"} bar {values["field"]} '
                    f'(opened {bar_start:%Y-%m-%d %H:%M UTC})')
     relation = 'above' if observed > threshold else 'below' if observed < threshold else 'equal to'

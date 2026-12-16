@@ -103,8 +103,9 @@ class NativeContextClient:
         self.resolve_url,self.jwt_secret,self.transport,self.clock=resolve_url,jwt_secret,transport,clock
         self.news=news
 
-    async def capture(self,scope,*,username,roles,question=None):
-        packet = await self._capture_once(scope, username=username, roles=roles, question=question)
+    async def capture(self,scope,*,username,roles,question=None,price_subscription=None):
+        packet = await self._capture_once(scope, username=username, roles=roles, question=question,
+                                          price_subscription=price_subscription)
         if not conditional_chart_request(packet['scope'], question):
             return packet
         first_boundary = closed_bar_boundary(stamp(packet['captureStartedAt']))
@@ -113,12 +114,13 @@ class NativeContextClient:
             # chart and quote once before sending the frozen evidence to the model.
             try:
                 return await asyncio.wait_for(
-                    self._capture_once(packet['scope'], username=username, roles=roles, question=question), timeout=5)
+                    self._capture_once(packet['scope'], username=username, roles=roles, question=question,
+                                       price_subscription=price_subscription), timeout=5)
             except TimeoutError:
                 pass
         return packet
 
-    async def _capture_once(self,scope,*,username,roles,question):
+    async def _capture_once(self,scope,*,username,roles,question,price_subscription=None):
         now=self.clock()
         if question and not scope.get('instrument') and not scope.get('objectType'):
             symbol=mentioned_index(question)
@@ -154,17 +156,19 @@ class NativeContextClient:
         if research:
             part('market.research_window','',research.window(),source='analysis-request')
         if research and research.queries and self.news:
-            await asyncio.gather(self._capture_native(packet,part,research,now,username,roles,question=question),read_news())
+            await asyncio.gather(self._capture_native(packet,part,research,now,username,roles,question=question,
+                                                      price_subscription=price_subscription),read_news())
             # Keep public catalyst evidence if the combined chart snapshot reaches its cap.
             packet['parts'].sort(key=lambda item: item['kind'] not in {'market.research_window','market.external_news'})
         else:
             if research and research.queries:
                 packet['missingInputs'].append('MARKET_EXTERNAL_NEWS_UNAVAILABLE')
-            await self._capture_native(packet,part,research,now,username,roles,question=question)
+            await self._capture_native(packet,part,research,now,username,roles,question=question,
+                                       price_subscription=price_subscription)
         packet['capturedAt']=self.clock().isoformat()
         return self.finish(packet)
 
-    async def _capture_native(self,packet,part,research,now,username,roles,*,question):
+    async def _capture_native(self,packet,part,research,now,username,roles,*,question,price_subscription):
         scope=packet['scope']
         base=await self.resolve_url()
         if not base:
@@ -223,7 +227,15 @@ class NativeContextClient:
                 if not research or not research.timeframes:
                     packet['missingInputs'].append('TIMEFRAME_REQUIRED')
                 timeframe=None
-            requests=[('market.price', PRICE_PATH, {'symbol':symbol})]
+            requests = []
+            if price_subscription is None:
+                requests.append(('market.price', PRICE_PATH, {'symbol': symbol}))
+            elif price_subscription[0]:
+                requests.append(('market.price', PRICE_PATH, {
+                    'subscription_id': price_subscription[0], 'snapshot': 'false', 'include_identity': 'true',
+                }))
+            else:
+                packet['missingInputs'].append('MARKET_PRICE_SUBSCRIPTION_UNAVAILABLE')
             chart_chat = question and scope.get('domain') in {'chart', 'trading'}
             plan_chart = conditional_chart_request(dict(scope, instrument=symbol, timeframe=timeframe), question)
             if chart_chat and timeframe:
@@ -315,6 +327,11 @@ class NativeContextClient:
                     packet['missingInputs'].append(code+'_UNAVAILABLE')
                     continue
                 if name=='market.price':
+                    if price_subscription is not None and (
+                            (value.get('subscription_id'), value.get('contract_id'), value.get('local_symbol')) != price_subscription
+                            or value.get('symbol') != symbol.strip().upper()):
+                        packet['missingInputs'].append('MARKET_PRICE_CONTRACT_MISMATCH')
+                        continue
                     stamp=parse_time(value.get('timestamp'))
                     if stamp and stamp>now:
                         packet['missingInputs'].append('PRICE_SOURCE_CLOCK_AHEAD');continue

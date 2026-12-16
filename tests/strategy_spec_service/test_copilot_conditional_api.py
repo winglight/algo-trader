@@ -13,7 +13,7 @@ from fastapi import FastAPI, HTTPException
 
 from src.strategy_spec_service import copilot_conditional as api
 from src.strategy_spec_service import copilot_plans as legacy
-from src.strategy_spec_service.copilot_conditional_state import LiveTrade
+from src.copilot_service.latest_price import LatestPrice
 
 NOW = api.datetime(2026, 11, 23, 14, 31, tzinfo=api.UTC)
 PATH = "/spec/copilot/plans/" + "1" * 32 + "/long/conditional"
@@ -135,14 +135,14 @@ class ConditionalApiTests(IsolatedAsyncioTestCase):
                              takeProfitPrices=['25996.75'], entryPriceBoundary='26051.75',
                              minimumRewardRisk='2', adviceValidUntil=(self.now + timedelta(minutes=15)).timestamp())
         read_trade = AsyncMock()
-        self.service.copilot_live_entry = SimpleNamespace(trade_for_admission=read_trade)
+        self.service.copilot_live_entry = SimpleNamespace(price_for_admission=read_trade)
         preview = (await self.client.get(PATH)).json()
         body = dict(quantity=1, monitoringMinutes=30, previewBinding=preview['previewBinding'])
         with patch.object(api, 'verify_arming_price', verify_arming_price):
             for trade, reason in (
-                (LiveTrade(self.now, Decimal('26103.75')), 'COPILOT_CONDITIONAL_PRE_ARM_STOP_TOUCHED'),
-                (LiveTrade(self.now, Decimal('25996.75')), 'COPILOT_CONDITIONAL_PRE_ARM_TARGET_TOUCHED'),
-                (LiveTrade(self.now - timedelta(seconds=6), Decimal('26070')), 'COPILOT_CONDITIONAL_PRE_ARM_TRADE_UNAVAILABLE'),
+                (LatestPrice(self.now, Decimal('26103.75')), 'COPILOT_CONDITIONAL_PRE_ARM_STOP_TOUCHED'),
+                (LatestPrice(self.now, Decimal('25996.75')), 'COPILOT_CONDITIONAL_PRE_ARM_TARGET_TOUCHED'),
+                (LatestPrice(self.now - timedelta(seconds=16), Decimal('26070')), 'COPILOT_CONDITIONAL_PRE_ARM_TRADE_UNAVAILABLE'),
             ):
                 read_trade.return_value = trade
                 response = await self.client.post(PATH, json=body)
@@ -255,7 +255,7 @@ class ConditionalApiTests(IsolatedAsyncioTestCase):
         self.service.copilot_live_entry = SimpleNamespace(update=updates.append)
         self.evidence.update(trigger="close_break")
         preview = await self.review()
-        self.assertEqual(preview["conditionalPlan"]["priceEvidence"], "live_trade_after_close")
+        self.assertEqual(preview["conditionalPlan"]["priceEvidence"], "market_data_latest_price_after_close")
         response = await self.client.post(PATH, json={"quantity":1, "entryPrice":25895.0,
             "monitoringMinutes":30, "previewBinding":preview["previewBinding"]})
         self.assertEqual(response.status_code, 200, response.text)
@@ -275,8 +275,8 @@ class ConditionalApiTests(IsolatedAsyncioTestCase):
         self.now += timedelta(seconds=2)
         for event_identity, price, offset in ((identity, 25894, -4), (identity, 25896, 0),
                                                (("MNQ", 77, "MNQH7"), 25894, 0), (identity, 25886.75, 0)):
-            trade = LiveTrade.from_native({"time":(self.now+timedelta(seconds=offset)).isoformat(), "price":price, "size":1})
-            await api.consume_live_trade(self.service, operation, event_identity, trade)
+            trade = LatestPrice(self.now+timedelta(seconds=offset), Decimal(str(price)))
+            await api.consume_latest_price(self.service, operation, event_identity, trade)
         self.risk.evaluate_order.assert_not_awaited()
         self.assertEqual((await self.client.get(PATH)).json()["status"], "waiting_entry")
 
@@ -285,13 +285,13 @@ class ConditionalApiTests(IsolatedAsyncioTestCase):
         self.orders.submit_order_intent.return_value = SimpleNamespace(order=dict(id=101, status="Submitted",
             command_id=owner, metrics_owner_id=owner, symbol="MNQ", side="buy", order_type="LMT",
             position_effect="OPEN", quantity=1, contract_fingerprint="conid:42", adapter_order_id="native-order"))
-        eligible = LiveTrade.from_native({"time":self.now.isoformat(), "price":25894.75, "size":1})
-        await api.consume_live_trade(self.service, operation, identity, eligible)
-        await api.consume_live_trade(self.service, operation, identity, eligible)
+        eligible = LatestPrice(self.now, Decimal("25894.75"))
+        await api.consume_latest_price(self.service, operation, identity, eligible)
+        await api.consume_latest_price(self.service, operation, identity, eligible)
         result = (await self.client.get(PATH)).json()
         self.assertEqual(result["status"], "submitted", result)
-        self.assertEqual(result["observedTradePrice"], "25894.75")
-        self.assertEqual(result["releasePriceSource"], "realtime_trade")
+        self.assertEqual(result["observedMarketPrice"], "25894.75")
+        self.assertEqual(result["releasePriceSource"], "market_data_latest_price")
         self.orders.submit_order_intent.assert_awaited_once()
         self.assertEqual(self.orders.submit_order_intent.await_args.args[0]["limitPrice"], 25895.0)
 

@@ -541,18 +541,18 @@ def test_worker_rechecks_slow_chart_reply_once_and_persists_the_answer_evidence(
         assert plan['entryPrice'] == '115'
         assert_protection(plan)
         assert result['recommendation'] == 'CONDITIONAL' and result['executionAuthority'] is False
-        assert 'Latest trade at capture 114.25' in result['answer']
+        assert 'Latest price at capture 114.25' in result['answer']
         return
     assert result['tradePlans'] == [] and result['recommendation'] == 'HOLD'
     assert result['adviceReason'] == {
         'changed_terms': 'COPILOT_ADVICE_MARKET_CHANGED',
         'invalidated': 'COPILOT_CONDITIONAL_PRE_ARM_STOP_TOUCHED',
         'unconfirmed': 'COPILOT_ADVICE_CANDIDATE_NOT_CONFIRMED',
-        'stale_trade': 'COPILOT_ADVICE_FRESH_TRADE_UNAVAILABLE',
+        'stale_trade': 'COPILOT_ADVICE_LATEST_PRICE_UNAVAILABLE',
         'timed_out': 'COPILOT_ADVICE_SNAPSHOT_EXPIRED',
     }[state]
     if state == 'stale_trade':
-        assert 'A fresh actual trade price for the instrument could not be verified.' in result['answer']
+        assert 'A fresh latest price for the instrument could not be verified.' in result['answer']
 
 
 @pytest.mark.parametrize('second_is_valid', [True, False])

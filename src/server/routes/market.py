@@ -6,6 +6,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from typing import Annotated, Any, Literal, Mapping, Sequence
 
@@ -1338,11 +1339,19 @@ async def get_latest_dom(
 )
 async def get_latest_price(
     request: Request,
-    symbol: str = Query(..., min_length=1),
+    symbol: Annotated[str | None, Query(min_length=1)] = None,
     user: AuthenticatedUser = Depends(get_current_user),
-) -> MarketDataPriceResponse:
+    subscription_id: Annotated[str | None, Query(min_length=1)] = None,
+) -> MarketDataPriceResponse | JSONResponse:
     client = _get_market_client(request)
     try:
+        if subscription_id:
+            price = await client.fetch_latest_price(
+                symbol or subscription_id, subscription_id=subscription_id, snapshot=False, include_identity=True,
+            )
+            return JSONResponse(content=price.model_dump(mode="json", exclude_none=True))
+        if symbol is None:
+            raise HTTPException(status_code=422, detail="A symbol or subscription_id is required.")
         return await client.fetch_latest_price(symbol)
     except MarketDataServiceUnavailable as exc:
         raise HTTPException(

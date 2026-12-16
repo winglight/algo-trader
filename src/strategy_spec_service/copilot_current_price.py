@@ -2,14 +2,13 @@
 import asyncio
 import logging
 from contextlib import suppress
-from dataclasses import dataclass
-from datetime import datetime, timedelta
-from decimal import Decimal
+from datetime import timedelta
 
 from ati_shared_sdk.common.service_channels import resolve_market_data_channels
 from ati_shared_sdk.redis_client.pubsub import PubSubChannel
 
-from .copilot_conditional_state import amount, from_iso
+from src.copilot_service.latest_price import LatestPrice as CurrentPrice
+from .copilot_conditional_state import amount
 
 LOGGER = logging.getLogger(__name__)
 CURRENT_PRICE_AGE = timedelta(seconds=15)
@@ -27,12 +26,6 @@ def accepts_current_price(plan, price):
     return plan["trigger"] != "immediate" or favorable_entry_price(
         plan["side"], price, amount(plan["breakoutPrice"]),
     )
-
-
-@dataclass(frozen=True)
-class CurrentPrice:
-    time: datetime
-    price: Decimal
 
 
 class CurrentPriceMonitor:
@@ -64,16 +57,13 @@ class CurrentPriceMonitor:
     def observe(self, payload):
         if (not isinstance(payload, dict) or payload.get("sec_type") != "FUT"
                 or payload.get("status") != "ok" or payload.get("delivery_kind") != "PUSH"
-                or payload.get("heartbeat") or payload.get("price_source") == "close"):
+                or payload.get("heartbeat")):
             return
         try:
             symbol, cid, local = (payload[key] for key in ("symbol", "contract_id", "local_symbol"))
             if not isinstance(symbol, str) or not symbol or type(cid) is not int or cid <= 0 or not isinstance(local, str) or not local:
                 return
-            # A replayed 5-second bar carries its original market time. Ticker
-            # publications carry the time the market-data service observed them.
-            stamp = "timestamp" if str(payload.get("price_source", "")).startswith("bar_close") else "observed_at"
-            price = CurrentPrice(from_iso(payload[stamp]), amount(payload["price"]))
+            price = CurrentPrice.from_payload(payload)
         except (ValueError, TypeError, KeyError, ArithmeticError):
             return
         if not self.is_current(price):
@@ -88,7 +78,7 @@ class CurrentPriceMonitor:
             self.consider(identity, receipt, price)
 
     def is_current(self, price):
-        return timedelta(0) <= self.clock() - price.time <= CURRENT_PRICE_AGE
+        return price.is_current(self.clock(), CURRENT_PRICE_AGE)
 
     def consider(self, identity, receipt, price):
         operation = receipt["operationId"]

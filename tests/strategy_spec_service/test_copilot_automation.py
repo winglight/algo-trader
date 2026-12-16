@@ -14,7 +14,8 @@ from src.copilot_service.conditional_advice import POLICY, atr_protection
 from src.copilot_service.repository import CopilotError
 from src.strategy_spec_service.copilot_automation import Automation, crossed
 from src.strategy_spec_service.copilot_automation_contract import TaskConfig, first_review, schedule, windows
-from src.strategy_spec_service.copilot_conditional_state import LiveTrade, live_release_price
+from src.copilot_service.latest_price import LatestPrice
+from src.strategy_spec_service.copilot_conditional_state import latest_price_release
 
 
 def config(**changes):
@@ -172,6 +173,50 @@ def test_clock_slot_identity_survives_retries_and_slow_preparation(monkeypatch):
     asyncio.run(run())
 
 
+@pytest.mark.asyncio
+async def test_task_owns_and_recovers_latest_price_separately_from_bars():
+    contract = {"symbol": "MNQ", "secType": "FUT", "conId": 42, "localSymbol": "MNQZ6"}
+    attempts = 0
+
+    async def start(request):
+        nonlocal attempts
+        assert request.owner_id == "copilot-task:task" and request.contract == contract
+        if request.enable_latest_price:
+            attempts += 1
+            assert not request.enable_bars
+            if attempts == 1:
+                raise ConnectionError("temporary outage")
+            return SimpleNamespace(subscription_id="MNQ")
+        assert request.enable_bars
+        return dict(symbol="MNQ", enable_bars=True, sec_type="FUT", timeframe="bar_5m",
+                    subscription_id="MNQ|bar_5m", confirmed_conditional_close=dict(
+                        schemaVersion="market.confirmed-close-source.v1", timeframe="5m", whatToShow="TRADES",
+                        contractId=42, localSymbol="MNQZ6", subscriptionId="MNQ|bar_5m"))
+
+    async def provision(request):
+        result = await start(request)
+        return SimpleNamespace(subscription_id=result["subscription_id"], model_dump=lambda **_: result) if isinstance(result, dict) else result
+
+    market = SimpleNamespace(start_subscription=AsyncMock(side_effect=provision), stop_subscription=AsyncMock())
+    trader = SimpleNamespace(repository=SimpleNamespace(session_factory=None),
+                             _ensure_market_data_client=AsyncMock(return_value=market))
+    engine = Automation(trader, None)
+    runtime = {"contract": contract}
+    now = datetime(2026, 12, 10, 12, 30, tzinfo=UTC)
+    row = {"id": "task"}
+    await engine.sync_market_subscriptions(row, config(), runtime, now)
+    assert runtime["barSource"] == runtime["marketSubscription"] == "MNQ|bar_5m"
+    assert "priceSubscription" not in runtime
+    await engine.sync_market_subscriptions(row, config(), runtime, now + timedelta(seconds=5))
+    assert runtime["priceSubscription"] == "MNQ"
+    await engine.sync_market_subscriptions(row, config(), runtime, now + timedelta(seconds=6))
+    assert market.start_subscription.await_count == 4
+    await engine.cleanup(row, runtime, now + timedelta(hours=1))
+    price, bars = [call.args[0] for call in market.stop_subscription.await_args_list]
+    assert price.subscription_id == "MNQ" and price.enable_latest_price is False and price.enable_bars is None
+    assert bars.subscription_id == "MNQ|bar_5m" and bars.enable_bars is False and bars.enable_latest_price is None
+
+
 def test_pending_run_waits_for_backend_events_before_reading_again():
     from src.copilot_conditional_events import RUN_CHANGED, STATUS_TOPIC, push_automation_runs
     from src.copilot_repository import CopilotRepository
@@ -302,9 +347,9 @@ def test_immediate_requires_fresh_last_inside_protection_and_entry_limit():
         trigger="immediate", side="buy", breakoutPrice="100", entryPriceBoundary="100",
         tickSize="0.25", stopLossPrice="98", takeProfitPrice="104",
     ))
-    assert live_release_price(receipt, LiveTrade(now, Decimal("99.75")), now) == (None, Decimal(100))
-    assert live_release_price(receipt, LiveTrade(now, Decimal("101")), now)[0] == "COPILOT_CONDITIONAL_PRICE_OUTSIDE_BOUNDARY"
-    assert live_release_price(receipt, LiveTrade(now-timedelta(seconds=9), Decimal("100")), now)[0] == "COPILOT_CONDITIONAL_TRADE_STALE"
+    assert latest_price_release(receipt, LatestPrice(now, Decimal("99.75")), now) == (None, Decimal(100))
+    assert latest_price_release(receipt, LatestPrice(now, Decimal("101")), now)[0] == "COPILOT_CONDITIONAL_PRICE_OUTSIDE_BOUNDARY"
+    assert latest_price_release(receipt, LatestPrice(now-timedelta(seconds=16), Decimal("100")), now)[0] == "COPILOT_CONDITIONAL_TRADE_STALE"
 
 
 def test_confirmed_short_accepts_the_better_price_while_it_is_still_below_the_trigger():
@@ -313,8 +358,8 @@ def test_confirmed_short_accepts_the_better_price_while_it_is_still_below_the_tr
         trigger='close_break_retest', side='sell', breakoutPrice='26054.75', entryPriceBoundary='26051.75',
         tickSize='0.25', stopLossPrice='26079.25', takeProfitPrice='25996.75',
     ))
-    assert live_release_price(receipt, LiveTrade(now, Decimal('26054.50')), now) == (None, Decimal('26051.75'))
-    assert live_release_price(receipt, LiveTrade(now, Decimal('26055')), now)[0] == 'COPILOT_CONDITIONAL_PRICE_OUTSIDE_BOUNDARY'
+    assert latest_price_release(receipt, LatestPrice(now, Decimal('26054.50')), now) == (None, Decimal('26051.75'))
+    assert latest_price_release(receipt, LatestPrice(now, Decimal('26055')), now)[0] == 'COPILOT_CONDITIONAL_PRICE_OUTSIDE_BOUNDARY'
 
 
 def test_automation_arms_without_requesting_a_quote_or_checking_old_setup_history(monkeypatch):
@@ -385,8 +430,8 @@ def test_conditional_prices_use_twice_atr_then_twice_risk(side, stop, target):
     assert atr_protection(side, trigger, Decimal('46'), '.25', Decimal('2')) == (Decimal(stop), Decimal(target))
 
 
-@pytest.mark.parametrize('last', [26103.75, 26156.00])
-def test_mnq_dec_11_review_derives_protection_from_closed_bars(last, monkeypatch):
+@pytest.mark.parametrize(('price', 'source'), [(26103.75, 'last'), (26156.00, 'bar_close_5s')])
+def test_mnq_dec_11_review_derives_protection_from_closed_bars(price, source, monkeypatch):
     from fastapi import HTTPException
     from src.copilot_service import automatic_analysis
     from src.strategy_spec_service.copilot_plans import owned_plan
@@ -427,7 +472,7 @@ def test_mnq_dec_11_review_derives_protection_from_closed_bars(last, monkeypatch
             dict(id='bars', kind='market.bars', source='market-data', nativePath='/market/historical',
                  data=dict(symbol='MNQ', timeframe='5m', windowEnd=rows[-1]['end'], items=rows)),
             dict(id='last', kind='market.price', source='market-data', nativePath='/market/price/latest',
-                 data=dict(symbol='MNQ', timestamp=now.isoformat(), price_source='last', price=last)),
+                 data=dict(symbol='MNQ', timestamp=now.isoformat(), price_source=source, price=price)),
         ])
     # Replay a model still returning the old prices. The authored plan uses its trigger only.
     complete = AsyncMock(return_value=dict(reason='MNQ review', proposal=dict(side='sell',

@@ -16,6 +16,7 @@ from ati_shared_sdk.common.workflow_timeframes import require_fixed_bar_timefram
 from pydantic import BaseModel, ConfigDict, Field
 
 from src.copilot_entry_protection import STOP_TOUCHED, TARGET_TOUCHED, fill_protection, touched_protection
+from src.copilot_service.latest_price import LatestPrice
 
 LEGACY_POLICY = "near_term_confirmed_bars.v1"
 POLICY = "near_term_atr_protection.v2"
@@ -32,7 +33,7 @@ VERIFIED_BAR_PATH = '/market/historical/verified'
 COMPLETED_BAR_PATHS = {HISTORICAL_BAR_PATH, VERIFIED_BAR_PATH}
 PLAN_REQUEST = re.compile(r'(交易|条件|入场|突破|跌破)\s*(计划|方案)|\b(trade|trading|entry|conditional|breakout)\s+plans?\b', re.I)
 CLOSED_BARS_UNAVAILABLE = 'COPILOT_ADVICE_CLOSED_BARS_UNAVAILABLE'
-FRESH_TRADE_UNAVAILABLE = 'COPILOT_ADVICE_FRESH_TRADE_UNAVAILABLE'
+LATEST_PRICE_UNAVAILABLE = 'COPILOT_ADVICE_LATEST_PRICE_UNAVAILABLE'
 PROTECTION_UNAVAILABLE = 'COPILOT_ADVICE_ATR_LEVELS_UNAVAILABLE'
 
 
@@ -154,21 +155,19 @@ def recent_closed_sequence(bars, at):
     return window_end, previous_end, previous_close, ranges[-LOOKBACK:], numeric(atr)
 
 
-def fresh_trade(quote, symbol, at):
-    """Return a verified last trade for the instrument at the specified clock."""
+def fresh_latest_price(quote, symbol, at):
+    """Return the canonical latest price for the instrument at the specified clock."""
     try:
-        trade_at = stamp(quote['timestamp'])
-        price = numeric(quote['price'])
-        if (quote.get('symbol') == symbol and quote.get('price_source') == 'last'
-                and price > 0 and timedelta(0) <= at - trade_at <= QUOTE_AGE):
-            return price
+        price = LatestPrice.from_payload(quote)
+        if quote.get('symbol') == symbol and price.is_current(at, QUOTE_AGE):
+            return price.price
     except (ArithmeticError, AttributeError, KeyError, TypeError, ValueError):
         pass
     return None
 
 
 def conditional_market(context, now=None):
-    """Resolve recent closed bars and a fresh last trade for a conditional plan."""
+    """Resolve recent closed bars and the latest price for a conditional plan."""
     try:
         scope = context["scope"]
         symbol = scope["instrument"].strip().upper()
@@ -187,11 +186,11 @@ def conditional_market(context, now=None):
         except (ArithmeticError, AttributeError, KeyError, TypeError, ValueError):
             return None, CLOSED_BARS_UNAVAILABLE
         if len(quotes) != 1:
-            return None, FRESH_TRADE_UNAVAILABLE
+            return None, LATEST_PRICE_UNAVAILABLE
         quote = quotes[0]['data']
-        current = fresh_trade(quote, symbol, at)
-        if current is None or fresh_trade(quote, symbol, captured) is None:
-            return None, FRESH_TRADE_UNAVAILABLE
+        current = fresh_latest_price(quote, symbol, at)
+        if current is None or fresh_latest_price(quote, symbol, captured) is None:
+            return None, LATEST_PRICE_UNAVAILABLE
 
         earliest = previous_end if previous_end == at else previous_end + BAR
         deadline = earliest + HORIZON * BAR + CLOSE_GRACE
@@ -271,7 +270,7 @@ def near_term(plans, context, now=None, *, facts=None, diagnostics=None, forming
                     diagnostics.update(side=plan['side'], level=level, invalidated=touched,
                                        threshold=stop if touched == 'stop' else target,
                                        observed=high if use_high else low, bar_start=bar_start,
-                                       source='forming' if bar_start else 'trade', field='high' if use_high else 'low')
+                                       source='forming' if bar_start else 'latest_price', field='high' if use_high else 'low')
                 return (STOP_TOUCHED if touched == 'stop' else TARGET_TOUCHED), None
             distance = abs(level - market.price)
             # A live print beyond the threshold is not a closed-bar break.

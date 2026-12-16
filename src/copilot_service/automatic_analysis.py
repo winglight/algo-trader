@@ -10,7 +10,7 @@ from ati_shared_sdk.common.copilot.facts import numeric
 from ati_shared_sdk.common.copilot.trade_plans import PlanProposal
 
 from .chat import validate_answer
-from .conditional_advice import conditional_market
+from .conditional_advice import conditional_market, fresh_latest_price
 from .conditional_candidates import nearby_candidates
 from .repository import CopilotError
 
@@ -122,7 +122,8 @@ async def analyze(turn, payload, context, complete):
                             _index_prices(prices, part, bar, ("open", "high", "low", "close"),
                                           f"{key}_{name[0]}{index}", f"/{name}/{index}")
         elif kind == "market.price" and isinstance(data, dict):
-            _index_prices(quotes, part, data, ("price",), key, "")
+            if fresh_latest_price(data, context.get("scope", {}).get("instrument"), now) is not None:
+                _index_prices(quotes, part, data, ("price",), key, "")
         parts.append({"kind": kind, "data": data})
     prompt = {
         "instructions": (
@@ -136,7 +137,10 @@ async def analyze(turn, payload, context, complete):
             "optional invalidation price on the opposite side, minutes 1 through 120, condition cross or touch. "
             "You may instead leave candidate null and supply one proposal with side (buy or sell), "
             "trigger (immediate, close_break or close_break_retest) and numeric entryPrice. "
-            "For immediate entry, use the latest actual trade and supply stopLossPrice and takeProfitPrices. "
+            "For immediate entry, use the fresh market.price from the system's latest-price subscription "
+            "and supply stopLossPrice and takeProfitPrices. Interpret the user's references to the latest trade "
+            "as requests for this latest price. Its timestamp determines freshness and its price_source identifies "
+            "its market-data origin. Never require a separate trade feed or substitute a chart candle. "
             "For conditional entry, use a completed primary bar level and leave protection to the server. "
             "For an armed conditional plan, use a market buy when the latest subscribed price is at or "
             "below entry, or a market sell when it is at or above entry. Otherwise, place a limit order at entry. "
