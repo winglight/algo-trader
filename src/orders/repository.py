@@ -58,9 +58,16 @@ class OrderRepository(BaseRepository):
         if signals is not None:
             signals.notify('orders.cash.record', str(order_id))
 
-    def _portfolio_fill_changed(self, fill, *, timestamp_changed=False):
+    def _fill_changed(self, fill, *, timestamp_changed=False):
+        if fill is None:
+            return
+        # Ownership and daily metrics share the committed native execution
+        # ledger. Wake it before any order-status or delivery callbacks run.
+        cache = getattr(self, 'daily_metrics_cache', None)
+        if cache is not None:
+            cache.notify(set())
         signals = getattr(self, 'signals', None)
-        if signals is None or fill is None:
+        if signals is None:
             return
         extensions = (fill.adapter_metadata or {}).get('extensions')
         accounting = extensions.get('accounting') if isinstance(extensions, Mapping) else None
@@ -1375,7 +1382,7 @@ class OrderRepository(BaseRepository):
             raise RuntimeError("Failed to fetch persisted order fill")
         stored = OrderFillRecord.from_row(row)
         if inserted:
-            self._portfolio_fill_changed(stored)
+            self._fill_changed(stored)
         else:
             merge_updates: dict[str, Any] = {}
             for field_name in (
@@ -2440,7 +2447,7 @@ class OrderRepository(BaseRepository):
         sql = f"UPDATE order_fills SET {', '.join(assignments)} WHERE adapter_id = ? AND adapter_execution_id = ?"
         await self.execute(sql, values)
         updated = await self.get_fill_by_adapter_execution_id(adapter_id, adapter_execution_id)
-        self._portfolio_fill_changed(updated, timestamp_changed=fields.get('fill_time') is not None)
+        self._fill_changed(updated, timestamp_changed=fields.get('fill_time') is not None)
         return updated
 
     async def move_fill_to_order(
@@ -2470,7 +2477,7 @@ class OrderRepository(BaseRepository):
         updated = await self.get_fill_by_adapter_execution_id(
             adapter_id, adapter_execution_id
         )
-        self._portfolio_fill_changed(updated)
+        self._fill_changed(updated)
         return current, updated
 
     @staticmethod
