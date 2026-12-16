@@ -574,12 +574,7 @@ class Automation:
                     contract=dict(id=contract["conId"], localSymbol=contract["localSymbol"]))
         if (plan["side"] == "sell" and plan["trigger"] != "immediate"
                 and evidence.get("atr") and evidence.get("minimumRewardRisk")):
-            from ati_shared_sdk.common.pricing_defaults import resolve_min_price_increment
-            from src.copilot_service.conditional_advice import atr_risk_distance
-
-            tick = str(resolve_min_price_increment(config.symbol, "FUT"))
-            plan.update(fillRiskDistance=str(atr_risk_distance(Decimal(evidence["atr"]), Decimal(tick))),
-                        fillAtr=evidence["atr"], tickSize=tick, minimumGrossRewardRisk=evidence["minimumRewardRisk"])
+            plan.update(fillAtr=evidence["atr"], minimumGrossRewardRisk=evidence["minimumRewardRisk"])
         duration = timedelta(seconds=10) if plan["trigger"] == "immediate" else timedelta(minutes=30)
         deadline = min(end.timestamp(), (armed + duration).timestamp())
         provenance["automation"] = origin

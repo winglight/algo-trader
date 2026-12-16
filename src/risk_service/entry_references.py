@@ -2,7 +2,7 @@
 from collections.abc import Mapping
 from ati_shared_sdk.common.ee_engine import bind_ee_entry_references
 from ati_shared_sdk.common.risk_ee_spec import resolve_ee_rule_semantic
-from src.copilot_entry_protection import fill_protection
+from src.copilot_entry_protection import apply_fill_protection
 from .position_protection import ee_state, is_copilot_protection, trailing_points
 from .copilot_trail_mode import mode_override
 from .spec_exit_scope import verified_detail
@@ -24,8 +24,7 @@ def restore_fill_protection(state, position, policy):
         return
     side = 'long' if position.quantity > 0 else 'short'
     try:
-        stop, target = fill_protection(side, position.avg_cost, policy["riskDistance"], policy["rewardRisk"],
-                                       policy["tickSize"])
+        stop, target = apply_fill_protection(side, position.avg_cost, policy)
     except (ArithmeticError, ValueError):
         return  # Missing initial references fall through to the EE fail-safe.
     stop, target = float(stop), float(target)

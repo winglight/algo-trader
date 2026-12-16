@@ -3,7 +3,8 @@ from datetime import timedelta
 from types import SimpleNamespace
 
 from ati_shared_sdk.common.copilot.contracts import canonical
-from src.copilot_entry_protection import fill_protection
+from ati_shared_sdk.common.pricing_defaults import resolve_min_price_increment
+from src.copilot_entry_protection import apply_fill_protection
 
 from .copilot_conditional_state import POST_CLOSE_PRICE_SOURCES, amount, latest_price_release, release_price
 from .copilot_current_price import CurrentPrice, favorable_entry_price
@@ -55,11 +56,16 @@ async def attempt(service, confirmed, observation, clock, persist, rollout_enabl
         credited = {**plan, "entryPrice":str(entry), "takeProfitPrices":[plan["takeProfitPrice"]]}
         fill_policy = None
         target_index, mode = 0, "fixed"
-        if current and "fillRiskDistance" in plan:
-            fill_policy = {"riskDistance":plan["fillRiskDistance"], "rewardRisk":plan["minimumGrossRewardRisk"],
-                           "tickSize":plan["tickSize"], "atr":plan["fillAtr"]}
-            stop, target = fill_protection(plan["side"], price if market else entry, fill_policy["riskDistance"],
-                                           fill_policy["rewardRisk"], fill_policy["tickSize"])
+        if current and plan["trigger"] != "immediate":
+            direction = 1 if plan["side"] == "buy" else -1
+            distance = direction * (entry - amount(plan["stopLossPrice"]))
+            fill_policy = {"riskDistance": str(distance),
+                           "tickSize": str(resolve_min_price_increment(plan["symbol"], "FUT"))}
+            if "fillAtr" in plan and "minimumGrossRewardRisk" in plan:
+                fill_policy.update(rewardRisk=plan["minimumGrossRewardRisk"], atr=plan["fillAtr"])
+            else:
+                fill_policy["targetPrice"] = plan["takeProfitPrice"]
+            stop, target = apply_fill_protection(plan["side"], price if market else entry, fill_policy)
             credited.update(stopLossPrice=str(stop), takeProfitPrices=[str(target)])
         elif frozen is not None:
             credited.update(takeProfitPrices=frozen["takeProfitPrices"],
@@ -199,8 +205,7 @@ async def promote_retained_order(repo, pending, order, expected_payload):
         try:
             amount(raw.get("filled_quantity"))
             fill = amount(raw.get("avg_fill_price"))
-            stop, target = fill_protection(pending["conditionalPlan"]["side"], fill, fill_policy["riskDistance"],
-                                           fill_policy["rewardRisk"], fill_policy["tickSize"])
+            stop, target = apply_fill_protection(pending["conditionalPlan"]["side"], fill, fill_policy)
         except (ArithmeticError, ValueError):
             pass  # The admitted order is still authoritative; Risk owns its protection.
         else:

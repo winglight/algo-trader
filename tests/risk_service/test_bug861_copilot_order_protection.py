@@ -1,7 +1,7 @@
 """Order-owned Copilot exits use the real ledger, scoped HTTP read and EE queue."""
 from datetime import date
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -12,6 +12,37 @@ from src.risk_service.spec_runtime import build_spec_runtime_record
 from src.risk_service.strategy_positions import contexts
 from src.strategy_spec_service.copilot_order_protection import build, active_records
 from tests.risk_service.test_strategy_position_isolation import setup
+
+
+@pytest.mark.asyncio
+async def test_first_broker_stop_uses_the_opening_execution_average():
+    service, base, repo, client, _, _ = await setup()
+    operation = 'a'*64
+    owner = 'copilot-plan:' + operation
+    plan = dict(symbol='MNQ', side='buy', timeframe='5m', entryPrice='26402.50',
+                stopLossPrice='26337.25', takeProfitPrices=['26536'])
+    record = build_spec_runtime_record(build(plan, operation, {}, fill_policy={
+        'riskDistance': '65.25', 'tickSize': '.25', 'targetPrice': '26536',
+    }))
+    service._spec_runtime_registry.replace_for_symbol('MNQ', [record])
+    opening = repo.rows[0]
+    opening.update(execution_price=26370.50, avg_fill_price=26370.50, metrics_owner_id=owner,
+                   deployment_id=None, package_id=None, package_version_id=None,
+                   strategy='copilot', strategy_name='copilot', workflow_id=record.workflow_id, spec_hash=record.spec_hash)
+    opening['raw_payload']['metadata'] = {'entrySignal': {'referenceLevels': {
+        'copilotStop': 26303.50, 'copilotTarget': 26536,
+    }}}
+    protection = service._position_protection
+    protection.routing = AsyncMock(return_value=('ib', 'broker_stop'))
+    protection.schedule = Mock()
+    try:
+        await protection._prepare_initial_stops(base)
+        (scheduled_record, position, stop) = protection.schedule.call_args.args
+        assert scheduled_record.spec_hash == record.spec_hash
+        assert position.position_owner_id == owner and position.avg_cost == 26370.50
+        assert stop == 26305.25
+    finally:
+        await client.aclose()
 
 
 @pytest.mark.asyncio

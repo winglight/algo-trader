@@ -15,15 +15,17 @@ from tests.strategy_spec_service.test_copilot_conditional_api import Repository
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("side", "quote", "kind", "stop", "target"), [
-    ("buy", 26315.75, "market", 26300, 26350),
-    ("buy", 26316, "market", 26300, 26350),
-    ("buy", 26316.25, "limit", 26300, 26350),
-    ("sell", 26316.25, "market", 26394.25, 26156.50),
-    ("sell", 26316, "market", 26394.25, 26156.50),
-    ("sell", 26315.75, "limit", 26394.25, 26156.50),
+@pytest.mark.parametrize(("side", "quote", "kind", "entry", "stop", "target", "fill", "filled_stop"), [
+    ("buy", 26315.75, "market", 26316, 26300, 26350, None, None),
+    ("buy", 26316, "market", 26316, 26300, 26350, None, None),
+    ("buy", 26316.25, "limit", 26316, 26300, 26350, 26315.50, 26299.50),
+    ("sell", 26316.25, "market", 26316, 26394.25, 26156.50, 26321.50, 26399.75),
+    ("sell", 26316, "market", 26316, 26394.25, 26156.50, None, None),
+    ("sell", 26315.75, "limit", 26316, 26394.25, 26156.50, None, None),
+    ("buy", 26368.75, "market", 26402.50, 26337.25, 26536, 26370.50, 26305.25),
 ])
-async def test_price_push_chooses_order_once_after_a_gap(side, quote, kind, stop, target, monkeypatch):
+async def test_price_push_chooses_order_once_after_a_gap(side, quote, kind, entry, stop, target,
+                                                        fill, filled_stop, monkeypatch):
     now = datetime(2026, 12, 11, 20, 50, 16, tzinfo=UTC)
     monkeypatch.setattr(copilot_conditional, "_now", lambda: now)
     repository = Repository()
@@ -41,22 +43,29 @@ async def test_price_push_chooses_order_once_after_a_gap(side, quote, kind, stop
         operationId="price-plan", armedAt=now.timestamp(), expiresAt=(now+timedelta(minutes=10)).timestamp(),
         dispatchMode="standard", reviewAt=(now+timedelta(minutes=10)).timestamp(), brokerSubmitted=False,
         _provenance=dict(automation={"taskId":"fixture"}, executionAccount=account), conditionalPlan=dict(
-            symbol="MNQ", side=side, timeframe="5m", trigger="close_break_retest", breakoutPrice="26316",
+            symbol="MNQ", side=side, timeframe="5m", trigger="close_break_retest", breakoutPrice=str(entry),
             entryPriceBoundary="26315.50", stopLossPrice=str(stop), takeProfitPrice=str(target), quantity=1,
             contract={"id":815824267, "localSymbol":"MNQZ6"}, priceEvidence="touch_review_market"))
     repository.db.execute("INSERT INTO strategy_copilot_plan_executions VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
         ("price-plan", "owner", "turn", "plan", "", "{}", receipt["armedAt"], receipt["expiresAt"], None,
          "conditional", json.dumps(receipt), receipt["armedAt"]))
     async def submit(intent):
+        expected_entry = entry if kind == "limit" else quote
+        expected_stop = expected_entry + stop - entry
         assert intent["orderType"] == kind
-        assert intent["limitPrice"] == (26316 if kind == "limit" else None)
+        assert intent["limitPrice"] == (entry if kind == "limit" else None)
         assert intent["contractId"] == 815824267 and intent["side"] == side
-        assert intent["metadata"]["entrySignal"]["entryPrice"] == (26316 if kind == "limit" else quote)
+        assert intent["metadata"]["entrySignal"]["entryPrice"] == expected_entry
+        assert intent["metadata"]["entrySignal"]["referenceLevels"]["copilotStop"] == expected_stop
+        assert risk_client.evaluate_order.await_args.args[0].stop_price == expected_stop
         assert intent["metadata"]["copilotExecutionDeadline"] == receipt["expiresAt"]
         row = await copilot_conditional.read_row(repository, "price-plan")
         assert row["state"] == "pending"
+        durable = json.loads(row["receipt_json"])["orderProtection"]["metadata"]["fillProtection"]
+        assert Decimal(durable["riskDistance"]) == Decimal(abs(entry - stop))
         return SimpleNamespace(order=dict(id=1, command_id=intent["intentId"], metrics_owner_id=intent["intentId"],
-            status="Submitted", order_type="LMT" if kind == "limit" else "MKT", side=side.upper(), symbol="MNQ", quantity=1,
+            status="Submitted" if fill is None else "Filled", avg_fill_price=fill, filled_quantity=int(fill is not None),
+            order_type="LMT" if kind == "limit" else "MKT", side=side.upper(), symbol="MNQ", quantity=1,
             position_effect="OPEN", contract_fingerprint="conid:815824267", adapter_order_id="fixture"))
     order_client.submit_order_intent.side_effect = submit
 
@@ -108,6 +117,10 @@ async def test_price_push_chooses_order_once_after_a_gap(side, quote, kind, stop
         assert result["releasePriceSource"] == "market_data_latest_price"
         assert result["orderType"] == kind
         assert Decimal(result["observedMarketPrice"]) == Decimal(quote)
+        if fill is not None:
+            assert Decimal(result["entryPrice"]) == Decimal(fill)
+            assert Decimal(result["confirmedStopLossPrice"]) == Decimal(filled_stop)
+            assert [Decimal(value) for value in result["confirmedTakeProfitPrices"]] == [Decimal(target)]
     finally:
         await monitor.close()
         repository.db.close()
