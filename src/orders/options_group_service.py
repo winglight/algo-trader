@@ -176,10 +176,12 @@ class OptionGroupService:
                 permitted_until = await self.paper_authority.verify(group.round_id, target)
                 return approval.model_copy(update={'valid_until': utc_string(min(permitted_until, utc_datetime(approval.valid_until)))})
             return approval
-        _, (details, permit, _) = await _read_close_checks(current_execution_target(self.guard, target), self._authority(command))
-        approval = await self.dispatches.authorize(command, details, permit)
-        await current_execution_target(self.guard, target)
-        return approval
+        # This callback is only callable by the authenticated Runner, whose
+        # submission gate verifies the same native account before and after
+        # authorization and fences it again at send. Keep Risk's current permit
+        # and the Orders transaction independent of that Runner round trip.
+        details, permit, _ = await self._authority(command)
+        return await self.dispatches.authorize(command, details, permit)
 
     async def dispatch(self, command):
         from ati_shared_sdk.common.options.account_evidence import account_key

@@ -160,46 +160,28 @@ async def test_close_dispatch_rechecks_scope_after_admission_before_marking_or_s
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('refusal', [None, 'guard', 'authority', 'both', 'after'])
-async def test_final_close_joins_scope_and_risk_before_local_fences_and_rechecks_scope(refusal):
+@pytest.mark.parametrize('refused', [False, True])
+async def test_final_runner_close_callback_reads_risk_and_orders_without_calling_runner_back(refused):
     service, command, details, permit = fixture()
     command.order_group.action = 'CLOSE'
-    guarded, reading_risk = asyncio.Event(), asyncio.Event()
     approval = object()
     service.dispatches.authorize = AsyncMock(return_value=approval)
 
-    async def guard(target):
-        assert target is command.order_group.execution_target
-        if service.dispatches.authorize.await_count:
-            if refusal == 'after':
-                raise OptionDomainError('SCOPE_CHANGED', 'Scope changed before returning the approval')
-            return
-        guarded.set()
-        await reading_risk.wait()
-        if refusal in {'guard', 'both'}:
-            raise OptionDomainError('SCOPE_CHANGED', 'Scope changed before approval')
-
     async def risk(session, target):
         assert target is command.order_group.execution_target and session == command.order_group.protection_session_id
-        reading_risk.set()
-        await guarded.wait()
         service.dispatches.authorize.assert_not_awaited()
-        if refusal in {'authority', 'both'}:
+        if refused:
             raise OptionDomainError('WRITER_FENCED', 'The current writer changed')
         return details
 
-    service.guard = N(guard=AsyncMock(side_effect=guard))
+    service.guard = N(execution_target=AsyncMock(side_effect=AssertionError('No call back into the Runner')))
     service.risk.get = AsyncMock(side_effect=risk)
-    async with asyncio.timeout(2):
-        if refusal is None:
-            assert await service.authorize_dispatch(command) is approval
-        else:
-            code = 'WRITER_FENCED' if refusal == 'authority' else 'SCOPE_CHANGED'
-            with pytest.raises(OptionDomainError, match=code):
-                await service.authorize_dispatch(command)
-    if refusal in {None, 'after'}:
-        service.dispatches.authorize.assert_awaited_once_with(command, details, permit)
-        assert service.guard.guard.await_count == 2
-    else:
+    if refused:
+        with pytest.raises(OptionDomainError, match='WRITER_FENCED'):
+            await service.authorize_dispatch(command)
         service.dispatches.authorize.assert_not_awaited()
-        assert service.guard.guard.await_count == 1
+    else:
+        assert await service.authorize_dispatch(command) is approval
+        service.dispatches.authorize.assert_awaited_once_with(command, details, permit)
+    service.guard.execution_target.assert_not_awaited()
+    service.risk.get.assert_awaited_once()

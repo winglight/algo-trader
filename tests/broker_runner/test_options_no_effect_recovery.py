@@ -186,3 +186,35 @@ async def test_context_fences_queued_worker_before_certifying_no_send_and_never_
         proof.assert_awaited_once()
         with pytest.raises(Exception):captured[0].consume()
         assert not sent
+
+
+@pytest.mark.asyncio
+async def test_runner_refuses_native_send_when_account_changes_during_orders_authorization():
+    command, native, _, _, _ = fixture()
+    target = command.order_group.execution_target
+    scope = RunnerOptionContext.scope(target)
+    send = Mock()
+
+    async def submit(request, gate):
+        await gate.prepare()
+        gate.consume()
+        send(request)
+
+    active = N(submission_gate_version=1, bind_option_account=Mock(), submit_option_order_guarded=submit)
+    context = object.__new__(RunnerOptionContext)
+    context._bound = (object(), target, 'DU_SYNTHETIC')
+    context._nonce = 'nonce'
+    context.active_adapter = lambda: active
+    context.active_profile = lambda: target.profile_id
+    verified = object()
+    context.current_account = AsyncMock(side_effect=[(active, verified), (active, verified), (active, object())])
+    authorize = AsyncMock()
+    no_effect = AsyncMock()
+
+    with pytest.raises(OptionDomainError, match='EXECUTION_TARGET_CHANGED'):
+        await context.guarded_option_order(scope, native, authorize=authorize, check_authority=Mock(),
+            on_unconsumed=no_effect)
+
+    authorize.assert_awaited_once()
+    no_effect.assert_awaited_once()
+    send.assert_not_called()
