@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.canonical import utc_datetime
-from ati_shared_sdk.common.options.models import OptionOrderGroupCommand
+from ati_shared_sdk.common.options.models import CommandAccepted, OptionOrderGroupCommand
 from ati_shared_sdk.common.options.option_dispatch import OptionDispatchNoEffect
 from .options_dispatch import OptionGroupDispatchRepository
 from .options_cancel import OptionCancelRepository
@@ -40,8 +40,21 @@ class OptionGroupService:
         self._dispatch_slots = asyncio.Semaphore(4)
         self._account_dispatch_locks = {}
 
-    async def _expire_recovered_dispatch(self, command, error):
+    async def _expire_recovered_dispatch(self, command, error, opening_refusal=None):
         if isinstance(error, OptionDispatchNoEffect):
+            group = command.order_group
+            if group.action == 'OPEN' and group.reservation_id is None:
+                # A canceled native gate cannot use its reserved send again.
+                # Its exact durable proof permits terminal retirement now.
+                from ati_shared_sdk.common.options.cancel import OptionCancelRequest
+                current = await self.repository.details(group.execution_target, group.order_group_id)
+                return await self.cancels.request(group.order_group_id, OptionCancelRequest(
+                    context=group.execution_target, command_id='retire-'+command.payload_hash,
+                    expected_version=current['resource_version'],
+                    reason=getattr(opening_refusal, 'code', 'RUNNER_PROVED_NOT_SENT')),
+                    issuer='options', details=None, preflight_rejected=True,
+                    entry_preflight=getattr(opening_refusal, 'evidence', None),
+                    no_effect_snapshot_hash=error.snapshot_hash)
             return await self.dispatches.expire_not_started(command, no_effect_snapshot_hash=error.snapshot_hash)
         return await self.dispatches.expire_not_started(command)
 
@@ -263,7 +276,9 @@ class OptionGroupService:
         except BaseException as exc:
             if (recover and status in {'SENDING', 'SUBMISSION_UNKNOWN'}
                     and getattr(exc, 'code', None) in {'OPTION_DISPATCH_NOT_FOUND', 'OPTION_DISPATCH_NOT_STARTED'}):
-                await self._expire_recovered_dispatch(command, exc)
+                retired = await self._expire_recovered_dispatch(command, exc)
+                if isinstance(retired, CommandAccepted):
+                    return None
             if not recover:
                 if (group.action == 'OPEN' and group.reservation_id is None
                         and getattr(exc, 'code', None) in {'BROKER_OPTIONS_CONTRACT_INVALID', 'ACCOUNT_HALTED',
@@ -279,8 +294,9 @@ class OptionGroupService:
                             expected_version=current['resource_version'], reason=exc.code),
                             issuer='options', details=None, preflight_rejected=True,
                             entry_preflight=getattr(exc, 'evidence', None))
-                    except OptionDomainError:
-                        LOGGER.warning('Could not retain pre-send option refusal %s', group.order_group_id)
+                    except OptionDomainError as retirement_error:
+                        LOGGER.warning('Could not retain pre-send option refusal %s: %s',
+                            group.order_group_id, retirement_error.code)
                     else:
                         return None
                 await self.dispatches.finish(command)
@@ -294,7 +310,9 @@ class OptionGroupService:
                         receipt = await self.runner.submit_option_group(command, recover=True)
                     except Exception as recovery_error:
                         if getattr(recovery_error, 'code', None) in {'OPTION_DISPATCH_NOT_FOUND', 'OPTION_DISPATCH_NOT_STARTED'}:
-                            await self._expire_recovered_dispatch(command, recovery_error)
+                            retired = await self._expire_recovered_dispatch(command, recovery_error, opening_refusal=exc)
+                            if isinstance(retired, CommandAccepted):
+                                return None
                     else:
                         await self.dispatches.finish(command, receipt)
                         return receipt

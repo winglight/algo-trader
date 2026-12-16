@@ -8,7 +8,7 @@ from ati_shared_sdk.common.options.cancel import OptionCancelRequest, OptionCanc
 from ati_shared_sdk.common.options.canonical import canonical_bytes, digest, utc_string
 from ati_shared_sdk.common.options.errors import require
 from ati_shared_sdk.common.options.models import CommandAccepted, OptionOrderGroupCommand
-from ati_shared_sdk.common.options.option_dispatch import OptionDispatchReceipt
+from ati_shared_sdk.common.options.option_dispatch import OptionDispatchReceipt, native_no_effect_snapshot_hash
 
 from .options_leases import OptionWriterLeaseRepository
 from .options_ownership import group_event, payload, rows
@@ -19,7 +19,8 @@ class OptionCancelRepository:
     def __init__(self, sessions):
         self.sessions, self.leases = sessions, OptionWriterLeaseRepository(sessions)
 
-    async def request(self, group_id, request, *, issuer, details, preflight_rejected=False, entry_preflight=None):
+    async def request(self, group_id, request, *, issuer, details, preflight_rejected=False, entry_preflight=None,
+                      no_effect_snapshot_hash=None):
         request = OptionCancelRequest.model_validate(request.model_dump(mode="json"))
         target, key = request.context, account_key(request.context)
         request_hash = digest([group_id, issuer, request.model_dump(mode="json")])
@@ -65,10 +66,21 @@ class OptionCancelRepository:
                     state["status"] == "SUBMISSION_UNKNOWN" or preflight_rejected and state["status"] == "SENDING"):
                 # Runner takes the same group-row lock before inserting its
                 # first attempt. Once aborted it can no longer start.
-                attempt = await row(session, """SELECT group_id FROM broker_option_dispatch
-                    WHERE account_key=:key AND group_id=:id FOR UPDATE""", {"key": key, "id": group_id})
-                proved_unsent = attempt is None
-            require(not preflight_rejected or proved_unsent, "ORDER_MAY_HAVE_BEEN_SENT", "The native attempt is already retained.")
+                attempt_scope = {"key": key, "id": group_id}
+                if no_effect_snapshot_hash is None:
+                    attempt = await row(session, """SELECT group_id FROM broker_option_dispatch
+                        WHERE account_key=:key AND group_id=:id FOR UPDATE""", attempt_scope)
+                    proved_unsent = attempt is None
+                else:
+                    attempt = await row(session, """SELECT d.*,n.proof AS no_effect_proof,n.proof_hash AS no_effect_hash
+                        FROM broker_option_dispatch d LEFT JOIN broker_option_no_effect n
+                        ON n.account_key=d.account_key AND n.group_id=d.group_id
+                        WHERE d.account_key=:key AND d.group_id=:id FOR UPDATE""", attempt_scope)
+                    proved_unsent = (attempt is not None and attempt['receipt_payload'] is None
+                        and attempt['command_hash'] == original.payload_hash and attempt['no_effect_proof'] is not None
+                        and native_no_effect_snapshot_hash(attempt) == no_effect_snapshot_hash)
+            require(not (preflight_rejected or no_effect_snapshot_hash is not None) or proved_unsent,
+                    "ORDER_MAY_HAVE_BEEN_SENT", "No exact evidence proves the native order was never sent.")
             if proved_unsent or state["status"] == "PENDING" and state["admission_phase"] == "PENDING":
                 from .options_unsent import cancel_unsent
                 await cancel_unsent(session, state, original, request, issuer=issuer, details=details,

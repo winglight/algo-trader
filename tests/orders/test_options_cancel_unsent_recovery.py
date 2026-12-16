@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace as N
 from unittest.mock import AsyncMock
@@ -6,6 +7,9 @@ import pytest
 
 from ati_shared_sdk.common.options.canonical import utc_string
 from ati_shared_sdk.common.options.errors import OptionDomainError
+from ati_shared_sdk.common.options.cancel import OptionCancelRequest
+from ati_shared_sdk.common.options.models import ExecutionTarget
+from ati_shared_sdk.common.options.option_dispatch import OptionDispatchNoEffect, native_no_effect_snapshot_hash
 from src.orders.options_group_service import OptionGroupService
 
 
@@ -60,3 +64,66 @@ async def test_native_transport_failure_never_proves_no_order_or_releases_a_send
     with pytest.raises(OptionDomainError,match='BROKER_CONNECTION_UNAVAILABLE'):
         await source.cancel('group',request,issuer='risk')
     source.dispatches.expire_not_started.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_runner_no_effect_proof_retires_an_unexpired_confirmed_open():
+    source, command, _, _ = service(expired=False)
+    target = ExecutionTarget(broker='IBKR', environment='PAPER', account_id='account',
+        profile_id='paper', expected_generation=3)
+    command.order_group.execution_target = target
+    command.order_group.reservation_id = None
+    command.payload_hash = 'b' * 64
+    source.repository.details.return_value = {'resource_version': 5}
+    source.cancels.request = AsyncMock()
+    failure = OptionDomainError('ENTRY_QUOTE_UNAVAILABLE', 'The quote expired at the send gate.')
+
+    await source._expire_recovered_dispatch(command, OptionDispatchNoEffect('No send', 'f' * 64),
+        opening_refusal=failure)
+
+    source.cancels.request.assert_awaited_once_with('group', OptionCancelRequest(context=target,
+        command_id='retire-'+command.payload_hash, expected_version=5, reason=failure.code),
+        issuer='options', details=None, preflight_rejected=True, entry_preflight=None, no_effect_snapshot_hash='f' * 64)
+    source.dispatches.expire_not_started.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('case', ['exact', 'changed', 'acknowledged', 'missing'])
+async def test_local_retirement_rechecks_the_durable_runner_proof_under_the_group_lock(monkeypatch, case):
+    from src.orders import options_cancel, options_unsent
+
+    @asynccontextmanager
+    async def sessions():
+        yield object()
+
+    target = ExecutionTarget(broker='IBKR', environment='PAPER', account_id='account',
+        profile_id='paper', expected_generation=3)
+    original = N(payload_hash='a' * 64, order_group=N(guardian_epoch=1, action='OPEN', reservation_id=None))
+    request = OptionCancelRequest(context=target, command_id='retire-exact', expected_version=5, reason='QUOTE_EXPIRED')
+    state = dict(request={}, resource_version=5, status='SUBMISSION_UNKNOWN', admission_phase='AUTHORIZED')
+    attempt = dict(phase='UNKNOWN', command_hash=original.payload_hash, request_payload='{}', native_payload='{}',
+        prepared_native_payload=None, prepared_native_hash=None, no_effect_proof='{}', no_effect_hash='b' * 64,
+        receipt_payload=None, created_at=datetime.now(timezone.utc).replace(tzinfo=None))
+    proof_hash = native_no_effect_snapshot_hash(attempt)
+    if case == 'changed':
+        attempt['no_effect_hash'] = 'c' * 64
+    if case == 'acknowledged':
+        attempt['receipt_payload'] = '{}'
+    if case == 'missing':
+        attempt = None
+
+    monkeypatch.setattr(options_cancel.OptionOrderGroupCommand, 'model_validate', lambda _body: original)
+    monkeypatch.setattr(options_cancel, 'lock_account', AsyncMock())
+    monkeypatch.setattr(options_cancel, 'row', AsyncMock(side_effect=[None, state, None, attempt]))
+    cancel = AsyncMock()
+    monkeypatch.setattr(options_unsent, 'cancel_unsent', cancel)
+    repository = options_cancel.OptionCancelRepository(sessions)
+    if case == 'exact':
+        accepted = await repository.request('group', request, issuer='options', details=None,
+            preflight_rejected=True, no_effect_snapshot_hash=proof_hash)
+        assert accepted.resource_version == 6 and cancel.await_args.kwargs['proved_unsent'] is True
+    else:
+        with pytest.raises(OptionDomainError, match='ORDER_MAY_HAVE_BEEN_SENT'):
+            await repository.request('group', request, issuer='options', details=None,
+                preflight_rejected=True, no_effect_snapshot_hash=proof_hash)
+        cancel.assert_not_awaited()
