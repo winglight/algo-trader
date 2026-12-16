@@ -426,7 +426,8 @@ async def test_entry_cooldown_uses_final_close_fill_and_survives_configuration_c
     repo.db.execute("CREATE TABLE orders (id INT, command_id TEXT, status TEXT, filled_quantity REAL,"
                     "adapter_id TEXT, account TEXT, position_effect TEXT)")
     repo.db.execute("CREATE TABLE order_fills (order_id INT, quantity REAL)")
-    for operation, task, state in (("older", "task", "started"), ("current", "task", "pending"),
+    for operation, task, state in (("older", "task", "started"), ("rejected", "task", "started"),
+                                   ("current", "task", "pending"),
                                    ("other", "another-task", "pending")):
         receipt = json.dumps({"_provenance": {
             "automation": {"taskId": task, "revision": 5}, "executionAccount": scope,
@@ -434,6 +435,7 @@ async def test_entry_cooldown_uses_final_close_fill_and_survives_configuration_c
         repo.db.execute("INSERT INTO strategy_copilot_plan_executions VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                         (operation, "owner", operation, "plan", "", "{}", 0, 0, None, state, receipt, 0))
     repo.db.execute("INSERT INTO orders VALUES (2858,'copilot-plan:older','Filled',2,'ibkr_paper','fixture','OPEN')")
+    repo.db.execute("INSERT INTO orders VALUES (2857,'copilot-plan:rejected','Rejected',0,'ibkr_paper',NULL,'OPEN')")
     request = AsyncMock()
     orders = SimpleNamespace(_request=request)
 
@@ -488,6 +490,11 @@ async def test_entry_cooldown_uses_final_close_fill_and_survives_configuration_c
         with pytest.raises(HTTPException) as changed:
             await check(5)
         assert changed.value.detail["code"] == gate.LIFECYCLE_UNAVAILABLE
+        set_fills([opening, partial, final])
+        repo.db.execute("UPDATE orders SET account=NULL WHERE id=2858")
+        with pytest.raises(HTTPException) as missing_account:
+            await check(5)
+        assert missing_account.value.detail["code"] == gate.LIFECYCLE_UNAVAILABLE
     finally:
         repo.db.close()
 

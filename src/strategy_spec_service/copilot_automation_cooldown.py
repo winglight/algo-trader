@@ -20,11 +20,11 @@ async def require_entry_ready(repository, orders, row, config, *, exclude_operat
     """Use an exact account and task across all saved configuration revisions."""
     scope = json.loads(row["binding_json"])
     now = datetime.now(UTC)
-    prior = await repository.fetch_all(f"""SELECT e.operation_id, o.status, o.filled_quantity,
+    prior = await repository.fetch_all(f"""SELECT e.operation_id, o.status, o.filled_quantity, o.account,
         EXISTS(SELECT 1 FROM order_fills f WHERE f.order_id=o.id AND f.quantity>0) AS has_fill
         FROM {JOURNAL} e LEFT JOIN orders o
           ON o.command_id=CONCAT('copilot-plan:',e.operation_id)
-         AND o.adapter_id=? AND o.account=? AND o.position_effect='OPEN'
+         AND o.adapter_id=? AND (o.account=? OR o.account IS NULL) AND o.position_effect='OPEN'
         WHERE e.owner=? AND e.state IN ('pending','started') AND e.operation_id<>? AND e.created_at<=?
           AND JSON_UNQUOTE(JSON_EXTRACT(e.receipt_json,'$._provenance.automation.taskId'))=?
           AND JSON_UNQUOTE(JSON_EXTRACT(e.receipt_json,'$._provenance.executionAccount.accountId'))=?
@@ -33,10 +33,15 @@ async def require_entry_ready(repository, orders, row, config, *, exclude_operat
          scope["accountId"], scope["environment"]))
     if any(entry["status"] not in TERMINAL_ENTRY for entry in prior):
         raise reject(PREVIOUS_ENTRY_WORKING)
-    filled_owners = {"copilot-plan:" + entry["operation_id"] for entry in prior
-                     if entry["status"] == "Filled" or entry["has_fill"] or (entry["filled_quantity"] or 0) > 0}
-    if not filled_owners:
+    filled = [entry for entry in prior
+              if entry["status"] == "Filled" or entry["has_fill"] or (entry["filled_quantity"] or 0) > 0]
+    if not filled:
         return
+    # Pre-broker rejections can have no account on the Orders row. An actual
+    # execution must still carry the same account as the task's durable receipt.
+    if any(entry["account"] != scope["nativeAccount"] for entry in filled):
+        raise reject(LIFECYCLE_UNAVAILABLE, 503)
+    filled_owners = {"copilot-plan:" + entry["operation_id"] for entry in filled}
 
     # Read committed executions before admitting a new entry. A cached report can
     # still be rebuilding when the last exit fill arrives.
