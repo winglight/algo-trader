@@ -132,6 +132,37 @@ async def test_update_fields_retry_success(repository, mock_session):
 
 
 @pytest.mark.asyncio
+async def test_new_committed_fill_wakes_ownership_without_status_events(repository, monkeypatch):
+    fill = OrderFillRecord(
+        order_id=101,
+        adapter_id="ibkr_paper",
+        adapter_execution_id="exec-opening",
+        fill_time=datetime(2026, 6, 9, 2, 24, 42, tzinfo=timezone.utc),
+        quantity=1.0,
+        price=29480.25,
+    )
+    stored = {
+        "id": 9, "order_id": fill.order_id, "adapter_id": fill.adapter_id,
+        "adapter_execution_id": fill.adapter_execution_id, "fill_time": fill.fill_time,
+        "quantity": fill.quantity, "price": fill.price,
+    }
+    repository.daily_metrics_cache = Mock()
+    monkeypatch.setattr(repository, "_get_fill_table_columns",
+                        AsyncMock(return_value=set(OrderFillRecord._COLUMN_MAP.values())))
+    duplicate = Exception("Duplicate entry for key adapter_execution_id")
+    execute = AsyncMock(side_effect=[None, duplicate, RuntimeError("write failed")])
+    monkeypatch.setattr(repository, "execute", execute)
+    monkeypatch.setattr(repository, "fetch_one", AsyncMock(return_value=stored))
+
+    assert (await repository.insert_fill(fill))[1] is True
+    assert (await repository.insert_fill(fill))[1] is False
+    with pytest.raises(RuntimeError, match="write failed"):
+        await repository.insert_fill(fill)
+
+    repository.daily_metrics_cache.notify.assert_called_once_with(set())
+
+
+@pytest.mark.asyncio
 async def test_insert_fill_merges_late_commission_on_duplicate_exec_id():
     class _Repository(OrderRepository):
         def __init__(self):
@@ -171,6 +202,7 @@ async def test_insert_fill_merges_late_commission_on_duplicate_exec_id():
             return dict(self.row)
 
     repository = _Repository()
+    repository.daily_metrics_cache = Mock()
     fill = OrderFillRecord(
         adapter_id="ibkr_paper",
         order_id=101,
@@ -192,6 +224,7 @@ async def test_insert_fill_merges_late_commission_on_duplicate_exec_id():
     assert stored.commission == 0.62
     assert stored.realized_pnl == 1.25
     assert stored.currency == "USD"
+    repository.daily_metrics_cache.notify.assert_called_once_with(set())
 
 
 @pytest.mark.asyncio
