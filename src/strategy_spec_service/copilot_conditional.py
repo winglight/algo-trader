@@ -581,7 +581,8 @@ async def consume_current_price(service, operation, identity, quote):
             return
         current = _receipt(row)
         plan = current["conditionalPlan"]
-        if (current["status"] != "waiting_price" or not current.get("_provenance", {}).get("automation")
+        automation = current.get("_provenance", {}).get("automation")
+        if (current["status"] != "waiting_price" or not automation
                 or plan_identity(plan) != identity or not accepts_current_price(plan, quote.price)):
             return
         update = expire(current, _now())
@@ -589,8 +590,13 @@ async def consume_current_price(service, operation, identity, quote):
             await persist(repository, update)
         else:
             from .copilot_conditional_handoff import attempt
-            update = dict(current, setupConfirmed=True, revision=current["revision"] + 1)
-            update = await attempt(service, update, quote, _now, persist, conditional_rollout_enabled)
+            # Different retained plans from one task must not race the final
+            # order-history check before either entry is visible to Orders.
+            async with locked(repository, "entry:" + automation["taskId"], require=False) as task_acquired:
+                if not task_acquired:
+                    return
+                update = dict(current, setupConfirmed=True, revision=current["revision"] + 1)
+                update = await attempt(service, update, quote, _now, persist, conditional_rollout_enabled)
     await notify(service, update)
 
 

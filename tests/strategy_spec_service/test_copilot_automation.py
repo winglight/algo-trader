@@ -367,7 +367,7 @@ def test_automation_arms_without_requesting_a_quote_or_checking_old_setup_histor
 
     now = datetime(2026, 12, 10, 20, 10, 5, tzinfo=UTC)
     monkeypatch.setattr(copilot_automation, 'datetime', SimpleNamespace(now=lambda _: now))
-    binding = {'accountId': 'paper'}
+    binding = {'accountId': 'paper', 'nativeAccount': 'fixture', 'environment': 'PAPER', 'adapterId': 'ibkr_paper'}
     contract = {'conId': 42, 'localSymbol': 'MNQZ6'}
     evidence = dict(symbol='MNQ', timeframe='5m', side='sell', trigger='close_break_retest',
                     entryPrice='26054.75', stopLossPrice='26079.25', takeProfitPrices=['25996.75'])
@@ -376,8 +376,10 @@ def test_automation_arms_without_requesting_a_quote_or_checking_old_setup_histor
     insert = AsyncMock()
     market = AsyncMock()
     monitor = SimpleNamespace(update=Mock())
-    service = SimpleNamespace(repository=SimpleNamespace(session_factory=None, fetch_one=fetch, execute=insert),
-        _copilot_conditional_rollout=True, _ensure_market_data_client=market, copilot_current_prices=monitor)
+    service = SimpleNamespace(repository=SimpleNamespace(session_factory=None, fetch_one=fetch, execute=insert,
+                                                        fetch_all=AsyncMock(return_value=[])),
+        _copilot_conditional_rollout=True, _ensure_market_data_client=market, copilot_current_prices=monitor,
+        _orders_client=SimpleNamespace(_request=AsyncMock()))
     engine = Automation(service, None)
     row = dict(id='task', owner='owner', revision=5, principal='fixture', enabled=True, binding_json=json.dumps(binding))
     engine.row = AsyncMock(return_value=row)
@@ -396,6 +398,7 @@ def test_automation_arms_without_requesting_a_quote_or_checking_old_setup_histor
         assert receipt['conditionalPlan']['stopLossPrice'] == evidence['stopLossPrice']
         monitor.update.assert_called_once_with(receipt)
         market.assert_not_awaited()
+        service._orders_client._request.assert_not_awaited()
 
         fetch.return_value = {'operation_id': operation}
         assert await engine.arm(row, {'owner': 'owner'}, config(autoExecute=True), contract, turn, result, now, end,
@@ -403,6 +406,90 @@ def test_automation_arms_without_requesting_a_quote_or_checking_old_setup_histor
         insert.assert_awaited_once()
 
     asyncio.run(run())
+
+
+@pytest.mark.asyncio
+async def test_entry_cooldown_uses_final_close_fill_and_survives_configuration_changes(monkeypatch):
+    import hashlib
+    from fastapi import HTTPException
+    from ati_shared_sdk.common.accounting.performance import PerformanceLedger
+    from src.strategy_spec_service import copilot_automation_cooldown as gate
+    from tests.strategy_spec_service.test_copilot_conditional_api import Repository
+
+    closed = datetime(2026, 12, 16, 14, 52, 16, tzinfo=UTC)
+    clock = SimpleNamespace(now=lambda _: closed + timedelta(minutes=3, seconds=4))
+    monkeypatch.setattr(gate, "datetime", clock)
+    scope = dict(accountId="paper", nativeAccount="fixture", adapterId="ibkr_paper", environment="PAPER")
+    row = dict(id="task", owner="owner", revision=6, binding_json=json.dumps(scope))
+    repo = Repository()
+    repo.db.create_function("CONCAT", 2, lambda a, b: a + b)
+    repo.db.execute("CREATE TABLE orders (id INT, command_id TEXT, status TEXT, filled_quantity REAL,"
+                    "adapter_id TEXT, account TEXT, position_effect TEXT)")
+    repo.db.execute("CREATE TABLE order_fills (order_id INT, quantity REAL)")
+    for operation, task, state in (("older", "task", "started"), ("current", "task", "pending"),
+                                   ("other", "another-task", "pending")):
+        receipt = json.dumps({"_provenance": {
+            "automation": {"taskId": task, "revision": 5}, "executionAccount": scope,
+        }})
+        repo.db.execute("INSERT INTO strategy_copilot_plan_executions VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (operation, "owner", operation, "plan", "", "{}", 0, 0, None, state, receipt, 0))
+    repo.db.execute("INSERT INTO orders VALUES (2858,'copilot-plan:older','Filled',2,'ibkr_paper','fixture','OPEN')")
+    request = AsyncMock()
+    orders = SimpleNamespace(_request=request)
+
+    def fill(identifier, at, side, effect, quantity):
+        return dict(adapter_execution_id=f"fill-{identifier}", order_id=str(identifier), adapter_id="ibkr_paper",
+                    account="fixture", contract_fingerprint="conid:42", symbol="MNQ", sec_type="FUT",
+                    fill_time=at.isoformat(), quantity=quantity, price=26206.75, commission=0, currency="USD",
+                    commission_currency="USD", price_multiplier=2, side=side, position_effect=effect,
+                    metrics_owner_id="copilot-plan:older",
+                    entry_order_links=[{"order_id": "2858", "quantity": quantity}] if effect == "CLOSE" else [])
+
+    opening = fill(2858, closed-timedelta(hours=1), "SELL", "OPEN", 2)
+    partial = fill(2859, closed-timedelta(minutes=8), "BUY", "CLOSE", 1)
+    final = fill(2860, closed, "BUY", "CLOSE", 1)
+
+    def set_fills(fills):
+        request.return_value = {
+            **PerformanceLedger(fills).to_read_model(),
+            "accountScope": {"adapterId": "ibkr_paper", "environment": "PAPER",
+                             "fingerprint": hashlib.sha256(b"fixture").hexdigest()},
+        }
+
+    async def check(minutes):
+        await gate.require_entry_ready(repo, orders, row, config(cooldownMinutes=minutes), exclude_operation="current")
+
+    try:
+        with pytest.raises(HTTPException) as working:
+            await gate.require_entry_ready(repo, orders, row, config())
+        assert working.value.detail["code"] == gate.PREVIOUS_ENTRY_WORKING
+        request.assert_not_awaited()
+
+        set_fills([opening, partial])
+        with pytest.raises(HTTPException) as open_position:
+            await check(5)
+        assert open_position.value.detail["code"] == gate.PREVIOUS_POSITION_OPEN
+
+        set_fills([opening, partial, final])
+        with pytest.raises(HTTPException) as cooling:
+            await check(5)
+        assert cooling.value.detail == {
+            "code": gate.COOLDOWN, "cooldownUntil": (closed + timedelta(minutes=5)).timestamp(),
+        }
+        assert request.await_args.kwargs["params"]["as_of"] == clock.now(UTC).isoformat()
+
+        clock.now = lambda _: closed + timedelta(minutes=5)
+        await check(5)
+        with pytest.raises(HTTPException) as longer:
+            await check(10)
+        assert longer.value.detail["cooldownUntil"] == (closed + timedelta(minutes=10)).timestamp()
+
+        request.return_value["accountScope"]["environment"] = "LIVE"
+        with pytest.raises(HTTPException) as changed:
+            await check(5)
+        assert changed.value.detail["code"] == gate.LIFECYCLE_UNAVAILABLE
+    finally:
+        repo.db.close()
 
 
 def test_one_compact_inference_returns_typed_watches():
@@ -671,9 +758,14 @@ def test_task_save_enable_update_and_readback_through_http(monkeypatch):
     app.include_router(api.router)
     with TestClient(app) as client:
         url = "/spec/copilot/automation/tasks"
-        draft = client.post(url, params={"accountId": "paper"}, json=dict(revision=0, config=config().model_dump()))
+        legacy_config = config().model_dump(exclude={"cooldownMinutes"})
+        draft = client.post(url, params={"accountId": "paper"}, json=dict(revision=0, config=legacy_config))
         assert draft.status_code == 200 and not draft.json()["enabled"], draft.text
         item = draft.json()
+        assert item["config"]["cooldownMinutes"] == 5
+        repo.db.execute("UPDATE copilot_trading_tasks SET config_json=? WHERE id=?",
+                        (json.dumps(legacy_config), item["id"]))
+        assert client.get(url).json()["items"][0]["config"]["cooldownMinutes"] == 5
         location = f"{url}/{item['id']}"
         on = client.post(location + "/toggle", json=dict(revision=1, enabled=True))
         assert on.status_code == 200 and on.json()["enabled"], on.text
@@ -683,10 +775,11 @@ def test_task_save_enable_update_and_readback_through_http(monkeypatch):
         assert conflict.status_code == 409
         update = client.put(location, params={"accountId": "paper"},
                             json=dict(revision=2, enabled=True,
-                                      config=config(start="07:30", end="17:00").model_dump()))
+                                      config=config(start="07:30", end="17:00", cooldownMinutes=10).model_dump()))
         assert update.status_code == 200 and update.json()["revision"] == 3, update.text
         readback = client.get(url).json()["items"][0]
         assert readback["config"]["start"] == "07:30" and readback["config"]["end"] == "17:00"
+        assert readback["config"]["cooldownMinutes"] == 10
         assert readback["enabled"] and readback["status"] == "waiting_session"
         assert client.delete(location, params={"revision": 2}).status_code == 409
         assert client.delete(location, params={"revision": 3}).status_code == 204

@@ -15,23 +15,29 @@ from tests.strategy_spec_service.test_copilot_conditional_api import Repository
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("side", "quote", "kind", "entry", "stop", "target", "fill", "filled_stop"), [
-    ("buy", 26315.75, "market", 26316, 26300, 26350, None, None),
-    ("buy", 26316, "market", 26316, 26300, 26350, None, None),
-    ("buy", 26316.25, "limit", 26316, 26300, 26350, 26315.50, 26299.50),
-    ("sell", 26316.25, "market", 26316, 26394.25, 26156.50, 26321.50, 26399.75),
-    ("sell", 26316, "market", 26316, 26394.25, 26156.50, None, None),
-    ("sell", 26315.75, "limit", 26316, 26394.25, 26156.50, None, None),
-    ("buy", 26368.75, "market", 26402.50, 26337.25, 26536, 26370.50, 26305.25),
+@pytest.mark.parametrize(("side", "quote", "kind", "entry", "stop", "target", "fill", "filled_stop", "cooling"), [
+    ("buy", 26315.75, "market", 26316, 26300, 26350, None, None, False),
+    ("buy", 26316, "market", 26316, 26300, 26350, None, None, False),
+    ("buy", 26316.25, "limit", 26316, 26300, 26350, 26315.50, 26299.50, False),
+    ("sell", 26316.25, "market", 26316, 26394.25, 26156.50, 26321.50, 26399.75, False),
+    ("sell", 26316, "market", 26316, 26394.25, 26156.50, None, None, False),
+    ("sell", 26315.75, "limit", 26316, 26394.25, 26156.50, None, None, False),
+    ("buy", 26368.75, "market", 26402.50, 26337.25, 26536, 26370.50, 26305.25, False),
+    ("sell", 26316, "market", 26316, 26394.25, 26156.50, None, None, True),
 ])
 async def test_price_push_chooses_order_once_after_a_gap(side, quote, kind, entry, stop, target,
-                                                        fill, filled_stop, monkeypatch):
+                                                        fill, filled_stop, cooling, monkeypatch):
     now = datetime(2026, 12, 11, 20, 50, 16, tzinfo=UTC)
     monkeypatch.setattr(copilot_conditional, "_now", lambda: now)
     repository = Repository()
     order_client = SimpleNamespace(submit_order_intent=AsyncMock())
     risk_client = SimpleNamespace(evaluate_order=AsyncMock(return_value=SimpleNamespace(permitted=True)))
     authorization = AsyncMock()
+    cooldown_until = now.timestamp() + 120
+    if cooling:
+        error = copilot_conditional.reject("COPILOT_AUTOMATION_ENTRY_COOLDOWN")
+        error.detail["cooldownUntil"] = cooldown_until
+        authorization.side_effect = error
     service = SimpleNamespace(repository=repository, _copilot_conditional_rollout=True,
         _orders_client=order_client, _risk_client=risk_client,
         copilot_automation=SimpleNamespace(authorize_entry=authorization))
@@ -109,10 +115,17 @@ async def test_price_push_chooses_order_once_after_a_gap(side, quote, kind, entr
         with pytest.raises(asyncio.CancelledError):
             await monitor.listen(None)
         listener.assert_awaited_once_with("ati.market.price.latest-*")
-        order_client.submit_order_intent.assert_awaited_once()
         authorization.assert_awaited_once()
         row = await copilot_conditional.read_row(repository, "price-plan")
         result = json.loads(row["receipt_json"])
+        if cooling:
+            order_client.submit_order_intent.assert_not_awaited()
+            assert row["state"] == "conditional" and result["status"] == "invalidated"
+            assert result["reason"] == "COPILOT_AUTOMATION_ENTRY_COOLDOWN"
+            assert result["cooldownUntil"] == cooldown_until
+            assert not repository.locks
+            return
+        order_client.submit_order_intent.assert_awaited_once()
         assert result["status"] == "submitted"
         assert result["releasePriceSource"] == "market_data_latest_price"
         assert result["orderType"] == kind

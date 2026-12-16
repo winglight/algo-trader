@@ -2,10 +2,12 @@
 from datetime import timedelta
 from types import SimpleNamespace
 
+from fastapi import HTTPException
 from ati_shared_sdk.common.copilot.contracts import canonical
 from ati_shared_sdk.common.pricing_defaults import resolve_min_price_increment
 from src.copilot_entry_protection import apply_fill_protection
 
+from .copilot_automation_cooldown import ENTRY_BLOCKS
 from .copilot_conditional_state import POST_CLOSE_PRICE_SOURCES, amount, latest_price_release, release_price
 from .copilot_current_price import CurrentPrice, favorable_entry_price
 from .copilot_direct import evaluate, order_snapshot, prepare_native_intent, submit_native_intent
@@ -141,9 +143,14 @@ async def attempt(service, confirmed, observation, clock, persist, rollout_enabl
             return stopped
         if provenance.get("automation"):
             try:
-                await automation.authorize_entry(provenance, plan)
-            except Exception:
-                stopped = {**confirmed, "status": "invalidated", "reason": "COPILOT_TASK_AUTHORIZATION_CHANGED"}
+                await automation.authorize_entry(provenance, plan, operation=operation)
+            except Exception as error:
+                detail = error.detail if isinstance(error, HTTPException) and isinstance(error.detail, dict) else {}
+                code = detail.get("code")
+                stopped = {**confirmed, "status": "invalidated",
+                           "reason": code if code in ENTRY_BLOCKS else "COPILOT_TASK_AUTHORIZATION_CHANGED"}
+                if "cooldownUntil" in detail:
+                    stopped["cooldownUntil"] = detail["cooldownUntil"]
                 await repo.execute("""UPDATE strategy_copilot_plan_executions SET state='conditional',receipt_json=?
                     WHERE operation_id=? AND state='pending' AND receipt_json=?""",
                     (canonical(stopped), operation, payload))

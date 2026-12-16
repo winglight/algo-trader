@@ -24,6 +24,7 @@ class TaskConfig(BaseModel):
     start: str | None = Field(default=None, pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
     end: str | None = Field(default=None, pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
     interval: int = Field(ge=1, le=240)
+    cooldownMinutes: int = Field(default=5, ge=1, le=240, strict=True)
     mode: Literal["scheduled", "event", "hybrid"]
     prompt: str = Field(min_length=1, max_length=6000)
     autoExecute: bool = False

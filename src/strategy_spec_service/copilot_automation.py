@@ -18,6 +18,7 @@ from src.broker_session_calendar import BrokerSessionCalendar
 from src.copilot_conditional_events import RUN_CHANGED, automation_run_identity
 from src.copilot_repository import CopilotRepository
 from .copilot_automation_contract import REVIEW_GRACE, TASKS, TaskConfig, first_review, schedule, windows
+from .copilot_automation_cooldown import COOLDOWN, require_entry_ready
 from .copilot_conditional import (
     JOURNAL, MAX_FINAL_EVENT_AGE, locked, notify, read_row, read_source, reject,
 )
@@ -26,7 +27,7 @@ from .copilot_current_price import CURRENT_PRICE_AGE
 from .copilot_plans import SCHEMA, conditional_rollout_enabled, operation_id, owned_plan
 
 LOGGER = logging.getLogger(__name__)
-TASK_STATUS_FIELDS = ("status", "nextAt", "decision", "planState", "planExpiresAt")
+TASK_STATUS_FIELDS = ("status", "nextAt", "decision", "planState", "planExpiresAt", "cooldownUntil")
 MONITOR_BLOCKS_ANALYSIS = ACTIVE | {"outcome_unknown"}
 
 
@@ -142,7 +143,8 @@ class Automation:
             existing = await self.row(task_id)
             if existing:
                 if (existing["owner"] != owner or existing["deleted_at"] is not None or existing["revision"] != 1
-                        or existing["binding_json"] != canonical(current) or existing["config_json"] != config_json
+                        or existing["binding_json"] != canonical(current)
+                        or TaskConfig.model_validate_json(existing["config_json"]) != config
                         or bool(existing["enabled"]) != payload.enabled):
                     raise reject("COPILOT_TASK_REVISION_CHANGED")
                 return public_task(existing)
@@ -230,6 +232,11 @@ class Automation:
         state = receipt.get("status")
         plan = receipt.get("conditionalPlan")
         blocking = not state or state in MONITOR_BLOCKS_ANALYSIS
+        if not blocking and receipt.get("reason") == COOLDOWN and receipt.get("cooldownUntil", 0) > datetime.now(UTC).timestamp():
+            runtime.update(status="cooling_down", cooldownUntil=receipt["cooldownUntil"],
+                           planState=state, planExpiresAt=None, nextAt=None, watches=[])
+            await self.update(row, runtime)
+            return True
         if runtime.get("turn") and (blocking or (
             runtime.get("planState") in MONITOR_BLOCKS_ANALYSIS and runtime.get("lastStart", 0) >= receipt["armedAt"]
         )):
@@ -362,6 +369,10 @@ class Automation:
         runtime["windowEnd"] = end.timestamp()
         await self.sync_market_subscriptions(row, config, runtime, now)
         now = datetime.now(UTC)
+        if config.autoExecute and runtime.get("cooldownUntil", 0) > now.timestamp():
+            await self.update(row, runtime)
+            return
+        runtime.pop("cooldownUntil", None)
         if await self.pause_analysis_for_monitor(row, runtime):
             return
         turn_id = runtime.get("turn")
@@ -410,6 +421,11 @@ class Automation:
                         detail = exc.detail if isinstance(exc, HTTPException) else {}
                         runtime["reason"] = detail.get("code", "COPILOT_PLAN_NOT_ARMED") if isinstance(detail, dict) else "COPILOT_PLAN_NOT_ARMED"
                         await self.record_plan_error(row, turn["id"], runtime["reason"])
+                        if runtime["reason"] == COOLDOWN:
+                            runtime.update(status="cooling_down", cooldownUntil=detail["cooldownUntil"],
+                                           nextAt=None, watches=[])
+                            await self.update(row, runtime)
+                            return
                         operation = None
                     if operation:
                         if operation not in runtime.get("operations", []):
@@ -553,6 +569,7 @@ class Automation:
         account = json.loads(row["binding_json"])
         if await self.account() != account:
             raise reject("COPILOT_ACCOUNT_CHANGED")
+        await require_entry_ready(self.repo, self.trader._orders_client, row, config)
         evidence, provenance = await owned_plan(self.repo, identity["owner"], turn["id"], plan_id)
         if evidence["symbol"] != config.symbol or evidence["timeframe"] != config.timeframe:
             raise reject("COPILOT_PLAN_SCOPE_CHANGED")
@@ -594,7 +611,7 @@ class Automation:
         await notify(self.trader, receipt)
         return operation
 
-    async def authorize_entry(self, provenance, plan):
+    async def authorize_entry(self, provenance, plan, *, operation):
         reference = provenance["automation"]
         row = await self.row(reference["taskId"])
         if not row or not row["enabled"] or row["revision"] != reference["revision"]:
@@ -610,6 +627,7 @@ class Automation:
         if (contract.get("conId"), contract.get("localSymbol")) != (
                 plan["contract"]["id"], plan["contract"]["localSymbol"]):
             raise reject("COPILOT_ACCOUNT_OR_CONTRACT_CHANGED")
+        await require_entry_ready(self.repo, self.trader._orders_client, row, config, exclude_operation=operation)
 
     async def cleanup(self, row, runtime, now):
         operations = set(runtime.get("operations", []))
@@ -667,6 +685,6 @@ def public_task(row):
     if not enabled or runtime.get("status") in (None, "paused"):
         runtime["status"] = "waiting_session" if enabled else "paused"
     return dict(id=row["id"], revision=row["revision"], enabled=enabled,
-                config=json.loads(row["config_json"]), accountId=binding["accountId"],
+                config=TaskConfig.model_validate_json(row["config_json"]).model_dump(), accountId=binding["accountId"],
                 environment=binding["environment"],
                 **{key: runtime.get(key) for key in (*TASK_STATUS_FIELDS, "reason", "watches")})
