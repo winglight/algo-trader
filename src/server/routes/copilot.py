@@ -1,7 +1,7 @@
 """Optional Copilot proxy on the existing authenticated backend origin."""
 import logging
 import os
-from asyncio import timeout
+from asyncio import sleep, timeout
 from datetime import datetime,timezone
 from time import perf_counter
 from urllib.parse import quote
@@ -16,6 +16,8 @@ from ati_shared_sdk.shared.service_config import ServiceConfigResolver
 router=APIRouter(tags=['copilot'])
 LOGGER = logging.getLogger(__name__)
 _STREAM_RECOVERY_STATUSES = {502, 503, 504}
+_STREAM_CONNECT_FAILURES = (httpx.ConnectError, httpx.ConnectTimeout, httpx.RemoteProtocolError)
+_STREAM_STARTUP_RETRY_DELAY_SECONDS = 0.35
 
 
 def enabled():
@@ -64,6 +66,8 @@ async def proxy(path:str,request:Request,user=Depends(get_current_user)):
     for key in ('accept','content-type','last-event-id'):
         if value:=request.headers.get(key):
             headers[key]=value
+    if request_id := getattr(request.state, "request_id", None):
+        headers["X-Request-ID"] = str(request_id)
     content=bytearray()
     try:
         async for chunk in request.stream():
@@ -90,18 +94,35 @@ async def proxy(path:str,request:Request,user=Depends(get_current_user)):
             await client.aclose()
             raise
 
+    async def open_fresh_stream():
+        fresh = (await resolver.resolve(force=True)).base_url
+        if not fresh:
+            raise ServiceDiscoveryError("No Copilot endpoint after refresh")
+        return await open_upstream(fresh)
+
     async def reopen_stream():
         async with timeout(3):
-            fresh = (await resolver.resolve(force=True)).base_url
-            if not fresh:
-                raise ServiceDiscoveryError("No Copilot endpoint after refresh")
-            return await open_upstream(fresh)
+            try:
+                client, response = await open_fresh_stream()
+            except (ServiceDiscoveryError, *_STREAM_CONNECT_FAILURES):
+                # A registry refresh can still see an instance between stopping
+                # and becoming ready. Allow one delayed attempt in the same budget.
+                pass
+            else:
+                if response.status_code not in _STREAM_RECOVERY_STATUSES:
+                    return client, response
+                try:
+                    await response.aclose()
+                finally:
+                    await client.aclose()
+            await sleep(_STREAM_STARTUP_RETRY_DELAY_SECONDS)
+            return await open_fresh_stream()
 
     sending = perf_counter()
     try:
         try:
             client, response = await open_upstream(base)
-        except (httpx.ConnectError, httpx.RemoteProtocolError) as exc:
+        except _STREAM_CONNECT_FAILURES as exc:
             if not streaming:
                 raise
             LOGGER.warning("Retrying Copilot event stream after upstream %s", type(exc).__name__)

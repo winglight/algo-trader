@@ -146,6 +146,49 @@ def test_event_stream_refreshes_stale_endpoint_once_with_original_cursor(monkeyp
     assert [call.kwargs for call in resolver.await_args_list] == [{}, {"force": True}]
 
 
+@pytest.mark.parametrize("recovers", [True, False])
+def test_event_stream_retries_two_connect_failures_within_one_budget(monkeypatch, recovers):
+    app = fixture_app(monkeypatch)
+    resolver = AsyncMock(return_value=SimpleNamespace(base_url="http://copilot.invalid"))
+    app.state.copilot_service_resolver = SimpleNamespace(resolve=resolver)
+    delay = AsyncMock()
+    monkeypatch.setattr(copilot, "sleep", delay)
+    user = scope_for(app, "GET", "/")["state"]["user"]
+    app.dependency_overrides[get_current_user] = lambda: user
+
+    @app.middleware("http")
+    async def authenticate(request, call_next):
+        request.state.user = user
+        request.state.request_id = "fixture-trace"
+        return await call_next(request)
+
+    class Events(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"id: 8\ndata: {}\n\n"
+
+    opened = []
+
+    def native(request):
+        opened.append(request)
+        assert request.headers["last-event-id"] == "7"
+        assert request.headers["x-request-id"] == "fixture-trace"
+        if len(opened) < 3 or not recovers:
+            raise httpx.ConnectError("fixture service starting")
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Events())
+
+    app.state.copilot_transport = httpx.MockTransport(native)
+    with TestClient(app) as client:
+        response = client.get("/copilot/sessions/fixture/events", headers={"Last-Event-ID": "7"})
+    assert len(opened) == 3
+    assert [call.kwargs for call in resolver.await_args_list] == [{}, {"force": True}, {"force": True}]
+    delay.assert_awaited_once_with(copilot._STREAM_STARTUP_RETRY_DELAY_SECONDS)
+    if recovers:
+        assert response.status_code == 200 and response.text == "id: 8\ndata: {}\n\n"
+    else:
+        assert response.status_code == 503
+        assert response.json() == {"detail": {"code": "COPILOT_UNAVAILABLE"}}
+
+
 @pytest.mark.parametrize("failure", [asyncio.CancelledError, RuntimeError])
 def test_interrupted_outbound_send_closes_client_without_replaying(monkeypatch, failure):
     app = fixture_app(monkeypatch)
