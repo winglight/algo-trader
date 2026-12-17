@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 import pytest
 from ati_shared_sdk.common.history_requirements import HistoryRequirement
-from ati_shared_sdk.common.market_data.api import MarketDataRangeResponse
+from ati_shared_sdk.common.market_data.api import MarketDataRangeResponse, MarketDataServiceResponseError
 from src.strategy_spec_service.combination_history import CachedReportHistoryProvider
 from src.strategy_spec_service.combination_refresh import ReportInputsUnavailable
 from src.strategy_spec_service.combination_calendar import CashSession
@@ -57,6 +57,38 @@ async def test_end_labelled_rows_normalize_once_and_missing_cache_can_schedule_b
     again = await prepare(provider)
     assert again.manifest == history.manifest
     assert history.manifest['rawContentHash'] != history.manifest['normalizedContentHash']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('missing_bar', [False, True])
+async def test_verified_provider_outage_uses_only_complete_cached_bars(missing_bar):
+    rows = bars()
+    if missing_bar:
+        rows.pop(20)
+    provider, client = setup(rows)
+    client.fetch_verified_historical = AsyncMock(
+        side_effect=MarketDataServiceResponseError(503, 'Historical provider range incomplete'))
+    if missing_bar:
+        with pytest.raises(ReportInputsUnavailable, match='REPORT_HISTORY_UNAVAILABLE') as failure:
+            await prepare(provider)
+        assert str(failure.value.__cause__) == 'REPORT_SCORED_BARS_INCOMPLETE'
+    else:
+        history = await prepare(provider)
+        assert len(history.bars) == 74
+        assert history.manifest['source'] == 'market-data/shared-cache'
+        assert history.manifest['request']['verifiedProviderRange'] is False
+        assert history.manifest['request']['scheduleBackfill'] is False
+    assert client.fetch_historical.await_args.kwargs == {
+        **client.fetch_verified_historical.await_args.kwargs, 'schedule_backfill': False}
+
+
+@pytest.mark.asyncio
+async def test_verified_provider_access_refusal_does_not_switch_source():
+    provider, client = setup()
+    client.fetch_verified_historical = AsyncMock(side_effect=MarketDataServiceResponseError(403, 'Forbidden'))
+    with pytest.raises(ReportInputsUnavailable, match='REPORT_HISTORY_UNAVAILABLE'):
+        await prepare(provider)
+    client.fetch_historical.assert_not_awaited()
 
 
 @pytest.mark.parametrize('mutation,code', [

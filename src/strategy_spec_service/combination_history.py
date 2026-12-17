@@ -14,6 +14,7 @@ import math
 from typing import Any, Mapping
 
 from ati_shared_sdk.common.history_requirements import HistoryCoveragePlanner, HistoryRequirement
+from ati_shared_sdk.common.market_data.api import MarketDataServiceError, MarketDataServiceResponseError
 from ati_shared_sdk.common.workflow_timeframes import normalize_workflow_timeframe_token, require_fixed_bar_timeframe_seconds
 from .combination_calendar import CashEquityCalendar
 from .combination_jobs import input_digest
@@ -35,7 +36,7 @@ def _utc(value):
     return value.astimezone(timezone.utc)
 
 
-def _validate_rows(payload, *, symbol, timeframe, interval, selected_at, session, requirement, request_start, sessions, require_contiguous_context=False, rth_context_only=False):
+def _validate_rows(payload, *, symbol, timeframe, interval, selected_at, session, requirement, request_start, sessions, require_contiguous_context=False, rth_context_only=False, schedule_backfill=True):
     if (payload.symbol != symbol or normalize_workflow_timeframe_token(payload.timeframe) != timeframe
             or payload.count != len(payload.items)):
         raise ReportInputsUnavailable('REPORT_HISTORY_IDENTITY_MISMATCH')
@@ -123,7 +124,7 @@ def _validate_rows(payload, *, symbol, timeframe, interval, selected_at, session
     manifest = {'schemaVersion': 'report-history-content.v1',
                 'source': 'market-data/verified-provider' if source_proven else 'market-data/shared-cache',
                 'sourceIdentity': {'symbol': symbol, 'timeframe': timeframe},
-                'request': {'start': request_start.isoformat(), 'end': close.isoformat(), 'scheduleBackfill': not source_proven, 'verifiedProviderRange': source_proven},
+                'request': {'start': request_start.isoformat(), 'end': close.isoformat(), 'scheduleBackfill': schedule_backfill and not source_proven, 'verifiedProviderRange': source_proven},
                 'normalizationVersion': 'explicit-interval-start.v1', 'closureEvidence': sorted(closures),
                 'sourceSessionPolicy': 'cash-RTH-context-only' if rth_context_only else 'preserve-returned-causal-context',
                 'sourceCoverage': proof if source_proven else None,
@@ -167,13 +168,22 @@ class CachedReportHistoryProvider:
         if anchor - start > timedelta(days=366):
             raise ReportInputsUnavailable('REPORT_HISTORY_REQUIREMENT_TOO_LARGE')
         start -= timedelta(seconds=start.timestamp() % seconds)
+        verified = getattr(self.client, "fetch_verified_historical", None)
+        query = dict(symbol=symbol, timeframe=timeframe, start=start, end=close)
+        provider_failure = None
         try:
-            verified = getattr(self.client, "fetch_verified_historical", None)
             if callable(verified):
-                payload = await verified(symbol=symbol, timeframe=timeframe, start=start, end=close)
+                try:
+                    payload = await verified(**query)
+                except MarketDataServiceError as exc:
+                    if isinstance(exc, MarketDataServiceResponseError) and exc.status_code < 500:
+                        raise
+                    provider_failure = exc
+                    # A broker may retire the symbol after we cached its bars.
+                    # This read cannot start another request to the same broker.
+                    payload = await self.client.fetch_historical(**query, schedule_backfill=False)
             else:
-                payload = await self.client.fetch_historical(symbol=symbol, timeframe=timeframe,
-                    start=start, end=close, schedule_backfill=True)
+                payload = await self.client.fetch_historical(**query, schedule_backfill=True)
         except Exception as exc:
             raise ReportInputsUnavailable('REPORT_HISTORY_UNAVAILABLE') from exc
         sessions = []
@@ -181,7 +191,13 @@ class CachedReportHistoryProvider:
         while day <= selected_at.date():
             sessions.append(await self.calendar.session(day))
             day += timedelta(days=1)
-        return await asyncio.to_thread(_validate_rows, payload, symbol=symbol, timeframe=timeframe,
-            interval=timedelta(seconds=seconds), selected_at=selected_at, session=session,
-            requirement=requirement, request_start=start, sessions=tuple(sessions),
-            require_contiguous_context=require_contiguous_context, rth_context_only=rth_context_only)
+        try:
+            return await asyncio.to_thread(_validate_rows, payload, symbol=symbol, timeframe=timeframe,
+                interval=timedelta(seconds=seconds), selected_at=selected_at, session=session,
+                requirement=requirement, request_start=start, sessions=tuple(sessions),
+                require_contiguous_context=require_contiguous_context, rth_context_only=rth_context_only,
+                schedule_backfill=not callable(verified))
+        except ReportInputsUnavailable as exc:
+            if provider_failure is not None:
+                raise ReportInputsUnavailable('REPORT_HISTORY_UNAVAILABLE') from exc
+            raise
