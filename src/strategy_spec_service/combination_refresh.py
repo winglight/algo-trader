@@ -858,7 +858,8 @@ class CombinationRefreshService:
             with suppress(LostReportLease):
                 await self.jobs.fail(job, reason=exc.code, retryable=not exc.code.startswith("SCAN_") and exc.code not in {
                     "REPORT_SCAN_ARCHIVE_UNAVAILABLE", "REPORT_SCREENER_REVISION_CHANGED",
-                    "REPORT_SOURCE_UNAVAILABLE", "REPORT_REPLAY_UNSUPPORTED", "REPORT_CANCELLED", "REPORT_ENGINE_CHANGED"},
+                    "REPORT_SOURCE_UNAVAILABLE", "REPORT_REPLAY_UNSUPPORTED", "REPORT_CANCELLED", "REPORT_ENGINE_CHANGED",
+                    "REPORT_INSTRUMENT_REFERENCE_UNRESOLVED"},
                     retry_on_timer=exc.code in _TRANSIENT_INPUT_ERRORS)
         except ValueError as exc:
             code = str(exc)

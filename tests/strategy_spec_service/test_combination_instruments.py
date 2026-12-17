@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from ati_shared_sdk.common.broker.errors import BrokerConnectionError, BrokerError
 from src.strategy_spec_service.combination_instruments import CURRENT_REFERENCE, ReplayInstrumentReferences
 from src.strategy_spec_service.combination_refresh import ReportInputsUnavailable
 from src.strategy_spec_service.combination_reports import CombinationReports
@@ -37,6 +38,18 @@ async def test_real_broker_response_is_timestamped_and_shared_only_within_calcul
 async def test_missing_or_wrong_identity_never_becomes_a_reference(detail):
     refs = ReplayInstrumentReferences(SimpleNamespace(request_contract_details=AsyncMock(return_value=detail)))
     with pytest.raises(ReportInputsUnavailable, match='REFERENCE_INVALID'):
+        await refs.resolve(contract=CONTRACT, instrument_id='conid:1', reference_request='intent')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('error', 'code'), [
+    (BrokerError('No unique contract', code='broker_contract_qualification_unresolved'),
+     'REPORT_INSTRUMENT_REFERENCE_UNRESOLVED'),
+    (BrokerConnectionError('Temporarily disconnected'), 'REPORT_INSTRUMENT_REFERENCE_UNAVAILABLE'),
+])
+async def test_broker_identity_refusal_is_distinct_from_transport_unavailability(error, code):
+    refs = ReplayInstrumentReferences(SimpleNamespace(request_contract_details=AsyncMock(side_effect=error)))
+    with pytest.raises(ReportInputsUnavailable, match=code):
         await refs.resolve(contract=CONTRACT, instrument_id='conid:1', reference_request='intent')
 
 

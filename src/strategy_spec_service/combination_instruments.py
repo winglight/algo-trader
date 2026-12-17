@@ -6,6 +6,8 @@ from datetime import datetime, timezone
 import json
 import math
 
+from ati_shared_sdk.common.broker.errors import BrokerError
+
 HISTORICAL_ONLY = "historical-only"
 CURRENT_REFERENCE = "verified-current-fallback"
 
@@ -58,6 +60,10 @@ class ReplayInstrumentReferences:
             if key not in self._cache:
                 try:
                     details = await self.broker.request_contract_details(dict(contract))
+                except BrokerError as exc:
+                    code = ("REPORT_INSTRUMENT_REFERENCE_UNRESOLVED" if exc.code == "broker_contract_qualification_unresolved"
+                            else "REPORT_INSTRUMENT_REFERENCE_UNAVAILABLE")
+                    raise ReportInputsUnavailable(code) from exc
                 except Exception as exc:
                     raise ReportInputsUnavailable("REPORT_INSTRUMENT_REFERENCE_UNAVAILABLE") from exc
                 observed = self.clock()

@@ -280,15 +280,17 @@ async def test_failed_source_resume_remains_pending_until_database_recovery():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('code,timed', [('REPORT_HISTORY_UNAVAILABLE', True),
-    ('REPORT_SCREENERS_UNAVAILABLE', True), ('REPORT_CONTRACT_SPEC_MISSING', False)])
-async def test_worker_only_transport_failures_get_timed_input_retry(code, timed):
+@pytest.mark.parametrize('code,timed,retryable', [('REPORT_HISTORY_UNAVAILABLE', True, True),
+    ('REPORT_SCREENERS_UNAVAILABLE', True, True), ('REPORT_CONTRACT_SPEC_MISSING', False, True),
+    ('REPORT_INSTRUMENT_REFERENCE_UNRESOLVED', False, False)])
+async def test_worker_only_transport_failures_get_timed_input_retry(code, timed, retryable):
     from src.strategy_spec_service.combination_refresh import ReportInputsUnavailable
     value, _, _ = await service()
     value.prepare_day = AsyncMock(side_effect=ReportInputsUnavailable(code))
     await value.run_claimed({'job_id': 'j', 'combo_id': 'c', 'session_date': DAY,
                             'lease_token': 'lease', 'input_hash': 'pending'})
     assert value.jobs.fail.await_args.kwargs['retry_on_timer'] is timed
+    assert value.jobs.fail.await_args.kwargs['retryable'] is retryable
     value.jobs.complete.assert_not_called()
 
 
