@@ -325,6 +325,7 @@ class DailyMetricsCache:
         try:
             while True:
                 wake.clear()
+                cycle_day = day_bounds(self.clock())
                 try:
                     if needs_refresh:
                         await self.refresh()
@@ -346,7 +347,14 @@ class DailyMetricsCache:
                     LOGGER.exception("SPEC daily snapshot refresh unavailable")
                 # Only cheap binding metadata is checked on a deadline: pub/sub can lose
                 # a rebind during transport reconnection. Never poll/replay executions.
-                timeout = min(metadata_interval, max(0.01, (day_bounds(self.clock())[1] - self.clock()).total_seconds()))
+                now = self.clock()
+                current_day = day_bounds(now)
+                if current_day != cycle_day:
+                    # A refresh or publication can cross midnight before the
+                    # worker starts waiting for the next boundary.
+                    needs_refresh = True
+                    continue
+                timeout = min(metadata_interval, max(0.01, (current_day[1] - now).total_seconds()))
                 try:
                     await asyncio.wait_for(wake.wait(), timeout=timeout)
                     needs_refresh = True

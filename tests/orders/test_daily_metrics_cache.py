@@ -395,6 +395,30 @@ def test_worker_coalesces_events_and_checks_only_metadata_while_idle(monkeypatch
     asyncio.run(run())
 
 
+def test_worker_rebuilds_immediately_when_publication_crosses_midnight(monkeypatch):
+    async def run():
+        cache, state = fixture(monkeypatch)
+        published = []
+
+        async def publish(ids):
+            published.append(set(ids))
+            if len(published) == 1:
+                state.now = day_bounds(state.now)[1]
+                state.pnl = 0
+
+        task = asyncio.create_task(cache.run(publish=publish, metadata_interval=30))
+        try:
+            await eventually(lambda: len(published) == 2)
+            start, end = day_bounds(state.now)
+            assert (await cache.read([7], start_at=start, end_at=end))[0]['daily_pnl'] == 0
+            assert state.reads == 2
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(run())
+
+
 def test_publish_retry_retains_zero_owner_without_replaying_ledger(monkeypatch):
     async def run():
         cache, state = fixture(monkeypatch)
