@@ -17,7 +17,9 @@ from ati_shared_sdk.common.session_risk import session_calendar
 from src.broker_session_calendar import BrokerSessionCalendar
 from src.copilot_conditional_events import RUN_CHANGED, automation_run_identity
 from src.copilot_repository import CopilotRepository
-from .copilot_automation_contract import REVIEW_GRACE, TASKS, TaskConfig, first_review, schedule, windows
+from .copilot_automation_contract import (
+    INITIAL_STOP_TOO_WIDE, REVIEW_GRACE, TASKS, TaskConfig, first_review, initial_stop_exceeds_limit, schedule, windows,
+)
 from .copilot_automation_cooldown import COOLDOWN, require_entry_ready
 from .copilot_conditional import (
     JOURNAL, MAX_FINAL_EVENT_AGE, locked, notify, read_row, read_source, reject,
@@ -573,6 +575,8 @@ class Automation:
         evidence, provenance = await owned_plan(self.repo, identity["owner"], turn["id"], plan_id)
         if evidence["symbol"] != config.symbol or evidence["timeframe"] != config.timeframe:
             raise reject("COPILOT_PLAN_SCOPE_CHANGED")
+        if initial_stop_exceeds_limit(evidence["entryPrice"], evidence["stopLossPrice"], config.maxInitialStopPoints):
+            raise reject(INITIAL_STOP_TOO_WIDE)
         snapshot = await self.turns.context(identity["owner"], turn["id"])
         for part in snapshot.get("parts", []):
             if part.get("kind") not in {"market.price", "market.bars", "market.current_bar"}:
@@ -588,6 +592,7 @@ class Automation:
                     trigger=evidence["trigger"], breakoutPrice=evidence["entryPrice"],
                     stopLossPrice=evidence["stopLossPrice"], takeProfitPrice=evidence["takeProfitPrices"][0],
                     priceEvidence="market_data_latest_price", quantity=config.quantity, trailStop=config.trailStop,
+                    maxInitialStopPoints=config.maxInitialStopPoints,
                     contract=dict(id=contract["conId"], localSymbol=contract["localSymbol"]))
         if (plan["side"] == "sell" and plan["trigger"] != "immediate"
                 and evidence.get("atr") and evidence.get("minimumRewardRisk")):
@@ -623,6 +628,8 @@ class Automation:
         config = TaskConfig.model_validate_json(row["config_json"])
         if not config.autoExecute or scope != json.loads(row["binding_json"]):
             raise reject("COPILOT_TASK_AUTHORIZATION_CHANGED")
+        if initial_stop_exceeds_limit(plan["breakoutPrice"], plan["stopLossPrice"], config.maxInitialStopPoints):
+            raise reject(INITIAL_STOP_TOO_WIDE)
         contract = json.loads(row["runtime_json"]).get("contract", {})
         if (contract.get("conId"), contract.get("localSymbol")) != (
                 plan["contract"]["id"], plan["contract"]["localSymbol"]):

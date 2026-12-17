@@ -570,7 +570,7 @@ async def restore_manual_price_watches(service):
 
 
 async def consume_current_price(service, operation, identity, quote):
-    from .copilot_current_price import accepts_current_price, plan_identity
+    from .copilot_current_price import confirms_entry, plan_identity
 
     repository = service.repository
     async with locked(repository, operation, require=False) as acquired:
@@ -583,7 +583,7 @@ async def consume_current_price(service, operation, identity, quote):
         plan = current["conditionalPlan"]
         automation = current.get("_provenance", {}).get("automation")
         if (current["status"] != "waiting_price" or not automation
-                or plan_identity(plan) != identity or not accepts_current_price(plan, quote.price)):
+                or plan_identity(plan) != identity):
             return
         update = expire(current, _now())
         if update is not current:
@@ -593,10 +593,13 @@ async def consume_current_price(service, operation, identity, quote):
             # Different retained plans from one task must not race the final
             # order-history check before either entry is visible to Orders.
             async with locked(repository, "entry:" + automation["taskId"], require=False) as task_acquired:
-                if not task_acquired:
+                if not task_acquired or not confirms_entry(plan, quote, now=_now(), armed_at=current["armedAt"]):
                     return
+                monitor = getattr(service, "copilot_current_prices", None)
+                execution_quote = monitor.execution_quote(identity, quote) if monitor else quote
                 update = dict(current, setupConfirmed=True, revision=current["revision"] + 1)
-                update = await attempt(service, update, quote, _now, persist, conditional_rollout_enabled)
+                update = await attempt(service, update, quote, _now, persist, conditional_rollout_enabled,
+                                       execution_quote=execution_quote)
     await notify(service, update)
 
 

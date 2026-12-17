@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from fastapi import HTTPException
 
 from src.copilot_service.automatic_analysis import analyze
 from src.copilot_service.conditional_advice import POLICY, atr_protection
@@ -363,7 +364,8 @@ def test_confirmed_short_accepts_the_better_price_while_it_is_still_below_the_tr
 
 
 @pytest.mark.parametrize("trail_stop", [True, False])
-def test_automation_arms_without_requesting_a_quote_or_checking_old_setup_history(monkeypatch, trail_stop):
+@pytest.mark.parametrize("max_points", [24.25, 24.5])
+def test_automation_arms_without_requesting_a_quote_or_checking_old_setup_history(monkeypatch, trail_stop, max_points):
     from src.strategy_spec_service import copilot_automation
 
     now = datetime(2026, 12, 10, 20, 10, 5, tzinfo=UTC)
@@ -391,7 +393,14 @@ def test_automation_arms_without_requesting_a_quote_or_checking_old_setup_histor
 
     async def run():
         end = now + timedelta(hours=1)
-        task_config = config(autoExecute=True, trailStop=trail_stop)
+        task_config = config(autoExecute=True, trailStop=trail_stop, maxInitialStopPoints=max_points)
+        if max_points < 24.5:
+            with pytest.raises(HTTPException) as refused:
+                await engine.arm(row, {'owner': 'owner'}, task_config, contract, turn, result, now, end, {})
+            assert refused.value.detail == {"code": "COPILOT_AUTOMATION_INITIAL_STOP_TOO_WIDE"}
+            insert.assert_not_awaited()
+            monitor.update.assert_not_called()
+            return
         operation = await engine.arm(row, {'owner': 'owner'}, task_config, contract, turn, result, now, end,
                                      {'setups': [[42, 'sell', '26054.75']]})
         receipt = json.loads(insert.await_args.args[1][-2])
@@ -399,6 +408,7 @@ def test_automation_arms_without_requesting_a_quote_or_checking_old_setup_histor
         assert receipt['conditionalPlan']['breakoutPrice'] == evidence['entryPrice']
         assert receipt['conditionalPlan']['stopLossPrice'] == evidence['stopLossPrice']
         assert receipt['conditionalPlan']['trailStop'] is trail_stop
+        assert receipt['conditionalPlan']['maxInitialStopPoints'] == max_points
         monitor.update.assert_called_once_with(receipt)
         market.assert_not_awaited()
         service._orders_client._request.assert_not_awaited()
@@ -582,8 +592,9 @@ def test_mnq_dec_11_review_derives_protection_from_closed_bars(price, source, mo
     assert Decimal(plan['atr']).quantize(Decimal('.01')) == Decimal('51.10')
     assert plan['entryPrice'] == '26054.75' and plan['entryPriceBoundary'] == '26053.75'
     assert plan['stopLossPrice'] == '26156' and plan['takeProfitPrices'] == ['25849.25']
-    assert '订阅最新价不低于入场价 26054.75' in result['answer']
-    assert '否则在 26054.75 挂限价卖出单' in result['answer']
+    assert '订阅最新价严格低于触发价 26054.75' in result['answer']
+    assert '确认突破后，若下单时最新价不低于 26054.75，提交市价卖出单' in result['answer']
+    assert '否则在 26054.75 提交限价卖出单' in result['answer']
 
     row = dict(session_id='fixture', feature='chat', input_json='{"_minimumRewardRisk":"2"}',
                result_json=json.dumps(dict(result, contextHash='frozen')), payload_json=json.dumps(context))
@@ -768,7 +779,7 @@ def test_task_save_enable_update_and_readback_through_http(monkeypatch):
     app.include_router(api.router)
     with TestClient(app) as client:
         url = "/spec/copilot/automation/tasks"
-        legacy_config = config().model_dump(exclude={"cooldownMinutes", "trailStop"})
+        legacy_config = config().model_dump(exclude={"cooldownMinutes", "trailStop", "maxInitialStopPoints"})
         draft = client.post(url, params={"accountId": "paper"}, json=dict(revision=0, config=legacy_config))
         assert draft.status_code == 200 and not draft.json()["enabled"], draft.text
         item = draft.json()
@@ -778,6 +789,7 @@ def test_task_save_enable_update_and_readback_through_http(monkeypatch):
                         (json.dumps(legacy_config), item["id"]))
         restored = client.get(url).json()["items"][0]["config"]
         assert restored["cooldownMinutes"] == 5 and restored["trailStop"] is True
+        assert restored["maxInitialStopPoints"] == 100
         location = f"{url}/{item['id']}"
         on = client.post(location + "/toggle", json=dict(revision=1, enabled=True))
         assert on.status_code == 200 and on.json()["enabled"], on.text
@@ -785,15 +797,21 @@ def test_task_save_enable_update_and_readback_through_http(monkeypatch):
         conflict = client.put(location, params={"accountId": "paper"},
                               json=dict(revision=1, config=config().model_dump()))
         assert conflict.status_code == 409
+        for invalid_limit in (0, -1, "65.25", True):
+            invalid = client.put(location, params={"accountId": "paper"},
+                                 json=dict(revision=2, enabled=True,
+                                           config={**legacy_config, "maxInitialStopPoints": invalid_limit}))
+            assert invalid.status_code == 422
         update = client.put(location, params={"accountId": "paper"},
                             json=dict(revision=2, enabled=True,
                                       config=config(start="07:30", end="17:00", cooldownMinutes=10,
-                                                    trailStop=False).model_dump()))
+                                                    trailStop=False, maxInitialStopPoints=65.25).model_dump()))
         assert update.status_code == 200 and update.json()["revision"] == 3, update.text
         readback = client.get(url).json()["items"][0]
         assert readback["config"]["start"] == "07:30" and readback["config"]["end"] == "17:00"
         assert readback["config"]["cooldownMinutes"] == 10
         assert readback["config"]["trailStop"] is False
+        assert readback["config"]["maxInitialStopPoints"] == 65.25
         assert readback["enabled"] and readback["status"] == "waiting_session"
         assert client.delete(location, params={"revision": 2}).status_code == 409
         assert client.delete(location, params={"revision": 3}).status_code == 204

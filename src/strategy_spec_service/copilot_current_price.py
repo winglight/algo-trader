@@ -22,10 +22,13 @@ def favorable_entry_price(side, price, entry):
     return price <= entry if side == "buy" else price >= entry
 
 
-def accepts_current_price(plan, price):
-    return plan["trigger"] != "immediate" or favorable_entry_price(
-        plan["side"], price, amount(plan["breakoutPrice"]),
-    )
+def confirms_entry(plan, quote, *, now, armed_at):
+    if quote.time.timestamp() < armed_at or not quote.is_current(now, CURRENT_PRICE_AGE):
+        return False
+    side, trigger = plan["side"], amount(plan["breakoutPrice"])
+    if plan["trigger"] == "immediate":
+        return favorable_entry_price(side, quote.price, trigger)
+    return quote.price > trigger if side == "buy" else quote.price < trigger
 
 
 class CurrentPriceMonitor:
@@ -80,11 +83,17 @@ class CurrentPriceMonitor:
     def is_current(self, price):
         return price.is_current(self.clock(), CURRENT_PRICE_AGE)
 
+    def execution_quote(self, identity, confirming_quote):
+        latest = self.latest.get(identity)
+        if latest and latest.time >= confirming_quote.time and self.is_current(latest):
+            return latest
+        return confirming_quote
+
     def consider(self, identity, receipt, price):
         operation = receipt["operationId"]
-        if (operation not in self.inflight and self.is_current(price)
-                and self.clock().timestamp() < receipt["expiresAt"]
-                and accepts_current_price(receipt["conditionalPlan"], price.price)):
+        now = self.clock()
+        if (operation not in self.inflight and now.timestamp() < receipt["expiresAt"]
+                and confirms_entry(receipt["conditionalPlan"], price, now=now, armed_at=receipt["armedAt"])):
             self.inflight[operation] = asyncio.create_task(self.dispatch(operation, identity, price))
 
     async def dispatch(self, operation, identity, price):

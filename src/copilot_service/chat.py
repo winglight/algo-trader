@@ -326,16 +326,17 @@ def validate_answer(result, context, *, user='', now=None, minimum_reward_risk=M
         cn = any('\u4e00' <= char <= '\u9fff' for char in user)
         if automated:
             level = plan['entryPrice']
-            direction = ('不高于' if plan['side'] == 'buy' else '不低于') if cn else (
-                'at or below' if plan['side'] == 'buy' else 'at or above')
+            buy = plan['side'] == 'buy'
             side = ('买入' if plan['side'] == 'buy' else '卖出') if cn else (
                 'buy' if plan['side'] == 'buy' else 'sell')
             result['answer'] = (
-                f'启用自动执行时，订阅最新价{direction}入场价 {level} 时提交市价{side}单，否则在 {level} 挂限价{side}单。'
-                '止损和止盈用于入场后的保护。'
-                if cn else f'With automatic execution enabled, a subscribed price {direction} the entry of {level} '
-                f'triggers a market {side}. Otherwise, the system places a limit {side} at {level}. '
-                'The stop and target protect the position after entry.')
+                f'启用自动执行时，先等订阅最新价{"严格高于" if buy else "严格低于"}触发价 {level}。'
+                f'确认突破后，若下单时最新价{"不高于" if buy else "不低于"} {level}，提交市价{side}单，'
+                f'否则在 {level} 提交限价{side}单。'
+                if cn else f'With automatic execution enabled, the latest subscribed price must first move '
+                f'strictly {"above" if buy else "below"} the trigger at {level}. Once confirmed, '
+                f'the system submits a market {side} if the latest price is at or {"below" if buy else "above"} '
+                f'{level}, or a limit {side} at {level} otherwise.')
         else:
             direction = ('上方' if plan['side'] == 'buy' else '下方') if cn else ('above' if plan['side'] == 'buy' else 'below')
             result['answer'] = (

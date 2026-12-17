@@ -1,9 +1,13 @@
 """Persisted Copilot task configuration and exchange-aligned scheduling."""
 from datetime import UTC, datetime, time, timedelta
+from decimal import Decimal
 from typing import Literal, NamedTuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+DEFAULT_MAX_INITIAL_STOP_POINTS = 100
+INITIAL_STOP_TOO_WIDE = "COPILOT_AUTOMATION_INITIAL_STOP_TOO_WIDE"
 
 TASKS = """CREATE TABLE IF NOT EXISTS copilot_trading_tasks (
     id CHAR(32) PRIMARY KEY, owner CHAR(64) NOT NULL, principal VARCHAR(255) NOT NULL,
@@ -29,6 +33,7 @@ class TaskConfig(BaseModel):
     prompt: str = Field(min_length=1, max_length=6000)
     autoExecute: bool = False
     trailStop: bool = True
+    maxInitialStopPoints: float = Field(default=DEFAULT_MAX_INITIAL_STOP_POINTS, gt=0, allow_inf_nan=False, strict=True)
     quantity: int = Field(default=1, ge=1, le=100)
 
     @model_validator(mode="after")
@@ -42,6 +47,10 @@ class TaskConfig(BaseModel):
         if self.autoExecute and self.timeframe != "5m":
             raise ValueError("Automatic execution currently requires 5m")
         return self
+
+
+def initial_stop_exceeds_limit(entry, stop, limit):
+    return abs(Decimal(str(entry)) - Decimal(str(stop))) > Decimal(str(limit))
 
 
 class TaskWrite(BaseModel):

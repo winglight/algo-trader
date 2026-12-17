@@ -16,20 +16,25 @@ from tests.strategy_spec_service.test_copilot_conditional_api import Repository
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("side", "quote", "kind", "entry", "stop", "target", "fill",
-                          "filled_stop", "cooling", "trail_stop", "trigger"), [
-    ("buy", 26315.75, "market", 26316, 26300, 26350, None, None, False, None, "close_break_retest"),
-    ("buy", 26316, "market", 26316, 26300, 26350, None, None, False, None, "close_break_retest"),
-    ("buy", 26316.25, "limit", 26316, 26300, 26350, 26315.50, 26299.50, False, None, "close_break_retest"),
-    ("sell", 26316.25, "market", 26316, 26394.25, 26156.50, 26321.50, 26399.75, False, True, "close_break_retest"),
-    ("sell", 26316, "market", 26316, 26394.25, 26156.50, None, None, False, None, "close_break_retest"),
-    ("sell", 26315.75, "limit", 26316, 26394.25, 26156.50, None, None, False, None, "close_break_retest"),
-    ("buy", 26368.75, "market", 26402.50, 26337.25, 26536, 26370.50, 26305.25, False, False, "close_break_retest"),
-    ("buy", 26368.75, "market", 26402.50, 26337.25, 26536, 26370.50, 26305.25, False, True, "close_break_retest"),
-    ("buy", 26316, "limit", 26316, 26300, 26350, 26315.50, 26299.50, False, True, "immediate"),
-    ("sell", 26316, "market", 26316, 26394.25, 26156.50, None, None, True, None, "close_break_retest"),
+                          "filled_stop", "cooling", "trail_stop", "trigger", "max_points", "blocked"), [
+    ("buy", 26315.75, "market", 26316, 26300, 26350, None, None, False, None, "close_break", None, False),
+    ("buy", 26316, "market", 26316, 26300, 26350, None, None, False, None, "close_break", None, False),
+    ("buy", 26316.25, "limit", 26316, 26300, 26350, 26315.50, 26299.50, False, None, "close_break", None, False),
+    ("sell", 26316.25, "market", 26316, 26394.25, 26156.50, 26321.50, 26399.75, False, True, "close_break", None, False),
+    ("sell", 26316, "market", 26316, 26394.25, 26156.50, None, None, False, None, "close_break", None, False),
+    ("sell", 26315.75, "limit", 26316, 26394.25, 26156.50, None, None, False, None, "close_break", None, False),
+    ("buy", 26368.75, "market", 26402.50, 26337.25, 26536, 26370.50, 26305.25, False, False, "close_break_retest", 65.25, False),
+    ("buy", 26368.75, "market", 26402.50, 26337.25, 26536, 26370.50, 26305.25, False, True, "close_break", 65.25, False),
+    ("buy", 26368.875, "market", 26402.50, 26337.25, 26536, None, None, False, True, "close_break", 65.25, True),
+    ("buy", 26316, "limit", 26316, 26300, 26350, 26315.50, 26299.50, False, True, "immediate", 16, False),
+    ("buy", 26316, "limit", 26316, 26300, 26350, None, None, False, False, "immediate", 15.75, True),
+    ("sell", 26316, "market", 26316, 26394.25, 26156.50, None, None, True, None, "close_break", None, False),
+    ("sell", 26258.25, "market", 26233.50, 26393.50, 25910.50, None, None, False, True, "close_break", None, True),
+    ("sell", 26258.25, "market", 26233.50, 26393.50, 25910.50, None, None, False, True, "close_break", 160, False),
 ])
 async def test_price_push_chooses_order_once_after_a_gap(side, quote, kind, entry, stop, target,
-                                                        fill, filled_stop, cooling, trail_stop, trigger, monkeypatch):
+                                                        fill, filled_stop, cooling, trail_stop, trigger,
+                                                        max_points, blocked, monkeypatch):
     now = datetime(2026, 12, 11, 20, 50, 16, tzinfo=UTC)
     monkeypatch.setattr(copilot_conditional, "_now", lambda: now)
     repository = Repository()
@@ -57,6 +62,8 @@ async def test_price_push_chooses_order_once_after_a_gap(side, quote, kind, entr
             contract={"id":815824267, "localSymbol":"MNQZ6"}, priceEvidence="touch_review_market"))
     if trail_stop is not None:
         receipt["conditionalPlan"]["trailStop"] = trail_stop
+    if max_points is not None:
+        receipt["conditionalPlan"]["maxInitialStopPoints"] = max_points
     repository.db.execute("INSERT INTO strategy_copilot_plan_executions VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
         ("price-plan", "owner", "turn", "plan", "", "{}", receipt["armedAt"], receipt["expiresAt"], None,
          "conditional", json.dumps(receipt), receipt["armedAt"]))
@@ -99,22 +106,37 @@ async def test_price_push_chooses_order_once_after_a_gap(side, quote, kind, entr
         def payload(price, **overrides):
             return dict(dict(symbol="MNQ", contract_id=815824267, sec_type="FUT", local_symbol="MNQZ6",
                 status="ok", delivery_kind="PUSH", timestamp=now.isoformat(), observed_at=now.isoformat(),
-                price_source="bar_close_5s", price=price), **overrides)
+                price_source="last", price=price), **overrides)
+
+        buy = side == "buy"
+        breakout = trigger != "immediate"
+        confirming_quote = entry + (0.25 if buy else -0.25) if breakout else quote
 
         async def messages(_channel):
-            yield payload(quote, contract_id=99, local_symbol="MNQH7")
-            yield payload(quote, delivery_kind="READ")
-            yield payload(quote, heartbeat=True)
-            yield payload(quote, timestamp=(now-timedelta(seconds=30)).isoformat())
+            yield payload(confirming_quote, contract_id=99, local_symbol="MNQH7")
+            yield payload(confirming_quote, delivery_kind="READ")
+            yield payload(confirming_quote, heartbeat=True)
+            yield payload(confirming_quote, timestamp=(now-timedelta(seconds=30)).isoformat())
+            yield payload(confirming_quote, timestamp=(now-timedelta(seconds=1)).isoformat())  # Before arming.
             order_client.submit_order_intent.assert_not_awaited()
             now_at_gap = now + timedelta(minutes=1)
-            yield payload(quote, timestamp=now_at_gap.isoformat())  # Timestamp ahead of the current clock.
+            yield payload(confirming_quote, timestamp=now_at_gap.isoformat())  # Timestamp ahead of the current clock.
             order_client.submit_order_intent.assert_not_awaited()
             advance_clock()
-            yield payload(quote)
+            if breakout:
+                premature = entry + (-0.25 if buy else 0.25)
+                yield payload(premature)
+                yield payload(entry)
+                assert not monitor.inflight
+                # The repository consumer independently guards the trigger too.
+                await copilot_conditional.consume_current_price(service, "price-plan", ("MNQ", 815824267, "MNQZ6"),
+                    copilot_current_price.CurrentPrice(now, Decimal(str(premature))))
+                risk_client.evaluate_order.assert_not_awaited()
+            yield payload(confirming_quote)
+            # A newer quote can improve the order type only after confirmation.
             yield payload(quote)
             await asyncio.gather(*tuple(monitor.inflight.values()))
-            yield payload(26316)  # A working limit already covers the plan when price reaches entry.
+            yield payload(confirming_quote)  # No duplicate order after later ticks.
             raise asyncio.CancelledError
 
         def advance_clock():
@@ -129,9 +151,16 @@ async def test_price_push_chooses_order_once_after_a_gap(side, quote, kind, entr
         with pytest.raises(asyncio.CancelledError):
             await monitor.listen(None)
         listener.assert_awaited_once_with("ati.market.price.latest-*")
-        authorization.assert_awaited_once()
         row = await copilot_conditional.read_row(repository, "price-plan")
         result = json.loads(row["receipt_json"])
+        if blocked:
+            risk_client.evaluate_order.assert_not_awaited()
+            authorization.assert_not_awaited()
+            order_client.submit_order_intent.assert_not_awaited()
+            assert row["state"] == "conditional" and result["status"] == "invalidated"
+            assert result["reason"] == "COPILOT_AUTOMATION_INITIAL_STOP_TOO_WIDE"
+            return
+        authorization.assert_awaited_once()
         if cooling:
             order_client.submit_order_intent.assert_not_awaited()
             assert row["state"] == "conditional" and result["status"] == "invalidated"
@@ -144,6 +173,9 @@ async def test_price_push_chooses_order_once_after_a_gap(side, quote, kind, entr
         assert result["releasePriceSource"] == "market_data_latest_price"
         assert result["orderType"] == kind
         assert Decimal(result["observedMarketPrice"]) == Decimal(quote)
+        if breakout:
+            assert Decimal(result["breakoutConfirmedPrice"]) == Decimal(confirming_quote)
+            assert Decimal(result["conditionalPlan"]["breakoutPrice"]) == Decimal(entry)
         assert result.get("eeMode") == ("trail_stop" if trail_stop else None)
         if fill is not None:
             assert Decimal(result["entryPrice"]) == Decimal(fill)

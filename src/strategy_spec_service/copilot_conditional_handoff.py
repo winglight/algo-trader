@@ -7,6 +7,9 @@ from ati_shared_sdk.common.copilot.contracts import canonical
 from ati_shared_sdk.common.pricing_defaults import resolve_min_price_increment
 from src.copilot_entry_protection import apply_fill_protection
 
+from .copilot_automation_contract import (
+    DEFAULT_MAX_INITIAL_STOP_POINTS, INITIAL_STOP_TOO_WIDE, initial_stop_exceeds_limit,
+)
 from .copilot_automation_cooldown import ENTRY_BLOCKS
 from .copilot_conditional_state import POST_CLOSE_PRICE_SOURCES, amount, latest_price_release, release_price
 from .copilot_current_price import CurrentPrice, favorable_entry_price
@@ -14,13 +17,13 @@ from .copilot_direct import evaluate, order_snapshot, prepare_native_intent, sub
 from .copilot_order_protection import build, restore
 
 
-async def attempt(service, confirmed, observation, clock, persist, rollout_enabled):
+async def attempt(service, confirmed, observation, clock, persist, rollout_enabled, *, execution_quote=None):
     """Called under the existing same-operation lock, with no broker lookup."""
     repo = service.repository
     plan = confirmed["conditionalPlan"]
     latest = isinstance(observation, CurrentPrice)
     current = latest and confirmed["status"] == "waiting_price"
-    price = observation.price if latest else observation.close
+    price = (execution_quote or observation).price if latest else observation.close
 
     def recheck_manual_price():
         if latest:
@@ -48,9 +51,13 @@ async def attempt(service, confirmed, observation, clock, persist, rollout_enabl
     reason, entry = (None, amount(plan["breakoutPrice"])) if current else recheck_manual_price()
     if reason:
         return await invalidated(reason)
-    market = current and plan["trigger"] != "immediate" and favorable_entry_price(plan["side"], price, entry)
+    breakout = current and plan["trigger"] != "immediate"
+    market = breakout and favorable_entry_price(plan["side"], price, entry)
+    stop_limit = plan.get("maxInitialStopPoints", DEFAULT_MAX_INITIAL_STOP_POINTS)
 
     try:
+        if current and initial_stop_exceeds_limit(entry, plan["stopLossPrice"], stop_limit):
+            return await invalidated(INITIAL_STOP_TOO_WIDE)
         operation = confirmed["operationId"]
         command = "copilot-plan:" + operation
         provenance = confirmed["_provenance"]
@@ -74,6 +81,8 @@ async def attempt(service, confirmed, observation, clock, persist, rollout_enabl
             else:
                 fill_policy["targetPrice"] = plan["takeProfitPrice"]
             stop, target = apply_fill_protection(plan["side"], price if market else entry, fill_policy)
+            if initial_stop_exceeds_limit(price if market else entry, stop, stop_limit):
+                return await invalidated(INITIAL_STOP_TOO_WIDE)
             credited = {**credited, "stopLossPrice": str(stop), "takeProfitPrices": [str(target)]}
             if not trail:
                 protection_plan = credited
@@ -123,6 +132,8 @@ async def attempt(service, confirmed, observation, clock, persist, rollout_enabl
     # protection first, before the ordinary Orders intent can be delivered.
     evidence = ({"observedMarketPrice":str(price), "releasePriceSource":"market_data_latest_price"} if latest else
                 {"observedClosePrice":str(price), "releasePriceSource":"finalized_trade_bar_close"})
+    if breakout:
+        evidence.update(breakoutConfirmedPrice=str(observation.price), breakoutConfirmedAt=observation.time.isoformat())
     pending = {**confirmed, "status":"outcome_unknown", "reason":"COPILOT_CONDITIONAL_OUTCOME_UNKNOWN",
                "orderProtection":value, "_preparedNative":prepared, "brokerSubmitted":False,
                **evidence}
@@ -156,7 +167,8 @@ async def attempt(service, confirmed, observation, clock, persist, rollout_enabl
                 detail = error.detail if isinstance(error, HTTPException) and isinstance(error.detail, dict) else {}
                 code = detail.get("code")
                 stopped = {**confirmed, "status": "invalidated",
-                           "reason": code if code in ENTRY_BLOCKS else "COPILOT_TASK_AUTHORIZATION_CHANGED"}
+                           "reason": code if code in ENTRY_BLOCKS or code == INITIAL_STOP_TOO_WIDE
+                           else "COPILOT_TASK_AUTHORIZATION_CHANGED"}
                 if "cooldownUntil" in detail:
                     stopped["cooldownUntil"] = detail["cooldownUntil"]
                 await repo.execute("""UPDATE strategy_copilot_plan_executions SET state='conditional',receipt_json=?
