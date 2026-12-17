@@ -56,24 +56,32 @@ async def attempt(service, confirmed, observation, clock, persist, rollout_enabl
         provenance = confirmed["_provenance"]
         frozen = plan.get("protection")
         credited = {**plan, "entryPrice":str(entry), "takeProfitPrices":[plan["takeProfitPrice"]]}
+        protection_plan = credited
         fill_policy = None
-        target_index, mode = 0, "fixed"
-        if current and plan["trigger"] != "immediate":
+        trail = current and plan.get("trailStop", False)
+        target_index, mode = 0, "trail_stop" if trail else "fixed"
+        if current and (trail or plan["trigger"] != "immediate"):
             direction = 1 if plan["side"] == "buy" else -1
             distance = direction * (entry - amount(plan["stopLossPrice"]))
             fill_policy = {"riskDistance": str(distance),
                            "tickSize": str(resolve_min_price_increment(plan["symbol"], "FUT"))}
-            if "fillAtr" in plan and "minimumGrossRewardRisk" in plan:
+            if trail:
+                fill_policy["targetDistance"] = str(direction * (amount(plan["takeProfitPrice"]) - entry))
+                if "fillAtr" in plan:
+                    fill_policy["atr"] = plan["fillAtr"]
+            elif "fillAtr" in plan and "minimumGrossRewardRisk" in plan:
                 fill_policy.update(rewardRisk=plan["minimumGrossRewardRisk"], atr=plan["fillAtr"])
             else:
                 fill_policy["targetPrice"] = plan["takeProfitPrice"]
             stop, target = apply_fill_protection(plan["side"], price if market else entry, fill_policy)
-            credited.update(stopLossPrice=str(stop), takeProfitPrices=[str(target)])
+            credited = {**credited, "stopLossPrice": str(stop), "takeProfitPrices": [str(target)]}
+            if not trail:
+                protection_plan = credited
         elif frozen is not None:
             credited.update(takeProfitPrices=frozen["takeProfitPrices"],
                             partialCloseQuantity=frozen["firstTakeProfitQuantity"])
             target_index, mode = plan["targetIndex"], frozen["eeMode"]
-        value = build(credited, operation, provenance, ee_mode=mode, target_index=target_index,
+        value = build(protection_plan, operation, provenance, ee_mode=mode, target_index=target_index,
                       fill_policy=fill_policy)
         protection = restore(value)
         owner = dict(package_key="copilot", package_name="copilot", metrics_owner_id=command)

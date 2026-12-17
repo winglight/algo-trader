@@ -1,5 +1,5 @@
 """Order-owned Copilot exits use the real ledger, scoped HTTP read and EE queue."""
-from datetime import date
+from datetime import date, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -8,6 +8,7 @@ import pytest
 from src.orders.models import OrderRecord, OrderType
 from src.orders.service import OrderExecutionService
 from src.risk_service.entry_references import restore
+from src.risk_service.position_protection import ee_state
 from src.risk_service.spec_runtime import build_spec_runtime_record
 from src.risk_service.strategy_positions import contexts
 from src.strategy_spec_service.copilot_order_protection import build, active_records
@@ -15,15 +16,17 @@ from tests.risk_service.test_strategy_position_isolation import setup
 
 
 @pytest.mark.asyncio
-async def test_first_broker_stop_uses_the_opening_execution_average():
+@pytest.mark.parametrize('trail_stop', [False, True])
+async def test_first_broker_stop_uses_the_opening_execution_average(trail_stop):
     service, base, repo, client, _, _ = await setup()
     operation = 'a'*64
     owner = 'copilot-plan:' + operation
     plan = dict(symbol='MNQ', side='buy', timeframe='5m', entryPrice='26402.50',
                 stopLossPrice='26337.25', takeProfitPrices=['26536'])
-    record = build_spec_runtime_record(build(plan, operation, {}, fill_policy={
-        'riskDistance': '65.25', 'tickSize': '.25', 'targetPrice': '26536',
-    }))
+    policy = {'riskDistance': '65.25', 'tickSize': '.25'}
+    policy.update({'targetDistance': '133.50'} if trail_stop else {'targetPrice': '26536'})
+    record = build_spec_runtime_record(build(plan, operation, {},
+        ee_mode='trail_stop' if trail_stop else 'fixed', fill_policy=policy))
     service._spec_runtime_registry.replace_for_symbol('MNQ', [record])
     opening = repo.rows[0]
     opening.update(execution_price=26370.50, avg_fill_price=26370.50, metrics_owner_id=owner,
@@ -41,6 +44,20 @@ async def test_first_broker_stop_uses_the_opening_execution_average():
         assert scheduled_record.spec_hash == record.spec_hash
         assert position.position_owner_id == owner and position.avg_cost == 26370.50
         assert stop == 26305.25
+        state = ee_state(service, record, position)
+        assert state.risk.current_take_profit_price == (26504 if trail_stop else 26536)
+        assert state.risk.reference_trailing_points == (
+            {'copilotStop': 65.25, 'copilotTarget': 133.50} if trail_stop else {}
+        )
+        position.market_timestamp = position.position_opened_at + timedelta(seconds=10)
+        position.market_price = 26410
+        await service._evaluate_spec_exit_decision(position)
+        assert state.risk.effective_stop_price == (26344.75 if trail_stop else 26305.25)
+        assert state.risk.current_take_profit_price == (26543.50 if trail_stop else 26536)
+        position.market_timestamp += timedelta(seconds=1)
+        position.market_price = 26390
+        await service._evaluate_spec_exit_decision(position)
+        assert state.risk.effective_stop_price == (26344.75 if trail_stop else 26305.25)
     finally:
         await client.aclose()
 

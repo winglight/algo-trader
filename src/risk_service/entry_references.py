@@ -33,7 +33,9 @@ def restore_fill_protection(state, position, policy):
         risk.current_stop_price = stop
     if risk.effective_stop_price in (None, risk.initial_stop_price):
         risk.effective_stop_price = stop
-    if risk.manual_take_profit_price is None:
+    if risk.manual_take_profit_price is None and (
+        "targetDistance" not in policy or risk.current_take_profit_price in (None, risk.initial_take_profit_price)
+    ):
         risk.current_take_profit_price = target
     risk.initial_stop_price = stop
     risk.initial_risk_points = abs(position.avg_cost - stop)
@@ -46,18 +48,18 @@ async def restore(service, record, position):
     spec = record.exit_engine_spec
     if not spec or not spec.strategy_ee_spec or not service._spec_ee_state_store:
         return
+    points = trailing_points(record)
     if is_copilot_protection(record):
         state = ee_state(service, record, position)
         if mode_override(state) is not None:
             return  # An explicit lifecycle mode must survive every later restore.
         if (fill_policy := record.metadata.get("fillProtection")) is not None:
             restore_fill_protection(state, position, fill_policy)
+            if not points or FILL_ANCHOR not in state.orders:
+                return
+        if points:
+            state.risk.reference_trailing_points = {**points, **state.risk.reference_trailing_points}
             return
-    points = trailing_points(record)
-    if points:
-        state = ee_state(service, record, position)
-        state.risk.reference_trailing_points = {**points, **state.risk.reference_trailing_points}
-        return
     layers = spec.strategy_ee_spec.layers
     rules = [r for r in (*layers.risk, *layers.profit) if r.enabled and
              resolve_ee_rule_semantic(r.type, r.params) in

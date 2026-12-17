@@ -587,7 +587,7 @@ class Automation:
         plan = dict(symbol=config.symbol, timeframe=config.timeframe, side=evidence["side"],
                     trigger=evidence["trigger"], breakoutPrice=evidence["entryPrice"],
                     stopLossPrice=evidence["stopLossPrice"], takeProfitPrice=evidence["takeProfitPrices"][0],
-                    priceEvidence="market_data_latest_price", quantity=config.quantity,
+                    priceEvidence="market_data_latest_price", quantity=config.quantity, trailStop=config.trailStop,
                     contract=dict(id=contract["conId"], localSymbol=contract["localSymbol"]))
         if (plan["side"] == "sell" and plan["trigger"] != "immediate"
                 and evidence.get("atr") and evidence.get("minimumRewardRisk")):

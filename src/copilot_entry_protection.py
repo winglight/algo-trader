@@ -6,7 +6,7 @@ STOP_TOUCHED = 'COPILOT_CONDITIONAL_PRE_ARM_STOP_TOUCHED'
 TARGET_TOUCHED = 'COPILOT_CONDITIONAL_PRE_ARM_TARGET_TOUCHED'
 
 
-def fill_protection(side, entry, risk, reward_risk, tick, *, target_price=None):
+def fill_protection(side, entry, risk, reward_risk, tick, *, target_price=None, target_distance=None):
     """Round the stop away from the fill and retain the plan's target policy."""
     entry, risk, tick = map(lambda value: Decimal(str(value)), (entry, risk, tick))
     if not all(value.is_finite() and value > 0 for value in (entry, risk, tick)):
@@ -16,10 +16,16 @@ def fill_protection(side, entry, risk, reward_risk, tick, *, target_price=None):
     stop = ((entry - direction * risk) / tick).to_integral_value(
         rounding=ROUND_FLOOR if long else ROUND_CEILING) * tick
     if target_price is None:
-        ratio = Decimal(str(reward_risk))
-        if not ratio.is_finite() or ratio <= 0:
-            raise ValueError('invalid Copilot fill reward/risk ratio')
-        target = ((entry + direction * abs(entry - stop) * ratio) / tick).to_integral_value(
+        if target_distance is None:
+            ratio = Decimal(str(reward_risk))
+            if not ratio.is_finite() or ratio <= 0:
+                raise ValueError('invalid Copilot fill reward/risk ratio')
+            target_distance = abs(entry - stop) * ratio
+        else:
+            target_distance = Decimal(str(target_distance))
+            if not target_distance.is_finite() or target_distance <= 0:
+                raise ValueError('invalid Copilot fill target distance')
+        target = ((entry + direction * target_distance) / tick).to_integral_value(
             rounding=ROUND_CEILING if long else ROUND_FLOOR) * tick
     else:
         target = Decimal(str(target_price))
@@ -30,7 +36,7 @@ def fill_protection(side, entry, risk, reward_risk, tick, *, target_price=None):
 
 def apply_fill_protection(side, entry, policy):
     return fill_protection(side, entry, policy["riskDistance"], policy.get("rewardRisk"), policy["tickSize"],
-                           target_price=policy.get("targetPrice"))
+                           target_price=policy.get("targetPrice"), target_distance=policy.get("targetDistance"))
 
 
 def touched_protection(side, low, high, stop, target):

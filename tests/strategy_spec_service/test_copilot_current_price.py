@@ -15,18 +15,21 @@ from tests.strategy_spec_service.test_copilot_conditional_api import Repository
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("side", "quote", "kind", "entry", "stop", "target", "fill", "filled_stop", "cooling"), [
-    ("buy", 26315.75, "market", 26316, 26300, 26350, None, None, False),
-    ("buy", 26316, "market", 26316, 26300, 26350, None, None, False),
-    ("buy", 26316.25, "limit", 26316, 26300, 26350, 26315.50, 26299.50, False),
-    ("sell", 26316.25, "market", 26316, 26394.25, 26156.50, 26321.50, 26399.75, False),
-    ("sell", 26316, "market", 26316, 26394.25, 26156.50, None, None, False),
-    ("sell", 26315.75, "limit", 26316, 26394.25, 26156.50, None, None, False),
-    ("buy", 26368.75, "market", 26402.50, 26337.25, 26536, 26370.50, 26305.25, False),
-    ("sell", 26316, "market", 26316, 26394.25, 26156.50, None, None, True),
+@pytest.mark.parametrize(("side", "quote", "kind", "entry", "stop", "target", "fill",
+                          "filled_stop", "cooling", "trail_stop", "trigger"), [
+    ("buy", 26315.75, "market", 26316, 26300, 26350, None, None, False, None, "close_break_retest"),
+    ("buy", 26316, "market", 26316, 26300, 26350, None, None, False, None, "close_break_retest"),
+    ("buy", 26316.25, "limit", 26316, 26300, 26350, 26315.50, 26299.50, False, None, "close_break_retest"),
+    ("sell", 26316.25, "market", 26316, 26394.25, 26156.50, 26321.50, 26399.75, False, True, "close_break_retest"),
+    ("sell", 26316, "market", 26316, 26394.25, 26156.50, None, None, False, None, "close_break_retest"),
+    ("sell", 26315.75, "limit", 26316, 26394.25, 26156.50, None, None, False, None, "close_break_retest"),
+    ("buy", 26368.75, "market", 26402.50, 26337.25, 26536, 26370.50, 26305.25, False, False, "close_break_retest"),
+    ("buy", 26368.75, "market", 26402.50, 26337.25, 26536, 26370.50, 26305.25, False, True, "close_break_retest"),
+    ("buy", 26316, "limit", 26316, 26300, 26350, 26315.50, 26299.50, False, True, "immediate"),
+    ("sell", 26316, "market", 26316, 26394.25, 26156.50, None, None, True, None, "close_break_retest"),
 ])
 async def test_price_push_chooses_order_once_after_a_gap(side, quote, kind, entry, stop, target,
-                                                        fill, filled_stop, cooling, monkeypatch):
+                                                        fill, filled_stop, cooling, trail_stop, trigger, monkeypatch):
     now = datetime(2026, 12, 11, 20, 50, 16, tzinfo=UTC)
     monkeypatch.setattr(copilot_conditional, "_now", lambda: now)
     repository = Repository()
@@ -49,9 +52,11 @@ async def test_price_push_chooses_order_once_after_a_gap(side, quote, kind, entr
         operationId="price-plan", armedAt=now.timestamp(), expiresAt=(now+timedelta(minutes=10)).timestamp(),
         dispatchMode="standard", reviewAt=(now+timedelta(minutes=10)).timestamp(), brokerSubmitted=False,
         _provenance=dict(automation={"taskId":"fixture"}, executionAccount=account), conditionalPlan=dict(
-            symbol="MNQ", side=side, timeframe="5m", trigger="close_break_retest", breakoutPrice=str(entry),
-            entryPriceBoundary="26315.50", stopLossPrice=str(stop), takeProfitPrice=str(target), quantity=1,
+            symbol="MNQ", side=side, timeframe="5m", trigger=trigger, breakoutPrice=str(entry),
+            entryPriceBoundary=str(entry), stopLossPrice=str(stop), takeProfitPrice=str(target), quantity=1,
             contract={"id":815824267, "localSymbol":"MNQZ6"}, priceEvidence="touch_review_market"))
+    if trail_stop is not None:
+        receipt["conditionalPlan"]["trailStop"] = trail_stop
     repository.db.execute("INSERT INTO strategy_copilot_plan_executions VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
         ("price-plan", "owner", "turn", "plan", "", "{}", receipt["armedAt"], receipt["expiresAt"], None,
          "conditional", json.dumps(receipt), receipt["armedAt"]))
@@ -62,13 +67,22 @@ async def test_price_push_chooses_order_once_after_a_gap(side, quote, kind, entr
         assert intent["limitPrice"] == (entry if kind == "limit" else None)
         assert intent["contractId"] == 815824267 and intent["side"] == side
         assert intent["metadata"]["entrySignal"]["entryPrice"] == expected_entry
-        assert intent["metadata"]["entrySignal"]["referenceLevels"]["copilotStop"] == expected_stop
+        expected_target = expected_entry + target - entry if trail_stop else target
+        assert intent["metadata"]["entrySignal"]["referenceLevels"] == {
+            "copilotStop": expected_stop, "copilotTarget": expected_target,
+        }
         assert risk_client.evaluate_order.await_args.args[0].stop_price == expected_stop
         assert intent["metadata"]["copilotExecutionDeadline"] == receipt["expiresAt"]
         row = await copilot_conditional.read_row(repository, "price-plan")
         assert row["state"] == "pending"
-        durable = json.loads(row["receipt_json"])["orderProtection"]["metadata"]["fillProtection"]
+        metadata = json.loads(row["receipt_json"])["orderProtection"]["metadata"]
+        durable = metadata["fillProtection"]
         assert Decimal(durable["riskDistance"]) == Decimal(abs(entry - stop))
+        if trail_stop:
+            assert metadata["trailingPoints"] == {"copilotStop": abs(entry - stop), "copilotTarget": abs(entry - target)}
+            assert Decimal(durable["targetDistance"]) == Decimal(abs(entry - target))
+        else:
+            assert "trailingPoints" not in metadata
         return SimpleNamespace(order=dict(id=1, command_id=intent["intentId"], metrics_owner_id=intent["intentId"],
             status="Submitted" if fill is None else "Filled", avg_fill_price=fill, filled_quantity=int(fill is not None),
             order_type="LMT" if kind == "limit" else "MKT", side=side.upper(), symbol="MNQ", quantity=1,
@@ -130,10 +144,12 @@ async def test_price_push_chooses_order_once_after_a_gap(side, quote, kind, entr
         assert result["releasePriceSource"] == "market_data_latest_price"
         assert result["orderType"] == kind
         assert Decimal(result["observedMarketPrice"]) == Decimal(quote)
+        assert result.get("eeMode") == ("trail_stop" if trail_stop else None)
         if fill is not None:
             assert Decimal(result["entryPrice"]) == Decimal(fill)
             assert Decimal(result["confirmedStopLossPrice"]) == Decimal(filled_stop)
-            assert [Decimal(value) for value in result["confirmedTakeProfitPrices"]] == [Decimal(target)]
+            filled_target = fill + target - entry if trail_stop else target
+            assert [Decimal(value) for value in result["confirmedTakeProfitPrices"]] == [Decimal(filled_target)]
     finally:
         await monitor.close()
         repository.db.close()

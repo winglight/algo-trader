@@ -362,7 +362,8 @@ def test_confirmed_short_accepts_the_better_price_while_it_is_still_below_the_tr
     assert latest_price_release(receipt, LatestPrice(now, Decimal('26055')), now)[0] == 'COPILOT_CONDITIONAL_PRICE_OUTSIDE_BOUNDARY'
 
 
-def test_automation_arms_without_requesting_a_quote_or_checking_old_setup_history(monkeypatch):
+@pytest.mark.parametrize("trail_stop", [True, False])
+def test_automation_arms_without_requesting_a_quote_or_checking_old_setup_history(monkeypatch, trail_stop):
     from src.strategy_spec_service import copilot_automation
 
     now = datetime(2026, 12, 10, 20, 10, 5, tzinfo=UTC)
@@ -390,18 +391,20 @@ def test_automation_arms_without_requesting_a_quote_or_checking_old_setup_histor
 
     async def run():
         end = now + timedelta(hours=1)
-        operation = await engine.arm(row, {'owner': 'owner'}, config(autoExecute=True), contract, turn, result, now, end,
+        task_config = config(autoExecute=True, trailStop=trail_stop)
+        operation = await engine.arm(row, {'owner': 'owner'}, task_config, contract, turn, result, now, end,
                                      {'setups': [[42, 'sell', '26054.75']]})
         receipt = json.loads(insert.await_args.args[1][-2])
         assert receipt['status'] == 'waiting_price' and not receipt['brokerSubmitted']
         assert receipt['conditionalPlan']['breakoutPrice'] == evidence['entryPrice']
         assert receipt['conditionalPlan']['stopLossPrice'] == evidence['stopLossPrice']
+        assert receipt['conditionalPlan']['trailStop'] is trail_stop
         monitor.update.assert_called_once_with(receipt)
         market.assert_not_awaited()
         service._orders_client._request.assert_not_awaited()
 
         fetch.return_value = {'operation_id': operation}
-        assert await engine.arm(row, {'owner': 'owner'}, config(autoExecute=True), contract, turn, result, now, end,
+        assert await engine.arm(row, {'owner': 'owner'}, task_config, contract, turn, result, now, end,
                                 {}) == operation
         insert.assert_awaited_once()
 
@@ -765,14 +768,16 @@ def test_task_save_enable_update_and_readback_through_http(monkeypatch):
     app.include_router(api.router)
     with TestClient(app) as client:
         url = "/spec/copilot/automation/tasks"
-        legacy_config = config().model_dump(exclude={"cooldownMinutes"})
+        legacy_config = config().model_dump(exclude={"cooldownMinutes", "trailStop"})
         draft = client.post(url, params={"accountId": "paper"}, json=dict(revision=0, config=legacy_config))
         assert draft.status_code == 200 and not draft.json()["enabled"], draft.text
         item = draft.json()
         assert item["config"]["cooldownMinutes"] == 5
+        assert item["config"]["trailStop"] is True
         repo.db.execute("UPDATE copilot_trading_tasks SET config_json=? WHERE id=?",
                         (json.dumps(legacy_config), item["id"]))
-        assert client.get(url).json()["items"][0]["config"]["cooldownMinutes"] == 5
+        restored = client.get(url).json()["items"][0]["config"]
+        assert restored["cooldownMinutes"] == 5 and restored["trailStop"] is True
         location = f"{url}/{item['id']}"
         on = client.post(location + "/toggle", json=dict(revision=1, enabled=True))
         assert on.status_code == 200 and on.json()["enabled"], on.text
@@ -782,11 +787,13 @@ def test_task_save_enable_update_and_readback_through_http(monkeypatch):
         assert conflict.status_code == 409
         update = client.put(location, params={"accountId": "paper"},
                             json=dict(revision=2, enabled=True,
-                                      config=config(start="07:30", end="17:00", cooldownMinutes=10).model_dump()))
+                                      config=config(start="07:30", end="17:00", cooldownMinutes=10,
+                                                    trailStop=False).model_dump()))
         assert update.status_code == 200 and update.json()["revision"] == 3, update.text
         readback = client.get(url).json()["items"][0]
         assert readback["config"]["start"] == "07:30" and readback["config"]["end"] == "17:00"
         assert readback["config"]["cooldownMinutes"] == 10
+        assert readback["config"]["trailStop"] is False
         assert readback["enabled"] and readback["status"] == "waiting_session"
         assert client.delete(location, params={"revision": 2}).status_code == 409
         assert client.delete(location, params={"revision": 3}).status_code == 204

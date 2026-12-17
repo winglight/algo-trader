@@ -28,6 +28,7 @@ class TaskConfig(BaseModel):
     mode: Literal["scheduled", "event", "hybrid"]
     prompt: str = Field(min_length=1, max_length=6000)
     autoExecute: bool = False
+    trailStop: bool = True
     quantity: int = Field(default=1, ge=1, le=100)
 
     @model_validator(mode="after")
