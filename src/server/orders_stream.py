@@ -157,21 +157,23 @@ class OrdersSnapshotBroadcaster:
 
         async def _pump(channel: str) -> None:
             retry_delay = 0.0
+            awaiting_write_recovery = False
             while not self._stop_event.is_set():
                 listener = None
+                reason = "subscription ended"
                 try:
-                    if retry_delay:
+                    if awaiting_write_recovery:
                         # An existing Pub/Sub pool can subscribe while Redis still rejects PING.
                         client = await self._redis_manager.get_client()
                         await client.ping()
                     listener = await pub.listen(channel)
+                    awaiting_write_recovery = False
                     if retry_delay:
                         # Re-read the canonical snapshot after the delivery gap.
                         self._refresh_trigger.set()
                     async for _ in listener:
                         self._refresh_trigger.set()
                         retry_delay = 0.0
-                    return
                 except Exception as exc:
                     message = str(exc)
                     rdb_write_blocked = (
@@ -179,23 +181,22 @@ class OrdersSnapshotBroadcaster:
                         and message.startswith("MISCONF ")
                         and "stop-writes-on-bgsave-error" in message
                     )
-                    recovery_interrupted = (
-                        retry_delay > 0
-                        and isinstance(exc, (RedisConnectionError, RedisTimeoutError))
+                    transport_interrupted = (
+                        isinstance(exc, (RedisConnectionError, RedisTimeoutError, ConnectionError, TimeoutError))
                         and not isinstance(exc, (AuthenticationError, AuthorizationError))
                     )
-                    if not (rdb_write_blocked or recovery_interrupted):
+                    if not (rdb_write_blocked or transport_interrupted):
                         LOGGER.warning("Redis order event stream failed on %s: %s", channel, exc)
                         return
-                    retry_delay = min(max(1.0, retry_delay * 2), 15.0)
-                    LOGGER.warning(
-                        "Redis order event stream on %s awaits Redis recovery; retrying in %ss",
-                        channel, retry_delay,
-                    )
+                    awaiting_write_recovery |= rdb_write_blocked
+                    reason = "writes unavailable" if rdb_write_blocked else type(exc).__name__
                 finally:
                     if listener is not None:
                         with contextlib.suppress(Exception):
                             await listener.aclose()
+                retry_delay = min(max(1.0, retry_delay * 2), 15.0)
+                LOGGER.warning("Redis order event stream on %s interrupted (%s); reconnecting in %ss",
+                               channel, reason, retry_delay)
                 await asyncio.sleep(retry_delay)
 
         tasks = [

@@ -74,13 +74,18 @@ class _RedisListener:
         self.close_count += 1
 
 
-@pytest.mark.parametrize("failure_phase", ["subscribe", "listen"])
-def test_orders_snapshot_resumes_after_redis_rdb_recovers(failure_phase, monkeypatch):
+@pytest.mark.parametrize("failure_phase, failure_kind", [
+    ("subscribe", "rdb"), ("listen", "rdb"),
+    ("subscribe", "connection"), ("listen", "connection"), ("listen", "eof"),
+])
+def test_orders_snapshot_resumes_after_redis_recovers(failure_phase, failure_kind, monkeypatch):
     async def run():
-        unavailable = ResponseError(
-            "MISCONF Redis is configured to save RDB snapshots "
-            "(stop-writes-on-bgsave-error option)"
-        )
+        unavailable = {
+            "rdb": ResponseError("MISCONF Redis is configured to save RDB snapshots "
+                                 "(stop-writes-on-bgsave-error option)"),
+            "connection": RedisConnectionError("Redis restarted"),
+            "eof": StopAsyncIteration(),
+        }[failure_kind]
         failed = _RedisListener()
         recovered = _RedisListener()
         fills = _RedisListener()
@@ -102,6 +107,9 @@ def test_orders_snapshot_resumes_after_redis_rdb_recovers(failure_phase, monkeyp
                 if failure_phase == "subscribe":
                     raise unavailable
                 return failed
+            if failure_kind != "rdb":
+                recovery_probe_started.set()
+                await allow_recovery.wait()
             return recovered
 
         async def load_snapshot(_filters):
@@ -134,11 +142,11 @@ def test_orders_snapshot_resumes_after_redis_rdb_recovers(failure_phase, monkeyp
             assert status_attempts == 1
 
             await asyncio.wait_for(recovery_probe_started.wait(), timeout=3)
-            assert status_attempts == 1
+            assert status_attempts == (1 if failure_kind == "rdb" else 2)
             allow_recovery.set()
             await asyncio.wait_for(refreshes.get(), timeout=5)
             assert status_attempts == 2
-            assert probe_attempts == (2 if failure_phase == "listen" else 1)
+            assert probe_attempts == ((2 if failure_phase == "listen" else 1) if failure_kind == "rdb" else 0)
             assert failed.close_count == (1 if failure_phase == "listen" else 0)
 
             recovered.received.put_nowait({"event": "orders.status"})
