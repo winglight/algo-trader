@@ -18,6 +18,7 @@ from src.account_scope_diagnostics import log_account_scope_failure
 
 LOGGER = logging.getLogger(__name__)
 MARKET_TZ = ZoneInfo("America/New_York")
+BINDING_TIMEOUT_CLEANUP_GRACE_SECONDS = 0.25
 
 
 def day_bounds(now):
@@ -95,7 +96,13 @@ def binding_version_provider(repository, selection_provider):
             inflight = asyncio.create_task(read_binding())
             # A request can disconnect before its shared check completes.
             inflight.add_done_callback(observe_result)
-        return await asyncio.shield(inflight)
+        # The SQL session may still be cleaning up after the read deadline.
+        # Bound each caller while keeping that cleanup as the only in-flight check.
+        try:
+            async with asyncio.timeout(MANIFEST_TIMEOUT_SECONDS + BINDING_TIMEOUT_CLEANUP_GRACE_SECONDS):
+                return await asyncio.shield(inflight)
+        except TimeoutError:
+            raise PerformanceScopeError("ACCOUNT_SCOPE_UNAVAILABLE", "PROVIDER_TIMEOUT") from None
 
     def observe_result(task):
         if not task.cancelled():

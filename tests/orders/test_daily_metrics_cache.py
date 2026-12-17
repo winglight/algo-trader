@@ -25,9 +25,11 @@ def binding_repository(fetch_one, *, acquire=None, release=None, explicit_checko
         session = SimpleNamespace(execute=execute)
         if explicit_checkout:
             session.acquire_connection = checkout
-        yield session
-        if release is not None:
-            await release()
+        try:
+            yield session
+        finally:
+            if release is not None:
+                await release()
 
     return SimpleNamespace(session_factory=session_factory)
 
@@ -256,6 +258,53 @@ async def test_binding_timeout_reports_the_waiting_phase_and_recovers(monkeypatc
     fail = False
     await cache.refresh()
     assert (await cache.read([7], start_at=start, end_at=end))[0]["daily_pnl"] == 10
+
+
+@pytest.mark.asyncio
+async def test_binding_callers_time_out_while_shared_checkout_cleans_up(monkeypatch, caplog):
+    from src.orders import daily_metrics_cache
+
+    monkeypatch.setattr(daily_metrics_cache, "MANIFEST_TIMEOUT_SECONDS", 0.02)
+    monkeypatch.setattr(daily_metrics_cache, "BINDING_TIMEOUT_CLEANUP_GRACE_SECONDS", 0.03)
+    cleaning, released = asyncio.Event(), asyncio.Event()
+    checkouts = 0
+    row = {"profile_id": "paper", "adapter_type": "ib", "current_broker_account_id": "logical",
+           "revision": 1, "account_id": "logical"}
+
+    async def selected():
+        return "paper"
+
+    async def fetch(_, __):
+        return row
+
+    async def checkout():
+        nonlocal checkouts
+        checkouts += 1
+        if checkouts == 1:
+            await asyncio.Future()
+
+    async def release():
+        if checkouts == 1:
+            cleaning.set()
+            await released.wait()
+
+    provider = binding_version_provider(binding_repository(fetch, acquire=checkout, release=release), selected)
+    first = asyncio.create_task(provider())
+    try:
+        await asyncio.wait_for(cleaning.wait(), 1)
+        second = asyncio.create_task(provider())
+        results = await asyncio.wait_for(asyncio.gather(first, second, return_exceptions=True), 0.3)
+        assert all(isinstance(error, PerformanceScopeError) and error.detail.get("reason") == "PROVIDER_TIMEOUT"
+                   for error in results)
+        assert not released.is_set() and checkouts == 1
+    finally:
+        released.set()
+        await asyncio.gather(first, return_exceptions=True)
+
+    await eventually(lambda: any(getattr(record, "stage", None) == "binding.database.checkout"
+                                 for record in caplog.records))
+    assert (await provider()).account_id == "logical"
+    assert checkouts == 2
 
 
 @pytest.mark.asyncio
