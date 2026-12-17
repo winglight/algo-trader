@@ -3852,6 +3852,10 @@ class OrderExecutionService:
             raise OrderExecutionError(str(exc)) from exc
         except Exception as exc:
             await self._handle_ib_gateway_failure(exc, context="modify_stop_order")
+            if managed and sec_type == "FUT" and isinstance(exc, BrokerError) and exc.code in {
+                "ACCOUNT_ADMISSION_REQUIRED", "FUTURE_REDUCTION_UNCONFIRMED", "ORDINARY_ORDER_IDENTITY_MISMATCH",
+            }:
+                raise OrderExecutionError(f"{exc.code}: {exc}") from exc
             raise OrderExecutionError("failed to modify stop order") from exc
 
         accepted_quantity = None

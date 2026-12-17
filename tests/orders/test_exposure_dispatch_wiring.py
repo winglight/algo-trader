@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from ati_shared_sdk.common.broker import OrderResult
+from ati_shared_sdk.common.broker.errors import BrokerError
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.orders import OrderSide, OrderSource, OrderStatus, OrderType
 from src.orders.config import OrdersServiceSettings
@@ -145,3 +146,25 @@ async def test_managed_future_stop_only_requests_eth_when_created():
     request = broker.place_future_order.await_args.args[0]
     assert request.adapter_order_id is None
     assert request.adapter_parameters["outsideRth"] is True
+
+
+@pytest.mark.asyncio
+async def test_managed_future_stop_exposes_native_guard_rejection():
+    order = OrderRecord(
+        id=19, adapter_id="ibkr_paper", adapter_order_id="89", symbol="MNQ", sec_type="FUT",
+        account="DU1", side=OrderSide.BUY, quantity=1, order_type=OrderType.STOP,
+        status=OrderStatus.SUBMITTED, position_effect="CLOSE", contract_fingerprint="conid:11",
+        raw_payload={"metadata": {"managed_broker_stop": True}},
+    )
+    repository = SimpleNamespace(get_by_identifiers=AsyncMock(return_value=order))
+    service = OrderExecutionService(repository, OrdersServiceSettings())
+    service._admit_close_submission = AsyncMock()
+    service._submit_to_ib = AsyncMock(side_effect=BrokerError(
+        "The exact native futures position is required.", code="FUTURE_REDUCTION_UNCONFIRMED",
+    ))
+    service._finalise_submission = AsyncMock()
+
+    with pytest.raises(OrderExecutionError, match="FUTURE_REDUCTION_UNCONFIRMED: The exact native futures position is required"):
+        await service.modify_stop_order(id=19, stop_price=104)
+
+    service._finalise_submission.assert_not_awaited()

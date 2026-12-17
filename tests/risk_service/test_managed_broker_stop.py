@@ -62,11 +62,35 @@ async def test_move_uses_old_order_and_old_confirmation_until_broker_readback():
                 "confirmed_stop_price": 105}
     orders.managed_stop_observation.side_effect = [original, original]
     protection = service._position_protection
-    await protection.reconcile(MANUAL_RECORD, position, 106)
+    await protection.reconcile(MANUAL_RECORD, position, 104)
     assert orders.modify_stop_order.await_args.kwargs["id"] == 51
-    assert orders.modify_stop_order.await_args.kwargs["stop_price"] == 106
+    assert orders.modify_stop_order.await_args.kwargs["stop_price"] == 104
     assert orders.modify_stop_order.await_args.kwargs["remaining_quantity"] == 2
     assert protection.confirmed(position) == 105
+    orders.submit_order.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("quantity, desired", [(2, 94), (-2, 96)])
+async def test_working_futures_stop_keeps_its_price_when_automatic_target_is_looser(quantity, desired):
+    service, orders, position = setup(quantity)
+    original = {"id": 51, "status": "Submitted", "quantity": 2, "filled_quantity": 0,
+                "confirmed_stop_price": 95}
+    orders.managed_stop_observation.return_value = original
+    protection = service._position_protection
+
+    await protection.reconcile(MANUAL_RECORD, position, desired)
+    orders.modify_stop_order.assert_not_awaited()
+
+    orders.managed_stop_observation.return_value = {**original, "quantity": 1}
+    await protection.reconcile(MANUAL_RECORD, position, desired, force=True)
+    args = orders.modify_stop_order.await_args.kwargs
+    assert (args["id"], args["stop_price"], args["remaining_quantity"], args["manual_price"]) == (51, 95, 2, False)
+
+    protection.levels.return_value = {"sl": desired}
+    await protection.reconcile(MANUAL_RECORD, position, desired, force=True)
+    args = orders.modify_stop_order.await_args.kwargs
+    assert (args["id"], args["stop_price"], args["manual_price"]) == (51, desired, True)
     orders.submit_order.assert_not_awaited()
 
 

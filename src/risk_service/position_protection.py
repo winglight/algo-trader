@@ -570,6 +570,10 @@ class PositionProtection:
             if active:
                 confirmed = receipt.get("confirmed_stop_price")
                 if confirmed is not None:
+                    if position.sec_type == "FUT" and override is None:
+                        # The native writer only accepts automated tightening.
+                        # A quantity change can still use the working stop price.
+                        target = max(target, confirmed) if context.quantity > 0 else min(target, confirmed)
                     remaining = float(receipt["quantity"] or 0) - float(receipt["filled_quantity"] or 0)
                     if (not math.isclose(confirmed, target, abs_tol=1e-9)
                             or not math.isclose(remaining, abs(context.quantity), abs_tol=1e-8)):
