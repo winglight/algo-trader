@@ -1,5 +1,7 @@
 """Independent same-contract strategies through native accounting, HTTP and EE."""
 from copy import deepcopy
+from dataclasses import replace
+import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -9,6 +11,7 @@ import pytest
 from fastapi import FastAPI
 
 from ati_shared_sdk.common.strategy_orders_api import AsyncOrdersClient, OrdersClientResponseError
+from ati_shared_sdk.common.risk.models import RiskRule
 from src.orders.models import OrderRecord, OrderSide, OrderStatus, OrderType
 from src.orders.config import OrdersServiceSettings
 from src.orders.routes.orders import router, _record_payload, OrderSubmissionPayload
@@ -114,6 +117,40 @@ async def test_native_projection_http_preserves_each_strategy_cost_quantity_and_
         owned = await contexts(service, context, refresh=True)
         assert {row.position_owner_id: row.quantity for row in owned} == {
             "spec-deployment:6": .6, "spec-deployment:44": 2}
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_asset_exit_is_only_used_for_the_unprotected_lot_and_keeps_its_order_identity():
+    from src.risk_service.strategy_positions import summary
+
+    service, context, repo, client, a, b = await setup()
+    service._position_evaluation_session = AsyncMock(return_value="RTH")
+    service._spec_runtime_registry.replace_for_symbol("MNQ", [a, replace(b, exit_engine_spec=None)])
+    template = RiskRule(id="asset-template", symbol=None, rule_type="exit_template", notes="exit_config: " + json.dumps({
+        "exit_mode": "fixed_rr", "stop_loss_mode": "offset", "take_profit_mode": "rr",
+        "stop_loss_offset": 5, "take_profit_offset": 2,
+    }))
+    asset = RiskRule(id="MNQ:strategy_exit:1", symbol="MNQ", enabled=True, rule_type="strategy_exit",
+                     notes='exit_config: {"template_id":"asset-template","stop_loss_mode":"inherit","take_profit_mode":"inherit"}')
+    service.engine.upsert_rule(template)
+    service.engine.upsert_rule(asset)
+    context.market_price = 170
+    try:
+        rows = {row["deployment_id"]: row for row in await summary(service, "MNQ")}
+        assert rows[6]["exit_level_source"] == "position" and not rows[6]["price_editable"]
+        assert rows[44]["exit_level_source"] == "asset_ee" and not rows[44]["price_editable"]
+        assert (rows[44]["stop_loss_price"], rows[44]["take_profit_price"]) == (195, 210)
+        result = await service.evaluate_position(context)
+        assert [event.rule_id for event in result] == [asset.id]
+        (exit_order,) = [item for item in client.submissions if item.order_type == OrderType.MARKET]
+        assert (exit_order.deployment_id, exit_order.metrics_owner_id, exit_order.quantity) == (
+            44, "spec-deployment:44", 2)
+        assert exit_order.raw_payload["metadata"]["strategy_position_scope"]["entryLinks"] == [
+            {"order_id": "2", "quantity": "2"}]
+        service.engine.upsert_rule(replace(asset, enabled=False))
+        assert await service.evaluate_position(context) == ()
     finally:
         await client.aclose()
 

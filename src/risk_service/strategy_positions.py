@@ -67,7 +67,7 @@ def _safe_price(value):
 
 def confirmed_projection(context, identity, *, mode, risk_stop, risk_target, saved_stop=None, last_recorded_stop=None):
     if (not identity or not matches_presentation_account(identity, context)
-            or type(context.contract_id) is not int or context.contract_id <= 0
+            or not isinstance(context.contract_id, int) or isinstance(context.contract_id, bool) or context.contract_id <= 0
             or not context.position_lifecycle_id or not context.position_opened_at):
         return {}
     # Retained broker ACKs have no attested current logical selection, broker
@@ -155,7 +155,8 @@ async def contexts(service: Any, context: PositionRiskContext, *, refresh: bool 
     result = []
     registry = service._spec_runtime_registry
     for row in rows:
-        owner = registry.resolve_by_strategy_identity(symbol=context.symbol, identities=[row["ownerId"]])
+        owner = registry.resolve_by_strategy_identity(symbol=context.symbol, identities=[row["ownerId"]],
+                                                      include_without_ee=True)
         manual = (row["ownerId"] == "MANUAL" and not row.get("deploymentId")
                   and not row.get("workflowId") and not row.get("specHash"))
         if owner is None and not manual:
@@ -211,6 +212,7 @@ async def prepare(service: Any, pending: Any):
 async def summary(service: Any, symbol: str) -> list[dict[str, Any]]:
     """Read each lifecycle's executable state, without evaluating exits in a UI read."""
     from ati_shared_sdk.common.ee_engine import initialize_ee_entry_protection
+    from . import asset_exit_fallback
     from .copilot_trail_mode import mode_override
     from .position_protection import (
         MANUAL_RECORD, editable, ee_state, is_copilot_protection, manual_levels, trailing_points,
@@ -237,23 +239,14 @@ async def summary(service: Any, symbol: str) -> list[dict[str, Any]]:
             manual_trail = None
             atr = atr_timeframe = entry_atr = initial_stop = None
             if record is MANUAL_RECORD:
-                saved = await service._position_protection.levels(context)
-                levels = await manual_levels(service, context, saved_levels=saved)
-                sl, tp = levels.get("sl"), levels.get("tp")
-                # manual_levels applies an enabled, persisted fixed Risk
-                # rule only to a full exact native lot. For display also
-                # require no sibling same-symbol expiry in this account.
-                exact_net_lifecycle = (
-                    identity and math.isclose(context.quantity, position.quantity, rel_tol=0, abs_tol=1e-9)
-                    and sum(1 for peer in current_positions if peer.quantity
-                            and peer.symbol.upper() == symbol.upper() and peer.account == position.account) == 1
-                )
-                applied = levels if exact_net_lifecycle else saved
-                risk_stop, risk_target = applied.get("sl"), applied.get("tp")
+                levels = await manual_levels(service, context)
+                sl, tp = risk_stop, risk_target = levels.get("sl"), levels.get("tp")
                 saved_stop = risk_stop
                 if can_edit and risk_stop is not None and risk_target is not None:
-                    manual_trail = {"enabled": bool(saved.get("trail_enabled")),
-                                    "revision": int(saved.get("trail_revision", 0))}
+                    manual_trail = {"enabled": bool(levels.get("trail_enabled")),
+                                    "revision": int(levels.get("trail_revision", 0))}
+            elif record.exit_engine_spec is None or not record.exit_engine_spec.enabled:
+                sl = tp = saved_stop = risk_stop = risk_target = None
             else:
                 from .entry_references import restore as restore_entry_references
                 async with service._lock if is_copilot_protection(record) else nullcontext():
@@ -261,18 +254,17 @@ async def summary(service: Any, symbol: str) -> list[dict[str, Any]]:
                     await restore_entry_references(service, record, context)
                     state = ee_state(service, record, context)
                     mode_state = mode_override(state) if is_copilot_protection(record) else None
-                    levels = (await service._position_protection.levels(context)
-                              if can_edit and not trailing and mode_state is None else {})
+                    if is_copilot_protection(record):
+                        await service._position_protection.apply_copilot_levels(record, context)
                     if can_edit and is_copilot_protection(record):
                         enabled, revision = mode_state or (trailing, 0)
                         trail_mode = {"enabled": enabled, "revision": revision}
                     entry_atr, initial_stop = state.risk.initial_atr, state.risk.initial_stop_price
-                    sl = levels.get("sl") or state.risk.current_stop_price or initial_stop
-                    tp = levels.get("tp") or state.risk.current_take_profit_price or state.risk.initial_take_profit_price
+                    sl = state.risk.current_stop_price or state.risk.effective_stop_price or initial_stop
+                    tp = state.risk.manual_take_profit_price or state.risk.current_take_profit_price or state.risk.initial_take_profit_price
                     # Read only real lifecycle EE state, not the chart
                     # estimates initialized on the detached copy below.
-                    risk_stop = levels.get("sl") or state.risk.current_stop_price or state.risk.effective_stop_price or initial_stop
-                    risk_target = tp
+                    risk_stop, risk_target = sl, tp
                     saved_stop = risk_stop
                     preview_state = state.model_copy(deep=True)
                 atr = await service._spec_atr_value(record, symbol, context)
@@ -281,7 +273,12 @@ async def summary(service: Any, symbol: str) -> list[dict[str, Any]]:
                     atr=atr, timeframe=atr_timeframe)
                 sl = sl or preview["stopLoss"]
                 tp = tp or preview["takeProfit"]
+            fallback = await asset_exit_fallback.resolve(service, record, context, position_prices=(sl, tp))
             adapter, mode = await service._position_protection.routing(context)
+            if fallback is not None:
+                sl, tp = risk_stop, risk_target = asset_exit_fallback.displayed_prices(service, fallback)
+                atr, atr_timeframe = fallback[2].atr_value, fallback[1].get("atr_timeframe")
+                saved_stop, mode = None, "risk_market"
             result.append({"position_id": context.position_lifecycle_id, "owner_id": context.position_owner_id,
                 "deployment_id": record.metadata.get("deploymentId"),
                 "strategy_name": context.position_owner_name or context.position_owner_id,
@@ -290,11 +287,14 @@ async def summary(service: Any, symbol: str) -> list[dict[str, Any]]:
                 "local_symbol": context.local_symbol, "contract_id": context.contract_id,
                 "atr_value": atr, "atr_timeframe": atr_timeframe, "entry_atr_value": entry_atr,
                 "initial_stop_loss_price": initial_stop, "stop_loss_price": sl, "take_profit_price": tp,
+                "exit_level_source": "asset_ee" if fallback is not None else "position",
+                **({"asset_exit_rule_id": fallback[0].id} if fallback is not None else {}),
                 "price_editable": can_edit, "stop_loss_execution": mode,
                 "confirmed_stop_price": service._position_protection.confirmed(context),
-                **confirmed_projection(context, identity, mode=mode if adapter else None,
+                **confirmed_projection(context, identity, mode=mode if adapter or fallback is not None else None,
                                        risk_stop=risk_stop, risk_target=risk_target, saved_stop=saved_stop,
-                                       last_recorded_stop=identity.get("lastManualStops", {}).get(context.position_lifecycle_id)),
+                                       last_recorded_stop=None if fallback is not None else
+                                       identity.get("lastManualStops", {}).get(context.position_lifecycle_id)),
                 **({"copilot_trail": trail_mode} if trail_mode is not None else {}),
                 **({"manual_trail": manual_trail} if manual_trail is not None else {})})
     return result

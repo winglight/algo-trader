@@ -102,14 +102,16 @@ class SpecRiskRuntimeRegistry:
     def records(self) -> tuple[SpecRuntimeRecord, ...]:
         return tuple(self._records.values())
 
-    def records_for_symbol(self, symbol: str) -> tuple[SpecRuntimeRecord, ...]:
+    def records_for_symbol(
+        self, symbol: str, *, include_without_ee: bool = False,
+    ) -> tuple[SpecRuntimeRecord, ...]:
         normalized = _normalize_token(symbol).upper()
         if not normalized:
             return tuple()
         return tuple(
             record
             for record in self._records.values()
-            if (_record_has_strategy_ee(record) or no_overnight_rules(record))
+            if (include_without_ee or _record_has_strategy_ee(record) or no_overnight_rules(record))
             and normalized in _record_symbols(record)
         )
 
@@ -136,6 +138,7 @@ class SpecRiskRuntimeRegistry:
         *,
         symbol: str,
         identities: Sequence[str],
+        include_without_ee: bool = False,
     ) -> SpecRuntimeRecord | None:
         normalized_symbol = _normalize_token(symbol).upper()
         identity_set = {
@@ -145,15 +148,16 @@ class SpecRiskRuntimeRegistry:
         }
         if not normalized_symbol or not identity_set:
             return None
+        records = self.records_for_symbol(normalized_symbol, include_without_ee=include_without_ee)
         deployments = {value.split(":", 1)[1] for value in identity_set if value.startswith("spec-deployment:")}
         if deployments:
             if len(deployments) != 1:
                 return None
-            matches = [record for record in self.records_for_symbol(normalized_symbol)
+            matches = [record for record in records
                        if str(record.metadata.get("deploymentId") or record.metadata.get("deployment_id")) in deployments]
             return matches[0] if len(matches) == 1 else None
         matches: list[SpecRuntimeRecord] = []
-        for record in self.records_for_symbol(normalized_symbol):
+        for record in records:
             candidates = {
                 _normalize_token(record.strategy_id).lower(),
                 _normalize_token(record.metadata.get("metricsOwnerId")).lower(),

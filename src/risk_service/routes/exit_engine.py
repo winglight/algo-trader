@@ -49,6 +49,28 @@ async def update_position_exit_level(
         market = context.market_price
         direction = 1 if context.quantity > 0 else -1
         step = resolve_min_price_increment(context.symbol, sec_type)
+        if (levels := getattr(payload, "levels", None)) is not None:
+            edits = {field: round(round(value / step) * step, 10) if step else value
+                     for field, value in levels.items()}
+            if any(value <= 0 for value in edits.values()) or (
+                "sl" in edits and (edits["sl"] - market) * direction >= 0
+            ):
+                raise ValueError("exit_level_on_wrong_side_of_market")
+            if "sl" in edits and "tp" in edits and (edits["tp"] - edits["sl"]) * direction <= 0:
+                raise ValueError("exit_levels_out_of_order")
+            protection = service._position_protection
+            if is_copilot_protection(record):
+                saved = await protection.edit_trailing_level(record, context, None, None, levels=edits)
+            else:
+                saved = await protection.edit_manual_level(context, None, None, levels=edits)
+            if "tp" in saved and (market - saved["tp"]) * direction >= 0:
+                events = await service.evaluate_position(context, defer_order_io=True, _spec_prepared=True)
+            else:
+                events = ()
+            if not events and "sl" in saved:
+                protection.schedule(record, context, saved["sl"])
+            await service.publish_exit_summary_snapshot(evaluate_positions=False, force=True)
+            return {"position_id": context.position_lifecycle_id, "levels": saved}
         price = round(round(payload.price / step) * step, 10) if step else payload.price
         signed_gap = (price - market) * direction
         if price <= 0 or (payload.field == "sl" and signed_gap >= 0) or (payload.field == "tp" and signed_gap <= 0):

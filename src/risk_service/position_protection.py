@@ -132,19 +132,27 @@ class PositionProtection:
         client = await self.service._redis_manager.get_client()
         await client.hset(self._redis_key(context), mapping={key: str(value) for key, value in fields.items()})
 
-    async def edit_manual_level(self, context, field, price):
+    async def edit_manual_level(self, context, field, price, *, levels=None):
         async with self.service._lock:
             saved = await self.levels(context)
-            if not saved.get("trail_enabled"):
-                await self.save_level(context, field, price)
-                return
+            edits = levels if levels is not None else {field: price}
             quote = context.market_timestamp
+            if (levels is not None and quote is None) or (
+                quote is not None and quote.timestamp() < saved.get("quote_time", 0)
+            ):
+                raise ValueError("fresh_position_market_price_required")
+            if not saved.get("trail_enabled"):
+                if levels is None:
+                    await self.save_level(context, field, price)
+                else:
+                    await self._save_manual_trail(context, **edits, quote_time=quote.timestamp())
+                return edits
             if quote is None or quote.timestamp() < saved["trail_quote_time"]:
                 raise ValueError("fresh_position_market_price_required")
-            await self._save_manual_trail(context, **{
-                field: price, f"trail_{field}_points": abs(context.market_price - price),
-                "trail_quote_time": quote.timestamp(),
-            })
+            distances = {f"trail_{key}_points": abs(context.market_price - value) or saved[f"trail_{key}_points"]
+                         for key, value in edits.items()}
+            await self._save_manual_trail(context, **edits, **distances, trail_quote_time=quote.timestamp())
+            return edits
 
     async def change_manual_trail(self, context, *, enabled, expected_revision):
         service = self.service
@@ -175,9 +183,11 @@ class PositionProtection:
     async def evaluate_manual_levels(self, context):
         levels = await manual_levels(self.service, context)
         sl, tp = levels.get("sl"), levels.get("tp")
+        quote_time = context.market_timestamp
+        if levels.get("quote_time") and (quote_time is None or quote_time.timestamp() < levels["quote_time"]):
+            return None
         if not levels.get("trail_revision"):
             return crossing(context, sl, tp)
-        quote_time = context.market_timestamp
         if quote_time is None or quote_time.timestamp() < levels["trail_quote_time"]:
             return None
         crossed = crossing(context, sl, tp)
@@ -231,7 +241,7 @@ class PositionProtection:
     def confirmed(self, context):
         return self._receipts.get(self._identity(context), {}).get("confirmed_stop_price")
 
-    async def apply_copilot_levels(self, record, context):
+    async def apply_copilot_levels(self, record, context, *, enforce_quote_order=False):
         if trailing_points(record):
             return  # The EE state owns the trailing levels and their point distances.
         values = await self.levels(context)
@@ -240,6 +250,9 @@ class PositionProtection:
         state = ee_state(self.service, record, context)
         if is_copilot_protection(record) and mode_override(state) is not None:
             return  # The old manual-price cache cannot overwrite this lifecycle mode.
+        quote = context.market_timestamp
+        if enforce_quote_order and values.get("quote_time") and (quote is None or quote.timestamp() < values["quote_time"]):
+            return False
         if "sl" in values:
             state.risk.current_stop_price = values["sl"]
             state.risk.effective_stop_price = values["sl"]
@@ -317,64 +330,65 @@ class PositionProtection:
                         raise
                 return selected
 
-    async def edit_trailing_level(self, record, context, field, price):
+    async def edit_trailing_level(self, record, context, field, price, *, levels=None):
         service = self.service
         async with service._lock:
             await service._restore_spec_ee_state(record=record, context=context, strict=True)
             state = ee_state(service, record, context)
             risk = state.risk
             override = mode_override(state)
+            edits = dict(levels) if levels is not None else {field: price}
+            timestamp = getattr(context, "market_timestamp", None)
             if not override and not trailing_points(record):
-                await self.save_level(context, field, price)
-                return price
-            if override and not override[0]:
-                old = risk.model_copy(deep=True)
-                if field == "sl":
-                    risk.current_stop_price = risk.effective_stop_price = price
+                if levels is None:
+                    await self.save_level(context, field, price)
                 else:
-                    risk.current_take_profit_price = risk.manual_take_profit_price = price
-                try:
-                    await service._persist_spec_ee_state(record=record, context=context, strict=True)
-                except BaseException:
-                    state.risk = old
-                    raise
-                return price
-            defaults = trailing_points(record)
-            points = {**defaults, **risk.reference_trailing_points}
-            distance = float(abs(Decimal(str(price)) - Decimal(str(context.market_price))))
-            timestamp = context.market_timestamp
+                    saved = await self.levels(context)
+                    if timestamp is None or timestamp.timestamp() < saved.get("quote_time", 0):
+                        raise ValueError("fresh_position_market_price_required")
+                    await self._save_manual_trail(context, **edits, quote_time=timestamp.timestamp())
+                return edits if levels is not None else price
             last = service._parse_datetime_value(risk.trailing_price_timestamp)
             if last is not None and (timestamp is None or timestamp < last):
                 raise ValueError("fresh_position_market_price_required")
-            if (field == "tp" and "copilotPartialTarget" in points
-                    and not state.triggered_rules.get("copilot-partial-target", {}).get("triggered")
-                    and distance <= points["copilotPartialTarget"]):
-                raise ValueError("trailing_final_target_must_exceed_first_target")
-
             old = risk.model_copy(deep=True)
-            if risk.initial_stop_price is None:
-                risk.initial_stop_price = trailing_reference_price(
-                    state, state.position.entry_price, defaults["copilotStop"], stop=True,
-                )
-                risk.initial_risk_points = defaults["copilotStop"]
-            points["copilotStop" if field == "sl" else "copilotTarget"] = distance
-            risk.reference_trailing_points = points
+            if override and not override[0]:
+                if "tp" in edits:
+                    risk.manual_take_profit_price = edits["tp"]
+            else:
+                defaults = trailing_points(record)
+                points = {**defaults, **risk.reference_trailing_points}
+                if "tp" in edits:
+                    crossed = crossing(context, None, edits["tp"]) is not None
+                    distance = float(abs(Decimal(str(edits["tp"])) - Decimal(str(context.market_price))))
+                    if (not crossed and "copilotPartialTarget" in points
+                            and not state.triggered_rules.get("copilot-partial-target", {}).get("triggered")
+                            and distance <= points["copilotPartialTarget"]):
+                        raise ValueError("trailing_final_target_must_exceed_first_target")
+                    points["copilotTarget"] = distance or points["copilotTarget"]
+                if "sl" in edits:
+                    points["copilotStop"] = float(abs(Decimal(str(edits["sl"])) - Decimal(str(context.market_price))))
+                    if risk.initial_stop_price is None:
+                        risk.initial_stop_price = trailing_reference_price(
+                            state, state.position.entry_price, defaults["copilotStop"], stop=True,
+                        )
+                        risk.initial_risk_points = defaults["copilotStop"]
+                    existing = risk.effective_stop_price or risk.current_stop_price or risk.initial_stop_price
+                    edits["sl"] = max(existing, edits["sl"]) if context.quantity > 0 else min(existing, edits["sl"])
+                    risk.current_stop_rule_id = "copilot-stop"
+                risk.reference_trailing_points = points
+            if "sl" in edits:
+                risk.current_stop_price = risk.effective_stop_price = edits["sl"]
+            if "tp" in edits:
+                risk.current_take_profit_price = edits["tp"]
             if timestamp is not None:
                 risk.trailing_price_timestamp = timestamp.isoformat()
-            if field == "sl":
-                existing = risk.effective_stop_price or risk.current_stop_price or risk.initial_stop_price
-                price = max(existing, price) if context.quantity > 0 else min(existing, price)
-                risk.current_stop_price = price
-                risk.effective_stop_price = price
-                risk.current_stop_rule_id = "copilot-stop"
-            else:
-                risk.current_take_profit_price = price
             try:
                 await service._persist_spec_ee_state(record=record, context=context, strict=True)
-            except Exception:
+            except BaseException:
                 state.risk = old
                 raise
-        return price
+        return edits if levels is not None else edits[field]
 
     def _save_receipt(self, context, receipt):
         key = self._identity(context)
@@ -483,7 +497,8 @@ class PositionProtection:
                     await service._restore_spec_ee_state(record=record, context=context)
                     await restore(service, record, context)
                 target = await desired_stop(service, record, context)
-                if target is None and record.exit_engine_spec and service._spec_ee_state_store is not None:
+                if (target is None and record.exit_engine_spec and record.exit_engine_spec.enabled
+                        and service._spec_ee_state_store is not None):
                     await service._restore_spec_ee_state(record=record, context=context)
                     await restore(service, record, context)
                     state = ee_state(service, record, context)
@@ -676,6 +691,8 @@ def manual_fixed_rules(service, context):
 async def manual_levels(service, context, *, saved_levels=None):
     levels = (await service._position_protection.levels(context)
               if saved_levels is None else dict(saved_levels))
+    if levels.get("sl") is not None or levels.get("tp") is not None:
+        return levels
     position = await service._state_store.get_position(
         context.symbol, local_symbol=context.local_symbol, contract_id=context.contract_id,
     )
@@ -683,13 +700,15 @@ async def manual_levels(service, context, *, saved_levels=None):
             or not math.isclose(position.quantity, context.quantity, abs_tol=1e-9) or context.avg_cost is None):
         return levels
     rules = manual_fixed_rules(service, context)
+    if not rules or sum(1 for peer in await service._state_store.list_positions()
+                        if peer.quantity and peer.symbol.upper() == context.symbol.upper()
+                        and peer.account == context.account) != 1:
+        return levels
     sign = 1 if context.quantity > 0 else -1
     for field, direction, price_key, offset_key in (
         ("sl", -sign, "stop_loss_price", "stop_loss_offset"),
         ("tp", sign, "take_profit_price", "take_profit_offset"),
     ):
-        if field in levels:
-            continue
         candidates = []
         for rule in rules:
             price = getattr(rule, price_key)
@@ -707,7 +726,8 @@ async def manual_levels(service, context, *, saved_levels=None):
 async def desired_stop(service, record, context):
     if record is MANUAL_RECORD:
         return (await manual_levels(service, context)).get("sl")
-    if service._spec_ee_state_store is None or not context.position_lifecycle_id or record.exit_engine_spec is None:
+    if (service._spec_ee_state_store is None or not context.position_lifecycle_id
+            or record.exit_engine_spec is None or not record.exit_engine_spec.enabled):
         return None
     state = ee_state(service, record, context)
     return state.risk.current_stop_price or state.risk.effective_stop_price or state.risk.initial_stop_price

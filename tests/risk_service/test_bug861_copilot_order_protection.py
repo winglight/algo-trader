@@ -63,6 +63,60 @@ async def test_first_broker_stop_uses_the_opening_execution_average(trail_stop):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["fixed", "trail_stop"])
+async def test_position_dialog_reads_opening_levels_and_queues_a_crossed_saved_target(monkeypatch, mode):
+    from datetime import datetime, timezone
+
+    import fakeredis.aioredis
+
+    from src.position_exit_level_contract import PositionExitLevelUpdate
+    from src.risk_service import position_protection
+    from src.risk_service.routes.exit_engine import update_position_exit_level
+    from src.risk_service.strategy_positions import summary
+
+    service, base, repo, client, _, _ = await setup()
+    operation = "a" * 64
+    record = build_spec_runtime_record(build(
+        dict(symbol="MNQ", side="buy", timeframe="5m", entryPrice="100",
+             stopLossPrice="90", takeProfitPrices=["135"]), operation, {}, ee_mode=mode,
+    ))
+    service._spec_runtime_registry.replace_for_symbol("MNQ", [record])
+    opening = repo.rows[0]
+    opening.update(metrics_owner_id=f"copilot-plan:{operation}", deployment_id=None, package_id=None,
+                   package_version_id=None, strategy="copilot", workflow_id=record.workflow_id,
+                   spec_hash=record.spec_hash)
+    opening["raw_payload"]["metadata"] = {
+        "entrySignal": {"referenceLevels": {"copilotStop": 90, "copilotTarget": 135}},
+    }
+    redis = fakeredis.aioredis.FakeRedis()
+    service._redis_manager = SimpleNamespace(get_client=AsyncMock(return_value=redis))
+    service._position_evaluation_session = AsyncMock(return_value="RTH")
+    service.publish_exit_summary_snapshot = AsyncMock()
+    base.market_price = 115
+    base.market_timestamp = datetime.now(timezone.utc)
+    try:
+        (owned,) = await contexts(service, base)
+        (before,) = await summary(service, "MNQ")
+        assert (before["stop_loss_price"], before["take_profit_price"]) == (90, 135)
+        assert before["price_editable"] and before["exit_level_source"] == "position"
+        monkeypatch.setattr(position_protection, "editable_position", AsyncMock(return_value=(record, owned, "FUT")))
+        payload = PositionExitLevelUpdate(symbol="MNQ", contract_id=owned.contract_id,
+            position_id=owned.position_lifecycle_id, levels={"sl": 95, "tp": 113})
+        request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(risk_service=service)))
+        receipt = await update_position_exit_level(request, payload, "fixture")
+        assert receipt["levels"] == {"sl": 95, "tp": 113}
+        await service._live_position_orders.stop()
+        (exit_order,) = [item for item in client.submissions if item.order_type == OrderType.MARKET]
+        assert exit_order.rule_id == "spec-ee:copilot:copilot-target"
+        assert exit_order.quantity == 1 and exit_order.metrics_owner_id == f"copilot-plan:{operation}"
+        (updated,) = await summary(service, "MNQ")
+        assert (updated["stop_loss_price"], updated["take_profit_price"]) == (95, 113)
+    finally:
+        await redis.aclose()
+        await client.aclose()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('price,reason', [(90, 'stop'), (120, 'profit')])
 async def test_copilot_order_has_scoped_native_stop_target_and_notes_without_deployment(price, reason):
     service, base, repo, client, _, _ = await setup()

@@ -462,6 +462,7 @@ class RiskService:
         self._order_queue: deque[_PendingOrder] = deque()
         self._live_position_orders = LivePositionOrders()
         self._position_protection = PositionProtection(self)
+        self._asset_exit_engines: dict[tuple, RiskEngine] = {}
         self._market_data_helper: MarketDataSubscriptionBootstrapper | None = None
         self._market_data_owner_id: str | None = None
         self._market_data_throttles: dict[str, float | None] = {}
@@ -1713,6 +1714,7 @@ class RiskService:
         position: Any,
         price: Any,
         atr_value: float | None,
+        trail_snapshot: Mapping[str, Any] | None = None,
     ) -> tuple[float | None, float | None]:
         if rule is None and not exit_config:
             return None, None
@@ -1737,6 +1739,11 @@ class RiskService:
             if take_mode == "fixed_price"
             else None
         )
+        if trail_snapshot is not None and base_price is not None:
+            if stop_price is not None and (stop_price - base_price) * direction > 1e-9:
+                stop_price = None
+            if take_price is not None and (take_price - base_price) * direction < -1e-9:
+                take_price = None
         stop_offset = (
             self._to_float(exit_config.get("stop_loss_offset"))
             if stop_mode in {"offset", "atr"}
@@ -1762,7 +1769,7 @@ class RiskService:
         if take_price is None and base_price is not None:
             if uses_atr_for_take and atr_value is not None:
                 take_price = base_price + direction * atr_value * (take_distance or 1.0)
-            elif not uses_atr_for_take and take_mode == "rr" and stop_price is not None:
+            elif take_mode == "rr" and stop_price is not None:
                 risk_unit = abs(base_price - stop_price)
                 take_price = base_price + direction * risk_unit * (take_distance or 2.0)
             elif take_mode == "offset" and take_distance is not None:
@@ -1800,7 +1807,7 @@ class RiskService:
                     if position_qty > 0
                     else market_price + atr_stop_distance
                 )
-                state_snapshot = self.engine.preview_atr_trailing_state(
+                state_snapshot = trail_snapshot if trail_snapshot is not None else self.engine.preview_atr_trailing_state(
                     summary_rule,
                     PositionRiskContext(
                         symbol=str(getattr(position, "symbol", None) or rule.symbol),
@@ -1814,7 +1821,11 @@ class RiskService:
                     ),
                 )
                 existing_stop = self._to_float(state_snapshot.get("trailing_stop_price"))
-                if position_qty > 0:
+                if trail_snapshot is not None:
+                    initial_stop = entry_price - direction * atr_stop_distance
+                    tighter = max if position_qty > 0 else min
+                    stop_price = existing_stop if existing_stop is not None else tighter(initial_stop, candidate_stop)
+                elif position_qty > 0:
                     stop_price = (
                         candidate_stop
                         if existing_stop is None
@@ -1832,6 +1843,8 @@ class RiskService:
                         take_price = market_price + take_distance_value
                     else:
                         take_price = market_price - take_distance_value
+                if trail_snapshot is not None:
+                    take_price = self._to_float(trail_snapshot.get("trailing_take_profit_price")) or take_price
 
         return stop_price, take_price
 
@@ -3025,6 +3038,7 @@ class RiskService:
 
         from .strategy_positions import projection_supported, summary as strategy_summary
         if projection_supported(self) and store is not None and self._spec_ee_state_store is not None:
+            asset_rule_ids = {rule.id for rule in strategy_rules if self._strategy_exit_rule_is_anonymous_asset_rule(rule)}
             for item in items:
                 try:
                     owned = await strategy_summary(self, item["symbol"])
@@ -3036,9 +3050,13 @@ class RiskService:
                 item["runtime"]["strategy_positions"] = owned
                 for field in ("stop_loss_price", "take_profit_price", "atr_value", "atr_timeframe"):
                     item["runtime"][field] = owned[0][field] if len(owned) == 1 else None
+                asset_rules = [rule for rule in item["settings"]["rules"] if rule["rule_id"] in asset_rule_ids]
                 item["settings"] = {"active_rule_id": None, "enabled": bool(owned),
-                                    "rule_type": "strategy_positions", "rules": []}
+                                    "rule_type": "strategy_positions", "rules": asset_rules}
                 if len(owned) == 1:
+                    if asset_id := owned[0].get("asset_exit_rule_id"):
+                        item["settings"]["active_rule_id"] = asset_id
+                        continue
                     owner = owned[0]["owner_id"]
                     record = MANUAL_RECORD if owner == "MANUAL" else self._spec_runtime_registry.resolve_by_strategy_identity(
                         symbol=item["symbol"], identities=[owner])
@@ -6024,15 +6042,16 @@ class RiskService:
             or normalized_symbol in self._spec_runtime_snapshot_unavailable
         ):
             return None
-        records = registry.records_for_symbol(normalized_symbol)
-        if not records:
-            return None
         if context.position_owner_id is not None:
-            record = registry.resolve_by_strategy_identity(symbol=normalized_symbol, identities=[context.position_owner_id])
+            record = registry.resolve_by_strategy_identity(symbol=normalized_symbol, identities=[context.position_owner_id],
+                                                          include_without_ee=True)
             if record is not None and (record.workflow_id != context.position_workflow_id
                                        or record.spec_hash != context.position_spec_hash):
                 return None
             return record
+        records = registry.records_for_symbol(normalized_symbol)
+        if not records:
+            return None
         cache_key = self._spec_position_cache_key(context.symbol, context.account)
         cache_entry = self._spec_position_cache.get(cache_key)
         if (
@@ -6759,6 +6778,9 @@ class RiskService:
         normalized_symbol = self._normalize_symbol(symbol)
         if not normalized_symbol:
             return
+        for key in list(self._asset_exit_engines):
+            if key[0] == normalized_symbol:
+                del self._asset_exit_engines[key]
         if self._spec_ee_state_store is not None:
             self._spec_ee_state_store.clear_for_symbol(normalized_symbol)
         if self._redis_manager is None:
@@ -6874,7 +6896,8 @@ class RiskService:
         from .entry_references import restore as restore_entry_references
         await restore_entry_references(self, record, context)
         if record.metadata.get("kind") == "copilot_order_protection" and context.position_lifecycle_id:
-            await self._position_protection.apply_copilot_levels(record, context)
+            if await self._position_protection.apply_copilot_levels(record, context, enforce_quote_order=True) is False:
+                return record, None, decision_trace_id
         if context.signal_batch_id is not None:
             try:
                 receipt = await read_receipt(self, context.signal_batch_id)
@@ -6936,7 +6959,7 @@ class RiskService:
         virtual_take_profit_breach = await self._virtual_futures_take_profit_breach_decision(
             record=record,
             context=context,
-        )
+        ) if _record_has_strategy_ee(record) else None
         if virtual_take_profit_breach is not None:
             admitted = await admit_signal_close(virtual_take_profit_breach)
             return record, admitted, decision_trace_id
@@ -8032,6 +8055,7 @@ class RiskService:
         if extended_hours_only and not self._has_extended_hours_exit(context.symbol):
             return ()
         from .strategy_positions import RecentOwnershipFailure, contexts, projection_supported
+        from . import asset_exit_fallback
         if context.position_owner_id is None and projection_supported(self):
             try:
                 owned = await contexts(self, context)
@@ -8041,18 +8065,18 @@ class RiskService:
                 self._append_exit_log(symbol=context.symbol, event="exit.ownership.unavailable", level="ERROR",
                                       details={"reason": str(exc)})
                 return ()
+            asset_exit_fallback.prune(self, context, owned)
             events = []
             if not extended_hours_only:
                 async with self._lock:
                     net_events = tuple(self.engine.evaluate_position(context, excluded_rule_ids=tuple(
                         rule.id for rule in self.engine.iter_rules_for_symbol(context.symbol)
                         if (rule.rule_type or "").lower() == "strategy_exit")))
-                if len(owned) == 1 and owned[0].position_owner_id == "MANUAL" and context.contract_id:
-                    from .position_protection import manual_fixed_rules
-                    scoped = {rule.id for rule in manual_fixed_rules(self, owned[0])}
-                    net_events = tuple(event for event in net_events if event.rule_id not in scoped or not (
-                        (event.metrics or {}).keys() & {"stop_threshold", "take_profit_threshold"}
-                    ))
+                from .position_protection import manual_fixed_rules
+                scoped = {rule.id for rule in manual_fixed_rules(self, context)}
+                net_events = tuple(event for event in net_events if event.rule_id not in scoped or not (
+                    (event.metrics or {}).keys() & {"stop_threshold", "take_profit_threshold"}
+                ))
                 if net_events:
                     if defer_order_io:
                         self._enqueue_live_position_events(context, net_events)
@@ -8084,6 +8108,8 @@ class RiskService:
                 if (candidate.rule_type or "").strip().lower() == "exit_template"
             }
             for rule in self.engine.iter_rules_for_symbol(context.symbol):
+                if context.position_lifecycle_id and self._strategy_exit_rule_is_anonymous_asset_rule(rule):
+                    continue  # Resolve the selected asset rule without changing its inherited settings.
                 exit_config = self._extract_exit_config_from_notes(rule.notes)
                 if not exit_config:
                     continue
@@ -8113,6 +8139,13 @@ class RiskService:
                 and spec_decision_trace_id is not None
                 else None
             )
+            if (spec_exit_event is None and spec_record is not None and not extended_hours_only
+                    and context.signal_batch_id is None and context.market_price is not None
+                    and (spec_decision or {}).get("action", {}).get("type") != "FREEZE_EE"
+                    and self._spec_market_bar_relation(context, self._spec_position_opened_at(context)) != "pre_entry"):
+                fallback = await asset_exit_fallback.resolve(self, spec_record, context)
+                if fallback is not None:
+                    spec_exit_event = asset_exit_fallback.evaluate(self, spec_record, fallback)
             shadowed_rule_ids = self._shadowed_strategy_exit_rule_ids(context)
             legacy_events = () if context.position_owner_id or extended_hours_only else tuple(
                 self.engine.evaluate_position(
@@ -9171,7 +9204,8 @@ class RiskService:
         strategy_id: str | None = None
         strategy_name: str | None = None
         metrics_owner_id: str | None = None
-        if rule is not None and (rule.rule_type or "").strip().lower() == "strategy_exit":
+        if (rule is not None and (rule.rule_type or "").strip().lower() == "strategy_exit"
+                and not (event.metrics or {}).get("asset_ee_fallback")):
             config = self._extract_exit_config_from_notes(rule.notes)
             strategy_id = self._to_text(config.get("strategy_id"))
             strategy_name = self._to_text(config.get("strategy_name"))
@@ -9187,7 +9221,7 @@ class RiskService:
                 self._to_text(metrics.get("origin_metrics_owner_id"))
                 or strategy_id
             )
-        elif event.rule_id.startswith("spec-ee:"):
+        elif event.rule_id.startswith("spec-ee:") or (event.metrics or {}).get("asset_ee_fallback"):
             metrics = event.metrics or {}
             strategy_id = self._to_text(metrics.get("origin_strategy_id"))
             strategy_name = self._to_text(metrics.get("origin_strategy_name"))
