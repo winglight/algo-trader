@@ -7,6 +7,7 @@ from dataclasses import replace
 import pytest
 
 from algo_trader_broker_sdk.options import BrokerOptionBinding
+from ati_shared_sdk.common.options.account_evidence import account_key
 from ati_shared_sdk.common.options.canonical import utc_string
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.models import ExecutionTarget
@@ -119,6 +120,70 @@ async def test_owned_calendar_refresh_schedules_expiry_protection_before_any_exi
         await actor.deadline('session', 'calendar_refresh')
         assert actor.schedule.call_args_list[0].args == ('session', 'expiry_exit', due)
         assert actor.schedule.call_args_list[1].args == ('session', 'expiry_cutoff', cutoff)
+    finally:
+        await actor.close()
+
+
+@pytest.mark.asyncio
+async def test_calendar_binding_refusal_waits_for_its_committed_source():
+    actor = runtime()
+    target = ExecutionTarget(account_id='account', broker='IBKR', environment='PAPER', profile_id='profile',
+                             expected_generation=1)
+    leg = N(leg_id='long', contract=N(contract_id='held-call', expiry=ny_date(datetime.now(timezone.utc))))
+    details = N(session=N(protection_session_id='session', execution_target=target,
+                          actual_legs=[N(leg_id='long', signed_contracts=1)]),
+                spec=N(legs=[leg]), active_close_intent_id=None, health_reasons=[])
+    actor.details['session'] = details
+    actor.calendar_legs['session'] = [leg]
+    calendar = actor.guardian.exit_calendar = ExitCalendar(None)
+    stale = OptionDomainError('EXECUTION_TARGET_CHANGED', 'The native connection changed.')
+    calendar.preload = AsyncMock(side_effect=[stale, None])
+    actor.schedule = Mock()
+
+    await actor.deadline('session', 'calendar_refresh')
+    await actor.deadline('session', 'calendar_refresh')
+    await actor.check_market_session('session')
+    actor.market_source_changed({'another-account'})
+    calendar.preload.assert_awaited_once()
+    actor.schedule.assert_not_called()
+
+    actor.market_source_changed({account_key(target)})
+    assert 'session' not in actor.calendar_source_wait
+    assert any(call.args[:2] == ('session', 'market_session') for call in actor.schedule.call_args_list)
+    await actor.deadline('session', 'calendar_refresh')
+    assert calendar.preload.await_count == 2
+    assert calendar.preload.await_args.args[0].session.execution_target == target
+    await actor.close()
+
+
+@pytest.mark.asyncio
+async def test_quote_binding_refusal_waits_for_the_same_account(monkeypatch):
+    actor = runtime()
+    target = ExecutionTarget(account_id='account', broker='IBKR', environment='PAPER', profile_id='profile',
+                             expected_generation=1)
+    spec = N(execution_target=target, entry_policy=N(underlying_trigger=None, closed_bar_trigger=None),
+             exit_policy=N(rule=None))
+    actor.details['session'] = N(session=N(execution_target=target, guardian_epoch=1), exit_policy_override=None)
+
+    async def refused():
+        await asyncio.sleep(0)
+        raise OptionDomainError('EXECUTION_TARGET_CHANGED', 'The native connection changed.')
+        yield
+
+    market = Mock(side_effect=[refused(), Source()])
+    monkeypatch.setattr('src.risk_service.options_runtime.plan_market_changes', market)
+    try:
+        actor.watch('session', spec)
+        await until(lambda: 'session' in actor.quote_source_wait)
+        actor.watch('session', spec)
+        actor.market_source_changed({'another-account'})
+        actor.watch('session', spec)
+        assert market.call_count == 1
+
+        actor.market_source_changed({account_key(target)})
+        actor.watch('session', spec)
+        await until(lambda: market.call_count == 2)
+        assert market.call_args.args[1] is spec
     finally:
         await actor.close()
 

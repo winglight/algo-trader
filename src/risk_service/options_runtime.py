@@ -23,6 +23,7 @@ LEASE_RENEWAL_LEAD = timedelta(seconds=9)
 LEASE_RECOVERY_DELAYS = (1, 2, 4, 8, 16, 30)
 MARKET_TIMERS = {'lease_renewal', 'lease_expiry', 'lease_recovery', 'quote_expiry',
                  'due', 'exit_session', 'expiry_exit', 'carry_checkpoint', 'carry_deadline'}
+MARKET_SOURCE_REFUSALS = {'EXECUTION_TARGET_CHANGED', 'CONTRACT_BINDING_CHANGED'}
 
 
 class GuardianRuntime:
@@ -46,6 +47,8 @@ class GuardianRuntime:
         self.quote_deadlines, self.quote_expired = {}, set()
         self.price_tasks, self.price_dirty = {}, set()
         self.calendar_legs, self.calendar_pending = {}, set()
+        self.calendar_source_wait, self.quote_source_wait = set(), set()
+        self.market_source_versions = {}
         self.calendar_slots = asyncio.Semaphore(8)
         self.market_paused, self.market_checking, self.native_pending = set(), set(), set()
 
@@ -92,6 +95,8 @@ class GuardianRuntime:
         return False
 
     def watch(self, identity, spec, *, model=False):
+        if identity in self.quote_source_wait:
+            return
         policy = (self.details[identity].exit_policy_override or spec.exit_policy) if identity in self.details else spec.exit_policy
         spot = model or spec.entry_policy.underlying_trigger is not None or spec.entry_policy.closed_bar_trigger is not None or policy.rule is not None and policy.rule.mode == 'trailSpot'
         existing = self.specs.get(identity)
@@ -111,6 +116,7 @@ class GuardianRuntime:
         failures = 0
         while not self.stopping:
             source = None
+            version = self.market_source_versions.get(identity, 0)
             try:
                 market = self.guardian.market
                 require(market is not None and self.pubsub is not None, 'OPTION_STREAM_UNAVAILABLE', 'Guardian needs Market quote subscription transport.')
@@ -162,7 +168,12 @@ class GuardianRuntime:
                     raise
                 except Exception:
                     LOGGER.exception('Guardian quote failure could not be recorded; subscription recovery continues')
-                LOGGER.warning('Guardian quote subscription awaits source recovery: %s', getattr(exc, 'code', type(exc).__name__))
+                code = getattr(exc, 'code', type(exc).__name__)
+                LOGGER.warning('Guardian quote subscription awaits source recovery: %s', code)
+                if (code in MARKET_SOURCE_REFUSALS and identity in self.details
+                        and self.market_source_versions.get(identity, 0) == version):
+                    self.quote_source_wait.add(identity)
+                    return
             finally:
                 if source is not None:
                     try:
@@ -274,7 +285,7 @@ class GuardianRuntime:
         if not legs:
             return
         identity = details.session.protection_session_id
-        if self.market_blocked(identity):
+        if self.market_blocked(identity) or identity in self.calendar_source_wait:
             return
         existing = self.calendar_legs.get(identity)
         self.calendar_legs[identity] = legs
@@ -282,6 +293,32 @@ class GuardianRuntime:
             return
         at = self.guardian.exit_calendar.refresh_at(details, legs, now=now)
         self.schedule(identity, 'calendar_refresh', max(at,retry_floor) if retry_floor is not None else at)
+
+    async def preload_calendar(self, identity, details, legs):
+        version = self.market_source_versions.get(identity, 0)
+        try:
+            async with self.calendar_slots:
+                await self.guardian.exit_calendar.preload(details, legs, now=datetime.now(timezone.utc))
+        except OptionDomainError as exc:
+            LOGGER.warning('Option calendar preload waits for broker source: %s', exc.code)
+            if (exc.code in MARKET_SOURCE_REFUSALS and identity in self.details
+                    and self.market_source_versions.get(identity, 0) == version):
+                self.calendar_source_wait.add(identity)
+
+    def market_source_changed(self, keys):
+        if not keys:
+            return
+        now = datetime.now(timezone.utc)
+        for identity, details in self.details.items():
+            if '*' in keys or account_key(details.session.execution_target) in keys:
+                self.market_source_versions[identity] = self.market_source_versions.get(identity, 0) + 1
+                if identity in self.quote_source_wait:
+                    self.quote_source_wait.remove(identity)
+                    self.watchers.pop(identity, None)
+                if identity in self.calendar_source_wait:
+                    self.calendar_source_wait.remove(identity)
+                    self.schedule(identity, 'market_session', now)
+                    self.schedule_calendar(details, self.calendar_legs.get(identity, ()), now=now)
 
     def market_blocked(self, identity):
         return identity in self.market_paused or identity in self.market_checking
@@ -310,12 +347,9 @@ class GuardianRuntime:
         initial = identity in self.market_checking
         now = datetime.now(timezone.utc)
         closed, at = calendar.market_boundary(details, legs, now=now)
-        if closed is None and at <= now:
+        if closed is None and at <= now and identity not in self.calendar_source_wait:
             try:
-                async with self.calendar_slots:
-                    await calendar.preload(details, legs, now=datetime.now(timezone.utc))
-            except OptionDomainError as exc:
-                LOGGER.warning('Option market session awaits broker calendar: %s', exc.code)
+                await self.preload_calendar(identity, details, legs)
             except Exception:
                 LOGGER.exception('Option market session could not read the broker calendar')
             details = self.details.get(identity)
@@ -325,7 +359,8 @@ class GuardianRuntime:
             closed, at = calendar.market_boundary(details, legs, now=now)
         self.market_checking.discard(identity)
         # Keep a verified closure through a temporary outage at day rollover.
-        self.schedule(identity, 'market_session', max(at, now+timedelta(seconds=30)) if closed is None else at)
+        if closed is not None or identity not in self.calendar_source_wait:
+            self.schedule(identity, 'market_session', max(at, now+timedelta(seconds=30)) if closed is None else at)
         was_paused = identity in self.market_paused
         if closed:
             self.market_paused.add(identity)
@@ -362,7 +397,8 @@ class GuardianRuntime:
             self.quote_expired.discard(identity)
         self.details[identity] = details
         calendar = getattr(self.guardian, 'exit_calendar', None)
-        if calendar is not None and details.spec.legs and (identity, 'market_session') not in self.timers:
+        if (calendar is not None and details.spec.legs and (identity, 'market_session') not in self.timers
+                and identity not in self.calendar_source_wait):
             if identity not in self.market_checking:
                 now = datetime.now(timezone.utc)
                 self.market_checking.add(identity)
@@ -428,14 +464,13 @@ class GuardianRuntime:
         elif kind == 'carry_checkpoint':
             self.request_review(identity, immediate=True)
         elif kind == 'calendar_refresh':
+            if identity in self.calendar_source_wait:
+                return
             details = self.details[identity]
             legs = self.calendar_legs[identity]
             self.calendar_pending.add(identity)
             try:
-                async with self.calendar_slots:
-                    await self.guardian.exit_calendar.preload(details, legs, now=datetime.now(timezone.utc))
-            except OptionDomainError as exc:
-                LOGGER.warning('Option calendar preload waits for broker source: %s', exc.code)
+                await self.preload_calendar(identity, details, legs)
             finally:
                 self.calendar_pending.discard(identity)
                 if identity in self.details:
@@ -785,6 +820,9 @@ class GuardianRuntime:
                                 'orders.options.emergency.progress', 'runner.options.journal', 'runner.options.context', 'runner.options.financial', 'options.account'}
                     keys = {subject for topic, subject in hints if topic in relevant}
                     if reset or keys:
+                        self.market_source_changed({'*'} if reset else {
+                            subject for topic, subject in hints if topic in {'runner.options.context', 'orders.options.context'}
+                        })
                         refresh = reset or any(topic in {'orders.options.facts', 'runner.options.context'} for topic, _ in hints)
                         recovered = await self.sync_notified(None if reset or '*' in keys else keys, refresh=refresh,
                             recover=reset or any(topic in {'orders.options.facts', 'runner.options.financial'} for topic, _ in hints),
@@ -806,6 +844,9 @@ class GuardianRuntime:
 
     async def drop(self, identity):
         self.details.pop(identity, None)
+        self.calendar_source_wait.discard(identity)
+        self.quote_source_wait.discard(identity)
+        self.market_source_versions.pop(identity, None)
         self.market_paused.discard(identity)
         self.market_checking.discard(identity)
         self.native_pending.discard(identity)
