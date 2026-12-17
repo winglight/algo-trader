@@ -84,6 +84,36 @@ async def test_projection_publish_does_not_reevaluate_or_dispatch_exits():
 
 
 @pytest.mark.asyncio
+async def test_broker_stop_status_invalidates_only_affected_symbol_and_pushes_without_a_quote():
+    queue = asyncio.Queue()
+    published = asyncio.Queue()
+
+    async def listener():
+        while True:
+            yield await queue.get()
+
+    async def publish(**kwargs):
+        await published.put(kwargs)
+
+    service = SimpleNamespace(publish_exit_summary_snapshot=publish)
+    pubsub = SimpleNamespace(listen=AsyncMock(return_value=listener()))
+    monitor = RiskDataMonitor(RiskServiceSettings(), service, pubsub, None)
+    consumer = asyncio.create_task(monitor._consume_stop_changes("orders.status", orders_only=True))
+    try:
+        # First subscription also covers a Redis reconnect that missed a status.
+        assert await asyncio.wait_for(published.get(), 1) == {"evaluate_positions": False, "force": True}
+        service._native_position_cache = {("MNQ",): "old working", ("QQQ",): "unrelated"}
+        await queue.put({"symbol": "MNQ", "order_type": "STP", "rule_id": "spec-ee:manual:broker-stop",
+                         "status": "Cancelled"})
+        assert await asyncio.wait_for(published.get(), 1) == {"evaluate_positions": False, "force": True}
+        assert service._native_position_cache == {("QQQ",): "unrelated"}
+    finally:
+        consumer.cancel()
+        await asyncio.gather(consumer, return_exceptions=True)
+        await monitor.stop()
+
+
+@pytest.mark.asyncio
 async def test_monitor_shutdown_cancels_a_blocked_summary_without_leaking_a_task():
     entered = asyncio.Event()
     cancelled = asyncio.Event()

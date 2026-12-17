@@ -522,7 +522,10 @@ async def test_risk_monitor_subscribes_latest_price_pattern_channel() -> None:
     await asyncio.sleep(0)
     await monitor.stop()
 
-    assert pubsub.channels == ["market.price.latest-*"]
+    assert pubsub.channels == [
+        "market.price.latest-*", "orders.status",
+        "broker_runner.connection_state", "broker_runner.account_binding.changed",
+    ]
 
 
 class _RecordingPubSub:

@@ -2,7 +2,7 @@
 import ast
 import asyncio
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
@@ -134,6 +134,29 @@ def test_saved_broker_stop_is_unconfirmed_without_fresh_attested_native_evidence
     assert chart_preview_only["confirmed_protection"]["take_profit_price"] is None
 
 
+def test_only_current_working_stop_for_same_lot_is_confirmed_during_price_changes():
+    lot = Lot()
+    proof = {"positionId": "Lot1", "ownerId": "MANUAL", "contractId": 50, "status": "Submitted",
+             "side": "SELL", "remainingQuantity": 2, "price": 26030,
+             "observedAt": datetime.now(timezone.utc).isoformat()}
+
+    def project(working, saved):
+        return positions.confirmed_projection(lot, _proof(), mode="broker_stp", risk_stop=saved,
+            risk_target=26200, saved_stop=saved, working_broker_stop=working)["confirmed_protection"]
+
+    assert project(proof, 26030)["stop_loss_source"] == "broker_stp"
+    assert "saved_unconfirmed_stop_loss_price" not in project(proof, 26030)
+    pending = project(proof, 26040)
+    assert pending["stop_loss_price"] == 26030 and pending["saved_unconfirmed_stop_loss_price"] == 26040
+    updated = project({**proof, "price": 26040}, 26040)
+    assert updated["stop_loss_price"] == 26040 and "saved_unconfirmed_stop_loss_price" not in updated
+    for override in ({"positionId": "other"}, {"contractId": 51}, {"ownerId": "unexpected"},
+                     {"side": "BUY"}, {"remainingQuantity": 1}, {"status": "Cancelled"},
+                     {"observedAt": (datetime.now(timezone.utc) - timedelta(seconds=6)).isoformat()}):
+        unconfirmed = project({**proof, **override}, 26030)
+        assert unconfirmed["stop_loss_price"] is None and unconfirmed["saved_unconfirmed_stop_loss_price"] == 26030
+
+
 def test_gateway_default_compact_projection_omits_logs_and_unverified_rows():
     from fastapi.responses import JSONResponse
     import json
@@ -217,6 +240,7 @@ def test_put_first_sets_each_side_of_manual_and_fixed_copilot_lifecycle(monkeypa
                 "ee_state":lambda *_:state, "mode_override":lambda *_:None, "trailing_points":lambda *_:{},
             })
             protection = SimpleNamespace(service=runtime, save_level=AsyncMock(side_effect=save),
+                edit_manual_level=AsyncMock(side_effect=save),
                 routing=AsyncMock(return_value=("ibkr", "broker_stp")), confirmed=lambda _:None, schedule=AsyncMock())
             # Scheduling is a synchronous enqueue; never invoke a native transport.
             from unittest.mock import Mock

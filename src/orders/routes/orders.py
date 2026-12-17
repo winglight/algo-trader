@@ -1401,9 +1401,9 @@ async def get_strategy_positions(request: Request, symbol: str) -> dict[str, Any
         # The native position loop above already requires this exact account.
         current = observed
         if ledger.account_scope == {"adapterId": current.adapter_id, "accountId": current.account}:
-            from src.orders.manual_protection_projection import read_manual_stop_projection
-            payload["positions"] = await read_manual_stop_projection(
-                request.app.state, repository, owned, current, symbol=symbol,
+            from src.orders.manual_protection_projection import read_stop_projection
+            payload["positions"] = await read_stop_projection(
+                request.app.state, performance, client, owned, current, symbol=symbol,
             )
             payload["presentationScope"] = {
                 "schemaVersion": "strategy-position-presentation-scope.v1",

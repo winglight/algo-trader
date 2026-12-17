@@ -9,6 +9,7 @@ from typing import Any
 
 from ati_shared_sdk.common.risk.engine import PositionRiskContext
 from ati_shared_sdk.common.orders import OrderSide
+from ati_shared_sdk.common.pricing_defaults import normalize_stop_order_price
 from ati_shared_sdk.common.strategy_orders_api import OrdersClientResponseError
 
 
@@ -32,10 +33,10 @@ def projection_supported(service: Any) -> bool:
 
 
 def invalidate(service: Any, symbol: str | None = None) -> None:
-    cache = getattr(service, "_native_position_cache", {})
-    for key in list(cache):
-        if not symbol or key[0] == symbol.upper():
-            cache.pop(key, None)
+    service._native_position_cache = {
+        key: value for key, value in getattr(service, "_native_position_cache", {}).items()
+        if symbol and key[0] != symbol.upper()
+    }
 
 
 def presentation_scope(payload):
@@ -65,20 +66,39 @@ def _safe_price(value):
     return value if type(value) in (int, float) and math.isfinite(value) and value > 0 else None
 
 
-def confirmed_projection(context, identity, *, mode, risk_stop, risk_target, saved_stop=None, last_recorded_stop=None):
+def _working_broker_price(context, proof):
+    if (not isinstance(proof, Mapping)
+            or proof.get("contractId") != context.contract_id
+            or proof.get("positionId") != context.position_lifecycle_id
+            or proof.get("ownerId") != context.position_owner_id
+            or proof.get("status") not in ("Submitted", "PreSubmitted")
+            or proof.get("side") != ("SELL" if context.quantity > 0 else "BUY")
+            or _safe_price(proof.get("remainingQuantity")) != abs(context.quantity)):
+        return None
+    try:
+        at = datetime.fromisoformat(proof.get("observedAt"))
+    except (TypeError, ValueError):
+        return None
+    if at.utcoffset() is None or not 0 <= (datetime.now(timezone.utc) - at).total_seconds() < 5:
+        return None
+    return _safe_price(proof.get("price"))
+
+
+def confirmed_projection(context, identity, *, mode, risk_stop, risk_target, saved_stop=None,
+                         last_recorded_stop=None, working_broker_stop=None):
     if (not identity or not matches_presentation_account(identity, context)
             or not isinstance(context.contract_id, int) or isinstance(context.contract_id, bool) or context.contract_id <= 0
             or not context.position_lifecycle_id or not context.position_opened_at):
         return {}
-    # Retained broker ACKs have no attested current logical selection, broker
-    # observation timestamp, or cancellation watermark. Never promote them.
-    sl = _safe_price(risk_stop) if mode == "risk_market" else None
+    sl = _safe_price(risk_stop) if mode == "risk_market" else (
+        _working_broker_price(context, working_broker_stop) if mode == "broker_stp" else None
+    )
     tp = _safe_price(risk_target)
     saved = _safe_price(saved_stop)
     projection = {"stop_loss_price": sl, "take_profit_price": tp,
                   "stop_loss_source": mode if sl is not None else None,
                   "take_profit_source": "risk_trigger" if tp is not None else None}
-    if saved is not None and saved != sl:
+    if saved is not None and (sl is None or not math.isclose(saved, sl, rel_tol=0, abs_tol=1e-9)):
         projection["saved_unconfirmed_stop_loss_price"] = saved
     last_stop = _safe_price(last_recorded_stop)
     if last_stop is not None and mode == "broker_stp":
@@ -142,16 +162,26 @@ async def contexts(service: Any, context: PositionRiskContext, *, refresh: bool 
             raise ValueError("strategy_position_opposing_inventory_unresolved")
         # Keep the proof and lots atomically together on the pre-existing
         # short TTL. Nothing reads new account/protection facts on cache hits.
-        cache[key] = (signature, now, rows, identity)
+        if service._native_position_cache is cache:
+            cache[key] = (signature, now, rows, identity)
+        else:
+            # An order or binding changed while this read was in flight.
+            rows = [{k: v for k, v in row.items() if k != "workingBrokerStop"} for row in rows]
     if display_scope is not None and identity is not None:
         if not matches_presentation_account(identity, context):
             return []
         display_scope.update(identity)
     if display_scope is not None and identity is not None:
-        display_scope["lastManualStops"] = {
+        last_stops = {
             row["positionId"]: row["lastManagedStopPrice"] for row in rows
             if row.get("ownerId") == "MANUAL" and row.get("positionId") and _safe_price(row.get("lastManagedStopPrice")) is not None
         }
+        if last_stops:
+            display_scope["lastManualStops"] = last_stops
+        working_stops = {row["positionId"]: row["workingBrokerStop"]
+                         for row in rows if row.get("positionId") and row.get("workingBrokerStop")}
+        if working_stops:
+            display_scope["workingBrokerStops"] = working_stops
     result = []
     registry = service._spec_runtime_registry
     for row in rows:
@@ -279,6 +309,17 @@ async def summary(service: Any, symbol: str) -> list[dict[str, Any]]:
                 sl, tp = risk_stop, risk_target = asset_exit_fallback.displayed_prices(service, fallback)
                 atr, atr_timeframe = fallback[2].atr_value, fallback[1].get("atr_timeframe")
                 saved_stop, mode = None, "risk_market"
+            if mode == "broker_stp" and _safe_price(saved_stop) is not None:
+                saved_stop = normalize_stop_order_price(
+                    saved_stop, symbol=symbol, sec_type=position.sec_type,
+                    side="long" if context.quantity > 0 else "short",
+                )
+            projection = confirmed_projection(
+                context, identity, mode=mode if adapter or fallback is not None else None,
+                risk_stop=risk_stop, risk_target=risk_target, saved_stop=saved_stop,
+                last_recorded_stop=identity.get("lastManualStops", {}).get(context.position_lifecycle_id),
+                working_broker_stop=identity.get("workingBrokerStops", {}).get(context.position_lifecycle_id),
+            )
             result.append({"position_id": context.position_lifecycle_id, "owner_id": context.position_owner_id,
                 "deployment_id": record.metadata.get("deploymentId"),
                 "strategy_name": context.position_owner_name or context.position_owner_id,
@@ -290,11 +331,9 @@ async def summary(service: Any, symbol: str) -> list[dict[str, Any]]:
                 "exit_level_source": "asset_ee" if fallback is not None else "position",
                 **({"asset_exit_rule_id": fallback[0].id} if fallback is not None else {}),
                 "price_editable": can_edit, "stop_loss_execution": mode,
-                "confirmed_stop_price": service._position_protection.confirmed(context),
-                **confirmed_projection(context, identity, mode=mode if adapter or fallback is not None else None,
-                                       risk_stop=risk_stop, risk_target=risk_target, saved_stop=saved_stop,
-                                       last_recorded_stop=None if fallback is not None else
-                                       identity.get("lastManualStops", {}).get(context.position_lifecycle_id)),
+                "confirmed_stop_price": projection.get("confirmed_protection", {}).get("stop_loss_price")
+                if mode == "broker_stp" else None,
+                **projection,
                 **({"copilot_trail": trail_mode} if trail_mode is not None else {}),
                 **({"manual_trail": manual_trail} if manual_trail is not None else {})})
     return result

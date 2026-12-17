@@ -11,6 +11,7 @@ import asyncio
 from collections import deque
 from contextlib import suppress
 from datetime import datetime, timezone
+from functools import partial
 import logging
 import math
 from typing import Awaitable, Callable, Iterable, Mapping, Sequence
@@ -40,14 +41,18 @@ class RiskDataMonitor:
         service: RiskService,
         pubsub: PubSubChannel,
         state_store: RiskStateStore,
+        *,
+        broker_event_prefix: str = "broker_runner",
     ) -> None:
         self._settings = settings
         self._service = service
         self._pubsub = pubsub
         self._state = state_store
+        self._broker_event_prefix = broker_event_prefix
         self._tasks: list[asyncio.Task[None]] = []
         self._summary_task: asyncio.Task[None] | None = None
         self._summary_pending = False
+        self._summary_force = False
         self._price_workers: dict[str, asyncio.Task[None]] = {}
         self._pending_prices: dict[str, deque[PriceState]] = {}
         self._overflowing_price_queues: set[str] = set()
@@ -130,6 +135,20 @@ class RiskDataMonitor:
                     name="risk-order-fills-subscriber",
                 )
             )
+        orders_status_channel = _full_channel(
+            self._settings.orders_channel_prefix, self._settings.orders_status_channel,
+        )
+        stop_channels = (
+            ("stop-status", orders_status_channel, True),
+            ("stop-connection", f"{self._broker_event_prefix}.connection_state", False),
+            ("stop-account", f"{self._broker_event_prefix}.account_binding.changed", False),
+        )
+        for name, channel, orders_only in stop_channels:
+            if channel:
+                consumer = partial(self._consume_stop_changes, orders_only=orders_only)
+                self._tasks.append(asyncio.create_task(
+                    self._supervise_subscription(name, consumer, channel), name=f"risk-{name}-subscriber",
+                ))
 
     async def _supervise_subscription(
         self,
@@ -182,14 +201,16 @@ class RiskDataMonitor:
         self._price_recovery_tasks.clear()
         self._summary_task = None
         self._summary_pending = False
+        self._summary_force = False
         self._position_refresh_task = None
         self._position_refresh_started_at = None
 
-    def _request_summary_publish(self) -> None:
+    def _request_summary_publish(self, *, force=False) -> None:
         """Coalesce UI projections without blocking or dropping source prices."""
         if self._shutdown.is_set():
             return
         self._summary_pending = True
+        self._summary_force |= force
         if self._summary_task is None or self._summary_task.done():
             self._summary_task = asyncio.create_task(
                 self._publish_summaries(), name="risk-monitor-summary-publisher",
@@ -199,15 +220,43 @@ class RiskDataMonitor:
         try:
             while self._summary_pending and not self._shutdown.is_set():
                 self._summary_pending = False
+                force, self._summary_force = self._summary_force, False
                 try:
                     # Source consumers already evaluated these positions.
-                    await self._service.publish_exit_summary_snapshot(evaluate_positions=False)
+                    if force:
+                        await self._service.publish_exit_summary_snapshot(evaluate_positions=False, force=True)
+                    else:
+                        await self._service.publish_exit_summary_snapshot(evaluate_positions=False)
                 except asyncio.CancelledError:
                     raise
                 except Exception:
                     LOGGER.exception("Risk summary publication failed; awaiting the next source event")
         finally:
             self._summary_task = None
+
+    async def _consume_stop_changes(self, channel: str, *, orders_only: bool) -> None:
+        from .strategy_positions import invalidate
+
+        listener = await self._pubsub.listen(channel)
+        try:
+            # A reconnect may have missed a terminal status or account switch.
+            invalidate(self._service)
+            self._request_summary_publish(force=True)
+            async for payload in listener:
+                if not isinstance(payload, Mapping):
+                    continue
+                symbol = str(payload.get("symbol") or "").strip().upper()
+                if orders_only and (
+                    not symbol or payload.get("order_type") != "STP"
+                    or not str(payload.get("rule_id") or "").endswith(":broker-stop")
+                ):
+                    continue
+                invalidate(self._service, symbol if orders_only else None)
+                self._request_summary_publish(force=True)
+        finally:
+            if callable(getattr(listener, "aclose", None)):
+                with suppress(Exception):
+                    await listener.aclose()
 
     async def _consume_prices(self, channel: str) -> None:
         listener = None

@@ -908,7 +908,10 @@ def create_app(
         risk_service.settings = effective_settings
 
         if monitor is None and pubsub_channel is not None:
-            monitor = RiskDataMonitor(settings, risk_service, pubsub_channel, state_store)
+            monitor = RiskDataMonitor(
+                settings, risk_service, pubsub_channel, state_store,
+                broker_event_prefix=env_map.get("BROKER_RUNNER_EVENT_CHANNEL_PREFIX") or "broker_runner",
+            )
             resources.monitor = monitor
 
         orders_endpoint = orders_config_resolver.endpoint

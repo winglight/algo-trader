@@ -1135,7 +1135,7 @@ class OrderRepository(BaseRepository):
         )
         return [OrderRecord.from_row(row) for row in rows]
 
-    async def list_manual_working_stops(
+    async def list_position_stop_candidates(
         self, *, symbol: str, adapter_id: str, account: str,
         contracts: tuple[str, ...], lifecycles: tuple[str, ...],
     ) -> list[OrderRecord]:
@@ -1146,8 +1146,8 @@ class OrderRepository(BaseRepository):
         rows = await self.fetch_all(
             "SELECT * FROM orders WHERE is_deleted = 0 AND symbol = ? "
             "AND adapter_id = ? AND account = ? AND order_type = 'STP' "
-            "AND metrics_owner_id = 'MANUAL' AND order_source = 'risk' "
-            "AND rule_id = 'spec-ee:manual:broker-stop' AND status IN ('Submitted', 'PreSubmitted') "
+            "AND order_source = 'risk' AND rule_id LIKE 'spec-ee:%:broker-stop' "
+            "AND status NOT IN ('Filled', 'Cancelled', 'ApiCancelled', 'Rejected') "
             f"AND contract_fingerprint IN ({contract_ids}) "
             "AND REPLACE(JSON_EXTRACT(CASE WHEN JSON_VALID(raw_payload) THEN raw_payload ELSE '{}' END, "
             "'$.metadata.strategy_position_scope.positionId'), '\"', '') "

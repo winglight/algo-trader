@@ -156,6 +156,63 @@ async def test_asset_exit_is_only_used_for_the_unprotected_lot_and_keeps_its_ord
 
 
 @pytest.mark.asyncio
+async def test_orders_working_stp_readback_drives_risk_summary_through_amend_and_cancellation():
+    from src.orders.performance_service import CurrentPerformanceAccountScope
+    from src.risk_service.position_protection import ee_state
+    from src.risk_service.strategy_positions import summary
+    from tests.orders.test_manual_protection_projection import native_stop
+
+    service, context, repo, client, strategy, _ = await setup()
+    try:
+        for fill in repo.rows:
+            fill.update(adapter_id="ibkr_paper", fill_adapter_id="ibkr_paper")
+        initial = await contexts(service, context)
+        lot = next(row for row in initial if row.position_owner_id == "spec-deployment:6")
+        selected = CurrentPerformanceAccountScope("ibkr_paper", "fixture-paper", "fixture", "DU1", 1, "PAPER")
+        repo.performance_account_scope_provider = AsyncMock(return_value=selected)
+        stop = OrderRecord(
+            id=51, adapter_id="ibkr_paper", account="DU1", symbol="MNQ", sec_type="FUT",
+            contract_fingerprint=f"conid:{lot.contract_id}", metrics_owner_id=lot.position_owner_id,
+            client_order_id="stp-ref", adapter_order_id="9", adapter_order_ref="88",
+            status=OrderStatus.SUBMITTED, order_type=OrderType.STOP, side=OrderSide.SELL,
+            order_source="risk", position_effect="CLOSE", entry_order_links=list(lot.position_entry_links),
+            raw_payload={"metadata": {"managed_broker_stop": True, "strategy_position_scope": scope(lot)}},
+        )
+        repo.list_position_stop_candidates = AsyncMock(return_value=[stop])
+        def broker_stop(price):
+            update = native_stop(account="DU1", contract=lot.contract_id, side="SELL", price=price)
+            update.adapter_id = "ibkr_paper"
+            return update
+        client.broker.request_open_orders = AsyncMock(return_value=[broker_stop(60)])
+        service._position_protection.routing = AsyncMock(return_value=("ibkr_paper", "broker_stp"))
+        risk = ee_state(service, strategy, lot).risk
+        risk.current_stop_price = 60
+        invalidate(service, "MNQ")
+
+        async def read():
+            rows = await summary(service, "MNQ")
+            return next(row["confirmed_protection"] for row in rows if row["position_id"] == lot.position_lifecycle_id)
+
+        assert (await read())["stop_loss_source"] == "broker_stp"
+        risk.current_stop_price = 70
+        pending = await read()
+        assert pending["stop_loss_price"] == 60 and pending["saved_unconfirmed_stop_loss_price"] == 70
+
+        client.broker.request_open_orders.return_value = [broker_stop(70)]
+        invalidate(service, "MNQ")
+        confirmed = await read()
+        assert confirmed["stop_loss_price"] == 70 and "saved_unconfirmed_stop_loss_price" not in confirmed
+
+        client.broker.request_open_orders.return_value = []
+        invalidate(service, "MNQ")
+        cancelled = await read()
+        assert cancelled["stop_loss_price"] is None and cancelled["saved_unconfirmed_stop_loss_price"] == 70
+        assert client.submissions == []
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("detail", [
     "strategy_position_flat_boundary_unavailable",
     {"code": "ACCOUNT_SCOPE_UNAVAILABLE", "reason": "UPSTREAM_UNAVAILABLE"},

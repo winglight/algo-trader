@@ -394,7 +394,11 @@ class PositionProtection:
         key = self._identity(context)
         previous = self._receipts.get(key)
         self._receipts[key] = dict(receipt)
-        return previous != receipt
+        changed = previous != receipt
+        if changed:
+            from .strategy_positions import invalidate
+            invalidate(self.service, context.symbol)
+        return changed
 
     def _tracked(self, record, context, receipt):
         from .service import _ProtectiveStopState
