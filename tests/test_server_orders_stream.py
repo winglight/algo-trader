@@ -2,7 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import time
+from types import SimpleNamespace
 from typing import Any
+
+import pytest
+from redis.exceptions import ConnectionError as RedisConnectionError, ResponseError
 
 from src.server.orders_stream import OrdersSnapshotBroadcaster
 
@@ -50,3 +54,99 @@ def test_snapshot_refresh_inside_minimum_interval_is_delayed_not_dropped() -> No
         ]
 
     asyncio.run(_run())
+
+
+class _RedisListener:
+    def __init__(self) -> None:
+        self.received: asyncio.Queue[Any] = asyncio.Queue()
+        self.close_count = 0
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        value = await self.received.get()
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    async def aclose(self) -> None:
+        self.close_count += 1
+
+
+@pytest.mark.parametrize("failure_phase", ["subscribe", "listen"])
+def test_orders_snapshot_resumes_after_redis_rdb_recovers(failure_phase, monkeypatch):
+    async def run():
+        unavailable = ResponseError(
+            "MISCONF Redis is configured to save RDB snapshots "
+            "(stop-writes-on-bgsave-error option)"
+        )
+        failed = _RedisListener()
+        recovered = _RedisListener()
+        fills = _RedisListener()
+        failed.received.put_nowait(unavailable)
+        first_status_subscription = asyncio.Event()
+        recovery_probe_started = asyncio.Event()
+        allow_recovery = asyncio.Event()
+        refreshes: asyncio.Queue[None] = asyncio.Queue()
+        status_attempts = 0
+        probe_attempts = 0
+
+        async def listen(channel):
+            nonlocal status_attempts
+            if channel == "orders.fill":
+                return fills
+            status_attempts += 1
+            if status_attempts == 1:
+                first_status_subscription.set()
+                if failure_phase == "subscribe":
+                    raise unavailable
+                return failed
+            return recovered
+
+        async def load_snapshot(_filters):
+            refreshes.put_nowait(None)
+            return {"orders": []}
+
+        async def ping():
+            nonlocal probe_attempts
+            probe_attempts += 1
+            recovery_probe_started.set()
+            if failure_phase == "listen" and probe_attempts == 1:
+                raise RedisConnectionError("Redis restarted during recovery")
+            await allow_recovery.wait()
+
+        async def get_redis_client():
+            return SimpleNamespace(ping=ping)
+
+        broadcaster = OrdersSnapshotBroadcaster(
+            SimpleNamespace(get_client=get_redis_client), _Hub(), object(),
+            debounce_seconds=0,
+            min_refresh_interval=0,
+            pubsub_factory=lambda _: SimpleNamespace(listen=listen),
+        )
+        monkeypatch.setattr(broadcaster, "_get_snapshot_payload", load_snapshot)
+        await broadcaster.start()
+        try:
+            await asyncio.wait_for(first_status_subscription.wait(), timeout=3)
+            fills.received.put_nowait({"event": "orders.fill"})
+            await asyncio.wait_for(refreshes.get(), timeout=3)
+            assert status_attempts == 1
+
+            await asyncio.wait_for(recovery_probe_started.wait(), timeout=3)
+            assert status_attempts == 1
+            allow_recovery.set()
+            await asyncio.wait_for(refreshes.get(), timeout=5)
+            assert status_attempts == 2
+            assert probe_attempts == (2 if failure_phase == "listen" else 1)
+            assert failed.close_count == (1 if failure_phase == "listen" else 0)
+
+            recovered.received.put_nowait({"event": "orders.status"})
+            await asyncio.wait_for(refreshes.get(), timeout=3)
+        finally:
+            await broadcaster.stop()
+
+        assert recovered.close_count == fills.close_count == 1
+        assert status_attempts == 2
+
+    asyncio.run(run())

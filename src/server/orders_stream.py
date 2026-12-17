@@ -13,6 +13,13 @@ import time
 from typing import Any, Callable, Literal, Mapping, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
+from redis.exceptions import (
+    AuthenticationError,
+    AuthorizationError,
+    ConnectionError as RedisConnectionError,
+    ResponseError,
+    TimeoutError as RedisTimeoutError,
+)
 from ati_shared_sdk.common.orders import OrderStatus
 
 from .orders import OrderServiceClient, OrderListResponse
@@ -137,9 +144,9 @@ class OrdersSnapshotBroadcaster:
             LOGGER.debug("Orders snapshot broadcaster has no Redis channels configured")
             return
 
-        # Use high-level PubSubChannel which implements auto-reconnect and resubscribe
+        factory = self._pubsub_factory or PubSubChannel
         try:
-            pub = PubSubChannel(self._redis_manager)
+            pub = factory(self._redis_manager)
         except Exception as exc:  # pragma: no cover - redis optional dependency
             LOGGER.error("Unable to initialise Redis pubsub for order snapshots: %s", exc)
             return
@@ -148,56 +155,61 @@ class OrdersSnapshotBroadcaster:
             "Listening for order updates on channels: %s", ", ".join(self._channels)
         )
 
-        listeners: list[Any] = []
-        tasks: list[asyncio.Task] = []
-
-        async def _pump(listener: Any, channel_name: str) -> None:
-            try:
-                async for _ in listener:
-                    if self._stop_event.is_set():
-                        break
-                    self._refresh_trigger.set()
-            except asyncio.CancelledError:  # cooperative shutdown
-                raise
-            except Exception as exc:  # pragma: no cover - defensive logging
-                LOGGER.warning(
-                    "Error while reading Redis order events on %s: %s", channel_name, exc
-                )
-            finally:
-                with contextlib.suppress(Exception):
-                    await listener.aclose()
-
-        try:
-            # Create a listener per channel to ensure independent reconnect/resubscribe
-            for channel in self._channels:
+        async def _pump(channel: str) -> None:
+            retry_delay = 0.0
+            while not self._stop_event.is_set():
+                listener = None
                 try:
+                    if retry_delay:
+                        # An existing Pub/Sub pool can subscribe while Redis still rejects PING.
+                        client = await self._redis_manager.get_client()
+                        await client.ping()
                     listener = await pub.listen(channel)
-                except asyncio.CancelledError:
-                    raise
+                    if retry_delay:
+                        # Re-read the canonical snapshot after the delivery gap.
+                        self._refresh_trigger.set()
+                    async for _ in listener:
+                        self._refresh_trigger.set()
+                        retry_delay = 0.0
+                    return
                 except Exception as exc:
-                    LOGGER.warning(
-                        "Failed to subscribe to Redis channel %s: %s", channel, exc
+                    message = str(exc)
+                    rdb_write_blocked = (
+                        isinstance(exc, ResponseError)
+                        and message.startswith("MISCONF ")
+                        and "stop-writes-on-bgsave-error" in message
                     )
-                    await asyncio.sleep(0.5)
-                    continue
-                listeners.append(listener)
-                task = asyncio.create_task(
-                    _pump(listener, str(channel)), name=f"orders-events.{channel}"
-                )
-                tasks.append(task)
+                    recovery_interrupted = (
+                        retry_delay > 0
+                        and isinstance(exc, (RedisConnectionError, RedisTimeoutError))
+                        and not isinstance(exc, (AuthenticationError, AuthorizationError))
+                    )
+                    if not (rdb_write_blocked or recovery_interrupted):
+                        LOGGER.warning("Redis order event stream failed on %s: %s", channel, exc)
+                        return
+                    retry_delay = min(max(1.0, retry_delay * 2), 15.0)
+                    LOGGER.warning(
+                        "Redis order event stream on %s awaits Redis recovery; retrying in %ss",
+                        channel, retry_delay,
+                    )
+                finally:
+                    if listener is not None:
+                        with contextlib.suppress(Exception):
+                            await listener.aclose()
+                await asyncio.sleep(retry_delay)
 
-            # Wait until stop signal
+        tasks = [
+            asyncio.create_task(_pump(channel), name=f"orders-events.{channel}")
+            for channel in self._channels
+        ]
+        try:
             await self._stop_event.wait()
         finally:
-            # Cancel and cleanup listener tasks
             for task in tasks:
                 task.cancel()
             for task in tasks:
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
-            for listener in listeners:
-                with contextlib.suppress(Exception):
-                    await listener.aclose()
             LOGGER.info(
                 "Stopped listening for order updates on channels: %s",
                 ", ".join(self._channels),
