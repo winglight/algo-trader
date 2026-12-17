@@ -7,12 +7,13 @@ import pytest
 
 from ati_shared_sdk.common.orders import OrderSide, OrderStatus, OrderType
 from ati_shared_sdk.common.risk.engine import PositionRiskContext
+from ati_shared_sdk.common.strategy_orders_api import OrdersClientResponseError
 from src.orders.config import OrdersServiceSettings
 from src.orders.managed_stop import observe, verify_terminal
 from src.orders.models import OrderRecord
 from src.orders.service import OrderExecutionService
 from src.risk_service.config import RiskServiceSettings
-from src.risk_service.position_protection import BROKER, MANUAL_RECORD, RISK
+from src.risk_service.position_protection import BROKER, MANUAL_RECORD, RISK, PositionProtection
 from src.risk_service.service import RiskService
 
 
@@ -91,6 +92,49 @@ async def test_working_futures_stop_keeps_its_price_when_automatic_target_is_loo
     await protection.reconcile(MANUAL_RECORD, position, desired, force=True)
     args = orders.modify_stop_order.await_args.kwargs
     assert (args["id"], args["stop_price"], args["manual_price"]) == (51, desired, True)
+    orders.submit_order.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('rejected', [False, True])
+async def test_unchanged_stop_amendment_is_not_resent_while_awaiting_native_evidence(rejected):
+    service, orders, position = setup(1)
+    native = {'id': 51, 'status': 'PreSubmitted', 'quantity': 1, 'filled_quantity': 0,
+              'confirmed_stop_price': 26440}
+    orders.managed_stop_observation.return_value = native
+    saved = {}
+
+    async def set_value(key, value, *, get):
+        assert get
+        previous = saved.get(key)
+        saved[key] = value
+        return previous
+
+    service._redis_manager = SimpleNamespace(get_client=AsyncMock(return_value=SimpleNamespace(set=set_value)))
+    protection = service._position_protection
+
+    if rejected:
+        orders.modify_stop_order.side_effect = OrdersClientResponseError(400, 'ORDINARY_ORDER_IDENTITY_MISMATCH')
+        with pytest.raises(OrdersClientResponseError):
+            await protection.reconcile(MANUAL_RECORD, position, 26700.5)
+        orders.modify_stop_order.side_effect = None
+    else:
+        await protection.reconcile(MANUAL_RECORD, position, 26700.5)
+
+    restarted = PositionProtection(service)
+    restarted.routing = protection.routing
+    restarted.levels = protection.levels
+    await restarted.reconcile(MANUAL_RECORD, position, 26700.5, force=True)
+    orders.modify_stop_order.assert_awaited_once()
+
+    await restarted.reconcile(MANUAL_RECORD, position, 26701, force=True)
+    assert orders.modify_stop_order.await_count == 2
+    assert orders.modify_stop_order.await_args.kwargs['stop_price'] == 26701
+
+    orders.managed_stop_observation.return_value = {**native, 'confirmed_stop_price': 26701}
+    await restarted.reconcile(MANUAL_RECORD, position, 26701, force=True)
+    assert orders.modify_stop_order.await_count == 2
+    assert restarted.confirmed(position) == 26701
     orders.submit_order.assert_not_awaited()
 
 

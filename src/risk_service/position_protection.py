@@ -84,6 +84,7 @@ class PositionProtection:
         self._receipts = {}
         self._initial_stop_retry_at = {}
         self._initial_stop_projection_log_at = {}
+        self._stop_amendment_attempts = {}
 
     def invalidate_policy(self):
         self._policy.clear()
@@ -108,6 +109,24 @@ class PositionProtection:
     async def save_level(self, context, field, price):
         client = await self.service._redis_manager.get_client()
         await client.hset(self._redis_key(context), field, str(price))
+
+    async def _claim_stop_amendment(self, context, adapter, receipt, target, *, manual_price):
+        # Reserve this exact amendment before calling Orders. An unchanged
+        # desired price and native snapshot do not justify a second send after
+        # a rejection, lost response, or an acknowledgement still in flight.
+        signature = (adapter, receipt['id'], receipt.get('client_order_id'), receipt['status'],
+                     receipt['confirmed_stop_price'], receipt['quantity'], receipt['filled_quantity'],
+                     target, abs(context.quantity), manual_price)
+        manager = self.service._redis_manager
+        if manager is None:
+            identity = self._identity(context)
+            previous = self._stop_amendment_attempts.get(identity)
+            self._stop_amendment_attempts[identity] = signature
+            return signature != previous
+        client = await manager.get_client()
+        fingerprint = sha256(repr(signature).encode()).hexdigest().encode()
+        previous = await client.set(f'{self._redis_key(context)}:stop-amendment', fingerprint, get=True)
+        return previous not in (fingerprint, fingerprint.decode())
 
     async def _save_manual_trail(self, context, **fields):
         client = await self.service._redis_manager.get_client()
@@ -578,12 +597,14 @@ class PositionProtection:
                     if (not math.isclose(confirmed, target, abs_tol=1e-9)
                             or not math.isclose(remaining, abs(context.quantity), abs_tol=1e-8)):
                         from .strategy_positions import scope
-                        await client.modify_stop_order(
-                            id=receipt["id"], stop_price=target, remaining_quantity=abs(context.quantity),
-                            reason="update_managed_broker_stop", position_scope=scope(context),
-                            manual_price=override is not None,
-                        )
-                        changed |= self._save_receipt(context, await self.observe(context, adapter))
+                        manual_price = override is not None
+                        if await self._claim_stop_amendment(context, adapter, receipt, target, manual_price=manual_price):
+                            await client.modify_stop_order(
+                                id=receipt["id"], stop_price=target, remaining_quantity=abs(context.quantity),
+                                reason="update_managed_broker_stop", position_scope=scope(context),
+                                manual_price=manual_price,
+                            )
+                            changed |= self._save_receipt(context, await self.observe(context, adapter))
             elif await service._protective_position_is_current(context):
                 if not await service._cancel_tracked_take_profit_target(
                     record=record, context=context, reason="switch_to_broker_stop",

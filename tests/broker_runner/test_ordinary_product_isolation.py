@@ -233,6 +233,41 @@ async def test_unlimited_symbol_closes_still_prove_actual_reducing_position(asse
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(('effect_flag', 'reference', 'quantity', 'error'), [
+    (None, 'stp-owned', 1, None),
+    ('C', 'stp-owned', 1, None),
+    ('O', 'stp-owned', 1, 'ORDINARY_ORDER_IDENTITY_MISMATCH'),
+    (None, 'stp-other', 1, 'ORDINARY_ORDER_IDENTITY_MISMATCH'),
+    (None, 'stp-owned', 2, 'FUTURE_REDUCTION_UNCONFIRMED'),
+])
+async def test_ibkr_paper_managed_stop_amendment_checks_native_identity_and_reducing_capacity(
+    effect_flag, reference, quantity, error,
+):
+    control, active, request, _, _, sent = fixture('MNQ', 'FUT', ib_account_mode='paper')
+    request = replace(request, side='SELL', position_effect='CLOSE', contract_id=123, quantity=quantity,
+                      order_type='STP', stop_price=26700.5, adapter_order_id='9', client_order_id='stp-owned',
+                      adapter_parameters={'managedStopAmendment': 'strategy'})
+    order = {'account': 'DU_TEST', 'action': 'SELL', 'orderType': 'STP', 'orderRef': reference,
+             'totalQuantity': 1, 'auxPrice': 26440}
+    if effect_flag is not None:
+        order['openClose'] = effect_flag
+    active.get_positions.return_value = [PositionItem('DU_TEST', 123, 'MNQ', 'FUT', 'CME', 'USD', 1, 26600)]
+    active.request_open_orders.return_value = [TradeUpdate(
+        adapter_id='ibkr_paper', adapter_order_id='9', status='PreSubmitted', filled=0, remaining=1,
+        message={'order': order, 'contract': {'symbol': 'MNQ', 'secType': 'FUT', 'conId': 123}},
+    )]
+
+    if error:
+        with pytest.raises(OptionDomainError, match=error):
+            await control.verify_ordinary(active, request)
+        assert not sent
+    else:
+        async with control.ordinary(active, request) as target:
+            assert await place_guarded(control, active, request, target) == 'accepted'
+        assert len(sent) == 1 and sent[0].stop_price == 26700.5
+
+
+@pytest.mark.asyncio
 async def test_option_order_id_cannot_be_reused_as_a_stock_modification():
     control,active,request,*_=fixture()
     request=replace(request,adapter_order_id='9')
