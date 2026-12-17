@@ -36,13 +36,14 @@ def _utc(value):
     return value.astimezone(timezone.utc)
 
 
-def _validate_rows(payload, *, symbol, timeframe, interval, selected_at, session, requirement, request_start, sessions, require_contiguous_context=False, rth_context_only=False, schedule_backfill=True):
-    if (payload.symbol != symbol or normalize_workflow_timeframe_token(payload.timeframe) != timeframe
+def _validate_rows(payload, *, symbol, timeframe, interval, selected_at, session, requirement, request_start, sessions, require_contiguous_context=False, rth_context_only=False, schedule_backfill=True, query_symbol=None):
+    query_symbol = query_symbol or symbol
+    if (payload.symbol != query_symbol or normalize_workflow_timeframe_token(payload.timeframe) != timeframe
             or payload.count != len(payload.items)):
         raise ReportInputsUnavailable('REPORT_HISTORY_IDENTITY_MISMATCH')
     proof = getattr(payload, 'source_coverage', None)
     source_proven = bool(isinstance(proof, dict) and proof.get('complete') is True
-        and proof.get('basis') == 'ib-successful-all-chunks.v1' and proof.get('symbol') == symbol
+        and proof.get('basis') == 'ib-successful-all-chunks.v1' and proof.get('symbol') == query_symbol
         and normalize_workflow_timeframe_token(proof.get('timeframe', '')) == timeframe
         and _utc(proof['start']) <= request_start and _utc(proof['end']) >= _utc(session['sessionClose']))
     raw = []
@@ -123,7 +124,7 @@ def _validate_rows(payload, *, symbol, timeframe, interval, selected_at, session
         raise ReportInputsUnavailable('REPORT_WARMUP_COVERAGE_INCOMPLETE')
     manifest = {'schemaVersion': 'report-history-content.v1',
                 'source': 'market-data/verified-provider' if source_proven else 'market-data/shared-cache',
-                'sourceIdentity': {'symbol': symbol, 'timeframe': timeframe},
+                'sourceIdentity': {'symbol': query_symbol, 'timeframe': timeframe},
                 'request': {'start': request_start.isoformat(), 'end': close.isoformat(), 'scheduleBackfill': schedule_backfill and not source_proven, 'verifiedProviderRange': source_proven},
                 'normalizationVersion': 'explicit-interval-start.v1', 'closureEvidence': sorted(closures),
                 'sourceSessionPolicy': 'cash-RTH-context-only' if rth_context_only else 'preserve-returned-causal-context',
@@ -147,7 +148,7 @@ class CachedReportHistoryProvider:
         self.calendar = calendar or CashEquityCalendar()
         self.clock = clock or (lambda: datetime.now(timezone.utc))
 
-    async def prepare(self, *, symbol, timeframe, selected_at, session, requirement, history_anchor=None, require_contiguous_context=False, rth_context_only=False):
+    async def prepare(self, *, symbol, timeframe, selected_at, session, requirement, history_anchor=None, require_contiguous_context=False, rth_context_only=False, history_alias=None):
         selected_at = _utc(selected_at)
         timeframe = normalize_workflow_timeframe_token(timeframe)
         seconds = require_fixed_bar_timeframe_seconds(timeframe)
@@ -168,36 +169,46 @@ class CachedReportHistoryProvider:
         if anchor - start > timedelta(days=366):
             raise ReportInputsUnavailable('REPORT_HISTORY_REQUIREMENT_TOO_LARGE')
         start -= timedelta(seconds=start.timestamp() % seconds)
-        verified = getattr(self.client, "fetch_verified_historical", None)
-        query = dict(symbol=symbol, timeframe=timeframe, start=start, end=close)
-        provider_failure = None
-        try:
-            if callable(verified):
-                try:
-                    payload = await verified(**query)
-                except MarketDataServiceError as exc:
-                    if isinstance(exc, MarketDataServiceResponseError) and exc.status_code < 500:
-                        raise
-                    provider_failure = exc
-                    # A broker may retire the symbol after we cached its bars.
-                    # This read cannot start another request to the same broker.
-                    payload = await self.client.fetch_historical(**query, schedule_backfill=False)
-            else:
-                payload = await self.client.fetch_historical(**query, schedule_backfill=True)
-        except Exception as exc:
-            raise ReportInputsUnavailable('REPORT_HISTORY_UNAVAILABLE') from exc
         sessions = []
         day = start.date()
         while day <= selected_at.date():
             sessions.append(await self.calendar.session(day))
             day += timedelta(days=1)
-        try:
+
+        async def validate(payload, *, schedule_backfill=False, query_symbol=None):
             return await asyncio.to_thread(_validate_rows, payload, symbol=symbol, timeframe=timeframe,
                 interval=timedelta(seconds=seconds), selected_at=selected_at, session=session,
                 requirement=requirement, request_start=start, sessions=tuple(sessions),
                 require_contiguous_context=require_contiguous_context, rth_context_only=rth_context_only,
-                schedule_backfill=not callable(verified))
-        except ReportInputsUnavailable as exc:
-            if provider_failure is not None:
+                schedule_backfill=schedule_backfill, query_symbol=query_symbol)
+
+        verified = getattr(self.client, "fetch_verified_historical", None)
+        query = dict(symbol=symbol, timeframe=timeframe, start=start, end=close)
+        use_verified = callable(verified)
+        try:
+            payload = await (verified(**query) if use_verified else
+                             self.client.fetch_historical(**query, schedule_backfill=True))
+        except MarketDataServiceError as exc:
+            if not use_verified or isinstance(exc, MarketDataServiceResponseError) and exc.status_code < 500:
                 raise ReportInputsUnavailable('REPORT_HISTORY_UNAVAILABLE') from exc
-            raise
+            # A retired symbol may still have a completely cached range.
+            try:
+                return await validate(await self.client.fetch_historical(**query, schedule_backfill=False))
+            except Exception as cache_error:
+                if history_alias is None:
+                    raise ReportInputsUnavailable('REPORT_HISTORY_UNAVAILABLE') from cache_error
+            try:
+                query_symbol = history_alias["querySymbol"]
+                recovered = await validate(await verified(**{**query, "symbol": query_symbol}), query_symbol=query_symbol)
+            except Exception as alias_error:
+                raise ReportInputsUnavailable('REPORT_HISTORY_UNAVAILABLE') from alias_error
+            if (not recovered.manifest["request"]["verifiedProviderRange"]
+                    or recovered.manifest["normalizedContentHash"] != history_alias["normalizedContentHash"]):
+                raise ReportInputsUnavailable('REPORT_HISTORY_UNAVAILABLE') from ValueError(
+                    'REPORT_HISTORY_ALIAS_CONTENT_MISMATCH')
+            return PreparedHistory(recovered.bars, recovered.warmup_bars, {
+                **recovered.manifest, "historyAlias": {"replaySymbol": symbol, **history_alias},
+            })
+        except Exception as exc:
+            raise ReportInputsUnavailable('REPORT_HISTORY_UNAVAILABLE') from exc
+        return await validate(payload, schedule_backfill=not use_verified)

@@ -118,7 +118,8 @@ class LocalCombinationReplayEngine:
             return ReportReplayCapability(False, 'REPORT_BUNDLE_REPLAY_UNSUPPORTED')
 
     async def prepare_instance(self, *, bundle, execution, instrument, instrument_id, instrument_spec,
-                               symbol, selected_at, calendar, history_anchor=None, feature_checkpoint=None):
+                               symbol, selected_at, calendar, history_anchor=None, feature_checkpoint=None,
+                               history_alias=None):
         capability = await asyncio.to_thread(self.capability, bundle, execution)
         if not capability.available:
             raise ReportInputsUnavailable(capability.reason or 'REPORT_REPLAY_UNSUPPORTED')
@@ -158,7 +159,7 @@ class LocalCombinationReplayEngine:
             symbol=symbol, timeframe='5m' if dedicated else workflow.execution_profile.timeframe, selected_at=selected_at,
             session=calendar, requirement=requirement,
             history_anchor=datetime.fromisoformat(calendar['sessionOpen']) if dedicated else history_anchor,
-            rth_context_only=bool(dedicated),
+            rth_context_only=bool(dedicated), history_alias=history_alias,
             require_contiguous_context=False if dedicated else any(n.type == "feature.state_machine" for n in workflow.nodes))
         if dedicated:
             from ati_shared_sdk.common.historical_runtime import screener

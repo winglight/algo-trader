@@ -91,6 +91,39 @@ async def test_verified_provider_access_refusal_does_not_switch_source():
     client.fetch_historical.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('changed', [False, True])
+async def test_corporate_action_query_keeps_replay_identity_and_requires_published_content(changed):
+    provider, client = setup()
+    prior = await prepare(provider)
+    source_rows = bars()
+    if changed:
+        source_rows[20]['volume'] += 1
+    client.fetch_historical.return_value = MarketDataRangeResponse(symbol='ABC', timeframe='5m', count=0, items=[])
+
+    async def verified(symbol, timeframe, start, end):
+        if symbol == 'ABC':
+            raise MarketDataServiceResponseError(503, 'Historical provider range incomplete')
+        return MarketDataRangeResponse(symbol=symbol, timeframe=timeframe, count=len(source_rows), items=source_rows,
+            sourceCoverage={'complete': True, 'basis': 'ib-successful-all-chunks.v1', 'symbol': symbol,
+                            'timeframe': timeframe, 'start': start.isoformat(), 'end': end.isoformat()})
+
+    client.fetch_verified_historical = AsyncMock(side_effect=verified)
+    alias = {'querySymbol': 'XYZ', 'normalizedContentHash': prior.manifest['normalizedContentHash'],
+             'publishedJobId': 'published-old-run'}
+    kwargs = dict(symbol='ABC', timeframe='5m', selected_at=SELECTED, session=SESSION.payload(),
+                  requirement=HistoryRequirement.bars(3), history_alias=alias)
+    if changed:
+        with pytest.raises(ReportInputsUnavailable, match='REPORT_HISTORY_UNAVAILABLE') as failure:
+            await provider.prepare(**kwargs)
+        assert str(failure.value.__cause__) == 'REPORT_HISTORY_ALIAS_CONTENT_MISMATCH'
+    else:
+        history = await provider.prepare(**kwargs)
+        assert history.bars == prior.bars and history.warmup_bars == prior.warmup_bars
+        assert history.manifest['sourceIdentity']['symbol'] == 'XYZ'
+        assert history.manifest['historyAlias'] == {'replaySymbol': 'ABC', **alias}
+
+
 @pytest.mark.parametrize('mutation,code', [
     (lambda rows: rows.pop(20), 'SCORED_BARS_INCOMPLETE'),
     (lambda rows: rows.pop(2), 'WARMUP_BARS_INCOMPLETE'),

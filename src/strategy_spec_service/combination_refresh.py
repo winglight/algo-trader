@@ -28,7 +28,7 @@ from ati_shared_sdk.common.screener_report_replay import (
 )
 from .combination_calendar import CashEquityCalendar, CashSession
 from .combination_input_queue import CombinationInputQueue
-from .combination_instruments import CURRENT_REFERENCE, HISTORICAL_ONLY, instrument_policy
+from .combination_instruments import CURRENT_REFERENCE, HISTORICAL_ONLY, history_query_alias, instrument_policy
 from .combination_jobs import CombinationJobRepository, LostReportLease, ReportDayResult, input_digest, TRANSIENT_INPUT_ERRORS, calculation_configuration
 
 LOGGER = logging.getLogger(__name__)
@@ -608,7 +608,19 @@ class CombinationRefreshService:
             raise ReportInputsUnavailable("REPORT_INSTRUMENT_POLICY_INVALID")
         reference_request = frozen_inputs.get("instrumentReferenceRequest") or frozen_inputs.get("requestId") or f"{row['snapshot_hash']}:{session.session_date}"
         references = {}
-        published_references = None
+        aliases = {
+            item.instrument_id: alias
+            for item in selection.selections
+            if (alias := history_query_alias(item.instrument_id, item.symbol, session.session_date)) is not None
+        }
+        published = {}
+        if selection.selections and (policy == CURRENT_REFERENCE or aliases):
+            published = await self.jobs.published_day_input(row["combo_id"], session.session_date, row["snapshot_hash"])
+        published_instances = {
+            (instance["instrument"]["instrumentId"], instance.get("selectedAt")): instance["history"]
+            for instance in published.get("instances", [])
+            if "history" in instance and "instrument" in instance
+        } if aliases else {}
         for item in selection.selections:
             if archive.get("archiveVersion") == CANDIDATE_ARCHIVE_VERSION:
                 event = next(event for event in archive["events"] if event["contentHash"] == item.scan_hash)
@@ -625,10 +637,9 @@ class CombinationRefreshService:
             if instrument_spec is None and policy == CURRENT_REFERENCE:
                 instrument_spec = frozen_inputs.get("instrumentReferences", {}).get(item.instrument_id)
                 if instrument_spec is None:
-                    if published_references is None:
-                        published_references = await self.jobs.published_instrument_references(
-                            row["combo_id"], session.session_date, row["snapshot_hash"])
-                    instrument_spec = published_references.get(item.instrument_id)
+                    spec = published.get("instrumentReferences", {}).get(item.instrument_id)
+                    if spec is not None:
+                        instrument_spec = {"reusedFromJobId": published["publishedJobId"], **spec}
                 if instrument_spec is None:
                     if self.instrument_references is None:
                         raise ReportInputsUnavailable("REPORT_INSTRUMENT_REFERENCE_UNAVAILABLE")
@@ -636,6 +647,9 @@ class CombinationRefreshService:
                         contract=json.loads(item.contract_json), instrument_id=item.instrument_id,
                         reference_request=reference_request)
                 references[item.instrument_id] = instrument_spec
+            alias = aliases.get(item.instrument_id)
+            prior_history = published_instances.get((item.instrument_id, item.selected_at.isoformat()), {})
+            prior_hash = prior_history.get("normalizedContentHash")
             prepared = await self.input_queue.run(self.engine.prepare_instance,
                 bundle=bundle, execution=snapshot["execution"],
                 instrument=json.loads(item.contract_json), symbol=item.symbol,
@@ -644,6 +658,8 @@ class CombinationRefreshService:
                 selected_at=item.selected_at, calendar=session.payload(),
                 history_anchor=self._history_anchor(row),
                 **({"feature_checkpoint": feature_checkpoints.get(item.instrument_id)} if use_feature_checkpoints else {}),
+                **({"history_alias": {**alias, "normalizedContentHash": prior_hash, "publishedJobId": published["publishedJobId"]}}
+                   if alias and prior_hash else {}),
             )
             instances.append(prepared)
         manifest = {

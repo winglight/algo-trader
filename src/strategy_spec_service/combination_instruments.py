@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import json
 import math
 
@@ -10,6 +10,22 @@ from ati_shared_sdk.common.broker.errors import BrokerError
 
 HISTORICAL_ONLY = "historical-only"
 CURRENT_REFERENCE = "verified-current-fallback"
+
+# Nasdaq's symbol change links the query symbols across the corporate action.
+# Replay still requires an exact match to the original published market data.
+_HISTORY_ALIASES = {
+    ("conid:918667600", "OMH"): (
+        date(2026, 12, 8), "OMSW", "https://www.nasdaqtrader.com/TraderNews.aspx?id=ECA2026-910",
+    ),
+}
+
+
+def history_query_alias(instrument_id, symbol, session_date):
+    entry = _HISTORY_ALIASES.get((instrument_id, symbol))
+    if entry is None or session_date >= entry[0]:
+        return None
+    effective, query_symbol, source = entry
+    return {"querySymbol": query_symbol, "effectiveDate": effective.isoformat(), "sourceUrl": source}
 
 
 def instrument_policy(row):

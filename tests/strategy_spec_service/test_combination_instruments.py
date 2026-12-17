@@ -75,7 +75,6 @@ async def test_fallback_requires_saved_policy_and_ready_job_reuses_frozen_refere
         'instrumentId': kw['instrument_id'], 'usagePolicy': CURRENT_REFERENCE, 'tickSize': .005,
         'observedAt': NOW.isoformat(), 'historicalValidity': 'not-attested', 'referenceRequest':'intent'}))
     refresh.instrument_references = resolver
-    refresh.jobs.published_instrument_references = AsyncMock(return_value={})
     prepare = refresh.engine.prepare_instance = AsyncMock(side_effect=refresh.engine.prepare_instance)
     strict = await refresh.prepare_day(row, SESSION)
     resolver.resolve.assert_not_awaited()
@@ -100,13 +99,13 @@ async def test_recalculation_reuses_published_same_day_reference_with_original_p
     manifest = {'instrumentReferences': {'conid:1': original}}
     await enqueue(db, manifest)
     job = await db.repo.claim()
-    assert await db.repo.published_instrument_references('c', SESSION.session_date, 'frozen') == {}
+    assert await db.repo.published_day_input('c', SESSION.session_date, 'frozen') == {}
     await db.repo.complete(job, result(job))
     # A change to upstream capital can invalidate the published PnL and move the job
     # out of COMPLETE, while the accepted broker observation remains immutable.
     db.conn.execute("UPDATE report_combination_jobs SET state='WAITING_DATA'")
-    assert await db.repo.published_instrument_references('c', SESSION.session_date, 'other') == {}
-    assert await db.repo.published_instrument_references('c', SESSION.session_date + timedelta(days=1), 'frozen') == {}
+    assert await db.repo.published_day_input('c', SESSION.session_date, 'other') == {}
+    assert await db.repo.published_day_input('c', SESSION.session_date + timedelta(days=1), 'frozen') == {}
 
     refresh, row, _ = await service(selected=True)
     refresh.jobs = db.repo

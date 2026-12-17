@@ -106,7 +106,7 @@ async def service(*, selected=False, encrypted=False, engine=True):
                                        calendar=calendar, clock=lambda: CLOSE+timedelta(minutes=5),
                                        input_queue=InputQueueDatabase().queue())
     result._archived_dates = AsyncMock(return_value=[DAY])
-    result.jobs = SimpleNamespace(enqueue=AsyncMock(), complete=AsyncMock(), fail=AsyncMock(), heartbeat=AsyncMock(), current_inputs=AsyncMock(return_value={}), request_result=AsyncMock(return_value=None))
+    result.jobs = SimpleNamespace(enqueue=AsyncMock(), complete=AsyncMock(), fail=AsyncMock(), heartbeat=AsyncMock(), current_inputs=AsyncMock(return_value={}), request_result=AsyncMock(return_value=None), published_day_input=AsyncMock(return_value={}))
     return result, row, archive
 
 
