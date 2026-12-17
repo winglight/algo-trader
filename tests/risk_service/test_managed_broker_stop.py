@@ -246,6 +246,7 @@ async def test_acknowledgement_requires_contract_and_account_match():
     assert observation["confirmed_stop_price"] == 105.75
     assert observation["confirmed_outside_rth"] is False
     repository.update_fields.assert_awaited_once_with(51, {"stop_price": 105.75})
+
     publisher.publish.assert_awaited_once()
     channel, payload = publisher.publish.await_args.args
     assert channel == "orders.status"
@@ -265,3 +266,37 @@ async def test_acknowledgement_requires_contract_and_account_match():
     assert (await observe(service, **scope))["status"] == "Unknown"
     client.retained_trade_callbacks_for_client.return_value = [update("DU1", 11, "Filled")]
     assert (await verify_terminal(service, order)).status == "Filled"
+
+
+@pytest.mark.asyncio
+async def test_working_native_stop_price_can_change_without_a_new_status_callback():
+    order = OrderRecord(
+        id=51, status=OrderStatus.PRESUBMITTED, adapter_id='ibkr_paper', adapter_order_id='89', adapter_order_ref='42',
+        symbol='MNQ', sec_type='FUT', account='DU1', side=OrderSide.SELL, contract_fingerprint='conid:11',
+        metrics_owner_id='MANUAL', client_order_id='stp-original', quantity=1, filled_quantity=0,
+        order_type=OrderType.STOP, stop_price=26440,
+        raw_payload={'metadata': {'managed_broker_stop': True, 'strategy_position_scope': {'positionId': 'opening-1'}}},
+    )
+
+    def update(source, price, permanent_id=42):
+        return SimpleNamespace(
+            adapter_id='ibkr_paper', adapter_order_id='89', adapter_order_ref=str(permanent_id), status='PreSubmitted',
+            client_order_id='stp-original', filled=0, message={'source': source,
+                'order': {'orderId': 89, 'permId': permanent_id, 'orderRef': 'stp-original', 'account': 'DU1',
+                          'orderType': 'STP', 'action': 'SELL', 'auxPrice': price, 'totalQuantity': 1},
+                'contract': {'conId': 11, 'secType': 'FUT'}},
+        )
+
+    runner = SimpleNamespace(retained_trade_callbacks_for_client=AsyncMock(return_value=[update('orderStatusEvent', 26440)]),
+                             request_open_orders=AsyncMock(return_value=[update('callback_cache.open_orders', 27000, 43)]))
+    repository = SimpleNamespace(list_close_admission_orders=AsyncMock(return_value=[order]), update_fields=AsyncMock())
+    service = OrderExecutionService(repository, OrdersServiceSettings(), guarded_runner_client=runner)
+    scope = dict(symbol='MNQ', account='DU1', adapter_id='ibkr_paper', position_id='opening-1',
+                 owner_id='MANUAL', contract_id=11)
+    assert (await observe(service, **scope))['confirmed_stop_price'] == 26440
+    repository.update_fields.assert_not_awaited()
+
+    runner.request_open_orders.return_value.append(update('callback_cache.open_orders', 26700.5))
+    repository.update_fields.return_value = replace(order, stop_price=26700.5)
+    assert (await observe(service, **scope))['confirmed_stop_price'] == 26700.5
+    repository.update_fields.assert_awaited_once_with(51, {'stop_price': 26700.5})

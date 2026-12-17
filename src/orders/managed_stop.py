@@ -5,6 +5,9 @@ from datetime import datetime, timezone
 import logging
 import math
 
+import httpx
+
+from ati_shared_sdk.common.broker.errors import BrokerError
 from ati_shared_sdk.common.orders import OrderStatus, OrderType
 
 
@@ -57,9 +60,14 @@ async def verify_terminal(service, order):
 
 def matches_stop_callback(order, update):
     message = update.message if isinstance(update.message, Mapping) else {}
+    return (message.get("source") in {"orderStatusEvent", "trade.orderStatusEvent"}
+            and _matches_stop_identity(order, update))
+
+
+def _matches_stop_identity(order, update):
+    message = update.message if isinstance(update.message, Mapping) else {}
     native, contract = message.get("order"), message.get("contract")
     return (update.adapter_id == order.adapter_id
-            and message.get("source") in {"orderStatusEvent", "trade.orderStatusEvent"}
             and update.client_order_id == order.client_order_id
             and (not order.adapter_order_id or str(update.adapter_order_id or "") == str(order.adapter_order_id))
             and (not order.adapter_order_ref or update.adapter_order_ref == order.adapter_order_ref)
@@ -181,18 +189,35 @@ async def observe(service, *, symbol, account, adapter_id, position_id, owner_id
 
 
 async def native_observation(service, order, contract_id):
-    receipt = {}
-    for row in await retained_stop_callbacks(service, order):
-        if str(row.message["contract"].get("conId")) != str(contract_id):
-            continue
-        native = row.message["order"]
-        receipt["broker_status"] = row.status
-        price = service._safe_float(native.get("auxPrice"))
-        quantity = service._safe_float(native.get("totalQuantity"))
-        if row.status in OPEN and price is not None and math.isfinite(price) and price > 0:
-            receipt.update(confirmed_stop_price=price, quantity=quantity, filled_quantity=row.filled)
-            outside_rth = native.get("outsideRth")
-            if isinstance(outside_rth, bool):
-                receipt["confirmed_outside_rth"] = outside_rth
-        break
+    row = next((update for update in await retained_stop_callbacks(service, order)
+                if str(update.message["contract"].get("conId")) == str(contract_id)), None)
+    if row is None:
+        return {}
+    if row.status in OPEN and order.adapter_id == "ibkr_paper" and order.sec_type == "FUT" and (
+        order.adapter_order_id and order.adapter_order_ref and is_managed_stop(order)
+    ):
+        # IBKR delivers amended prices through openOrder even when the working
+        # status does not change. Its current-session view reflects that broker
+        # message. Require the original working identity and both native IDs.
+        try:
+            working = await service._guarded_runner_client.request_open_orders()
+        except (BrokerError, httpx.RequestError, TimeoutError):
+            working = []
+        exact = [update for update in working if _matches_stop_identity(order, update)
+                 and update.status in OPEN and update.message.get("source") == "callback_cache.open_orders"
+                 and update.message["contract"].get("secType") == "FUT"
+                 and str(update.message["order"].get("orderId")) == str(order.adapter_order_id)
+                 and str(update.message["order"].get("permId")) == str(order.adapter_order_ref)]
+        if len(exact) == 1:
+            row = exact[0]
+
+    native = row.message["order"]
+    receipt = {"broker_status": row.status}
+    price = service._safe_float(native.get("auxPrice"))
+    quantity = service._safe_float(native.get("totalQuantity"))
+    if row.status in OPEN and price is not None and math.isfinite(price) and price > 0:
+        receipt.update(confirmed_stop_price=price, quantity=quantity, filled_quantity=row.filled)
+        outside_rth = native.get("outsideRth")
+        if isinstance(outside_rth, bool):
+            receipt["confirmed_outside_rth"] = outside_rth
     return receipt
