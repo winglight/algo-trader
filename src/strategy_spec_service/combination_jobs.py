@@ -148,6 +148,27 @@ class CombinationJobRepository(BaseRepository):
             "SELECT * FROM report_combination_jobs WHERE combo_id=? AND request_id=?", (combo_id, request_id),
         )
 
+    async def published_instrument_references(self, combo_id, session_date, snapshot_hash):
+        """Read broker observations accepted by a published replay for this session."""
+        row = await self.fetch_one("""
+            SELECT j.job_id,j.input_hash,j.input_json FROM report_combination_day_results r
+            JOIN report_combination_jobs j ON j.job_id=r.job_id AND j.combo_id=r.combo_id
+                AND j.session_date=r.session_date AND j.input_hash=r.input_hash
+            WHERE r.combo_id=? AND r.session_date=? AND j.snapshot_hash=?
+            ORDER BY r.revision DESC LIMIT 1
+        """, (combo_id, session_date, snapshot_hash))
+        if row is None:
+            return {}
+        manifest = json.loads(row["input_json"])
+        if input_digest(manifest) != row["input_hash"]:
+            return {}
+        # Capital changes can invalidate the old PnL without changing the
+        # observed contract. Keep its original observation and request identity.
+        return {
+            key: {"reusedFromJobId": row["job_id"], **spec}
+            for key, spec in manifest.get("instrumentReferences", {}).items()
+        }
+
     async def latest_feature_checkpoints(self, combo_id, before_date, snapshot_hash, engine_digest):
         """Use only a prior published revision of this local frozen combination.
 

@@ -12,7 +12,7 @@ from src.strategy_spec_service.combination_refresh import ReportInputsUnavailabl
 from src.strategy_spec_service.combination_reports import CombinationReports
 from tests.strategy_spec_service.test_combination_refresh import service, SESSION
 from tests.strategy_spec_service.test_combination_engine import fixture
-from tests.strategy_spec_service.test_combination_jobs import Database
+from tests.strategy_spec_service.test_combination_jobs import Database, enqueue, result
 
 NOW = datetime(2026, 11, 4, 4, tzinfo=timezone.utc)
 CONTRACT = {'conId': 1, 'symbol': 'A', 'secType': 'STK', 'currency': 'USD'}
@@ -75,6 +75,7 @@ async def test_fallback_requires_saved_policy_and_ready_job_reuses_frozen_refere
         'instrumentId': kw['instrument_id'], 'usagePolicy': CURRENT_REFERENCE, 'tickSize': .005,
         'observedAt': NOW.isoformat(), 'historicalValidity': 'not-attested', 'referenceRequest':'intent'}))
     refresh.instrument_references = resolver
+    refresh.jobs.published_instrument_references = AsyncMock(return_value={})
     prepare = refresh.engine.prepare_instance = AsyncMock(side_effect=refresh.engine.prepare_instance)
     strict = await refresh.prepare_day(row, SESSION)
     resolver.resolve.assert_not_awaited()
@@ -88,6 +89,34 @@ async def test_fallback_requires_saved_policy_and_ready_job_reuses_frozen_refere
     repeated = await refresh.prepare_day(row, SESSION, frozen_inputs=json.loads(json.dumps(prepared.manifest)))
     assert repeated.manifest == prepared.manifest and resolver.resolve.await_count == 3
     assert strict.selection == prepared.selection
+
+
+@pytest.mark.asyncio
+async def test_recalculation_reuses_published_same_day_reference_with_original_provenance():
+    db = Database()
+    original = {'instrumentId': 'conid:1', 'usagePolicy': CURRENT_REFERENCE, 'tickSize': .01,
+                'observedAt': NOW.isoformat(), 'historicalValidity': 'not-attested',
+                'referenceRequest': 'original'}
+    manifest = {'instrumentReferences': {'conid:1': original}}
+    await enqueue(db, manifest)
+    job = await db.repo.claim()
+    assert await db.repo.published_instrument_references('c', SESSION.session_date, 'frozen') == {}
+    await db.repo.complete(job, result(job))
+    # A change to upstream capital can invalidate the published PnL and move the job
+    # out of COMPLETE, while the accepted broker observation remains immutable.
+    db.conn.execute("UPDATE report_combination_jobs SET state='WAITING_DATA'")
+    assert await db.repo.published_instrument_references('c', SESSION.session_date, 'other') == {}
+    assert await db.repo.published_instrument_references('c', SESSION.session_date + timedelta(days=1), 'frozen') == {}
+
+    refresh, row, _ = await service(selected=True)
+    refresh.jobs = db.repo
+    resolver = AsyncMock(side_effect=lambda **kwargs: {**original, 'instrumentId': kwargs['instrument_id']})
+    refresh.instrument_references = SimpleNamespace(resolve=resolver)
+    prepared = await refresh.prepare_day(row, SESSION, frozen_inputs={
+        'instrumentSpecPolicy': CURRENT_REFERENCE, 'instrumentReferenceRequest': 'new'})
+    reused = prepared.manifest['instrumentReferences']['conid:1']
+    assert reused == {**original, 'reusedFromJobId': job['job_id']}
+    assert [call.kwargs['instrument_id'] for call in resolver.await_args_list] == ['conid:2', 'conid:3']
 
 
 @pytest.mark.asyncio

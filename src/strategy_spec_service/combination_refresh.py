@@ -608,6 +608,7 @@ class CombinationRefreshService:
             raise ReportInputsUnavailable("REPORT_INSTRUMENT_POLICY_INVALID")
         reference_request = frozen_inputs.get("instrumentReferenceRequest") or frozen_inputs.get("requestId") or f"{row['snapshot_hash']}:{session.session_date}"
         references = {}
+        published_references = None
         for item in selection.selections:
             if archive.get("archiveVersion") == CANDIDATE_ARCHIVE_VERSION:
                 event = next(event for event in archive["events"] if event["contentHash"] == item.scan_hash)
@@ -623,6 +624,11 @@ class CombinationRefreshService:
             instrument_spec = selected_row["fields"].get("reportInstrumentSpec")
             if instrument_spec is None and policy == CURRENT_REFERENCE:
                 instrument_spec = frozen_inputs.get("instrumentReferences", {}).get(item.instrument_id)
+                if instrument_spec is None:
+                    if published_references is None:
+                        published_references = await self.jobs.published_instrument_references(
+                            row["combo_id"], session.session_date, row["snapshot_hash"])
+                    instrument_spec = published_references.get(item.instrument_id)
                 if instrument_spec is None:
                     if self.instrument_references is None:
                         raise ReportInputsUnavailable("REPORT_INSTRUMENT_REFERENCE_UNAVAILABLE")
