@@ -1,5 +1,6 @@
 import asyncio
 import json
+from contextlib import asynccontextmanager
 from types import SimpleNamespace as N
 from unittest.mock import AsyncMock
 
@@ -106,6 +107,40 @@ async def test_copilot_additions_require_an_account_quantity_limit():
         await verify_quantity(control, adapter, request, target)
     adapter.get_positions.return_value = []
     assert await verify_quantity(control, adapter, request, target) == target
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("side,held,limits,violation", [
+    ("BUY", 1, {"max_net": 2}, None),
+    ("BUY", 1, {"max_net": 1}, "EE net limit"),
+    ("BUY", 1, {"max_long": 1, "max_short": 5}, "EE directional limit"),
+    ("SELL", -1, {"max_long": 1, "max_short": 2}, None),
+    ("SELL", -1, {"max_short": 1}, "EE directional limit"),
+])
+async def test_copilot_reads_the_saved_ee_limits_with_asset_exits_disabled(side, held, limits, violation):
+    control, adapter, request, target, _ = fixture(held=held)
+    request.side = side
+    request.adapter_parameters["executionContext"] = {"copilotTask": {"taskId": "fixture", "revision": 1}}
+    redis = await control.redis_manager.get_client()
+    redis.get.return_value = "{}"
+    rows = [
+        {"enabled": True, "notes": 'exit_config: {"strategy_id":"other"}', "position_limit": '{"max_net":0}'},
+        {"enabled": False, "notes": 'exit_config: {"asset_position_limits_only":true}',
+         "position_limit": json.dumps(limits)},
+    ]
+    execute = AsyncMock(return_value=N(mappings=lambda: N(all=lambda: rows)))
+
+    @asynccontextmanager
+    async def sessions():
+        yield N(execute=execute)
+
+    control.sessions = sessions
+    if violation:
+        with pytest.raises(OptionDomainError, match=violation):
+            await verify_quantity(control, adapter, request, target)
+    else:
+        assert await verify_quantity(control, adapter, request, target) == target
+    assert execute.await_args.args[1] == ("MNQ",)
 
 
 @pytest.mark.asyncio

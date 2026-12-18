@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -25,6 +26,29 @@ class _DummyOrdersClient:
     async def submit_order(self, submission):
         self.submissions.append(submission)
         return {"id": len(self.submissions), "status": "Submitted"}
+
+
+@pytest.mark.asyncio
+async def test_ee_templates_and_position_only_application_work_without_saved_templates():
+    from src.risk_service.routes.exit_engine import list_templates, upsert_settings
+    from src.risk_service.schemas import ExitSettingsPayload
+
+    service = RiskService(RiskServiceSettings())
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(risk_service=service)))
+    assert not await service.list_rules()
+    templates = (await list_templates(request))["items"]
+    assert {item.id for item in templates} == {"builtin:atr", "builtin:trail-atr"}
+    result = await upsert_settings(ExitSettingsPayload(symbol="MES", template_id="builtin:trail-atr"), request)
+    rule = await service.get_rule(result["rule"]["id"])
+    assert service._resolve_effective_exit_config(rule)["exit_mode"] == "trail_atr"
+    assert service._resolve_effective_exit_config(rule)["take_profit_offset"] == 4
+
+    result = await upsert_settings(
+        ExitSettingsPayload(symbol="MNQ", enabled=False, position_limit={"max_net": 2, "max_short": 1}), request)
+    limit_rule = await service.get_rule(result["rule"]["id"])
+    assert not limit_rule.enabled
+    assert limit_rule.position_limit.max_net == 2 and limit_rule.position_limit.max_short == 1
+    assert service._extract_exit_config_from_notes(limit_rule.notes)["asset_position_limits_only"] is True
 
 
 @pytest.mark.asyncio

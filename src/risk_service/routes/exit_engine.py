@@ -8,6 +8,7 @@ import logging
 import json
 from dataclasses import replace
 from datetime import datetime, timezone
+from math import isfinite
 from typing import Mapping
 
 from ati_shared_sdk.common.market_data.aggregation import normalize_interval_token
@@ -15,6 +16,7 @@ from ati_shared_sdk.common.pricing_defaults import resolve_min_price_increment
 from ati_shared_sdk.common.risk.models import PositionLimit, RiskRule
 from ati_shared_sdk.common.risk_api import CopilotTrailUpdate, PositionTrailUpdate
 from src.position_exit_level_contract import PositionExitLevelUpdate
+from src.risk_service.exit_templates import BUILTIN_EXIT_TEMPLATES
 from src.risk_service.service import RiskRuleConflictError
 from src.risk_service.schemas import (
     ExitEngineSummaryResponse,
@@ -642,13 +644,17 @@ async def list_templates(request: Request) -> dict[str, object]:
         )
         if template is not None
     ]
-    return {"items": items}
+    presets = [ExitTemplateRecord(id=key, name=settings["template_name"], settings=settings)
+               for key, settings in BUILTIN_EXIT_TEMPLATES.items()]
+    return {"items": [*presets, *items]}
 
 
 @router.post("/templates", summary="Create or update exit template")
 async def upsert_template(payload: ExitTemplatePayload, request: Request) -> dict[str, object]:
     service = _get_service(request)
     template_id = (payload.id or "").strip() or f"template:{payload.name.strip().lower().replace(' ', '_')}"
+    if template_id in BUILTIN_EXIT_TEMPLATES:
+        raise HTTPException(status_code=409, detail="Save a copy to customize a built-in exit template")
     rule = RiskRule(
         id=template_id,
         symbol=None,
@@ -668,6 +674,8 @@ async def upsert_template(payload: ExitTemplatePayload, request: Request) -> dic
 @router.delete("/templates/{template_id}", summary="Delete exit template")
 async def delete_template(template_id: str, request: Request) -> dict[str, object]:
     service = _get_service(request)
+    if template_id in BUILTIN_EXIT_TEMPLATES:
+        raise HTTPException(status_code=409, detail="Built-in exit templates cannot be deleted")
     await service.remove_rule(template_id)
     return {"deleted": True, "id": template_id}
 
@@ -705,13 +713,15 @@ async def upsert_settings(payload: ExitSettingsPayload, request: Request) -> dic
         ),
         None,
     )
-    if template_rule is None:
+    template_config = (BUILTIN_EXIT_TEMPLATES.get(template_id) if template_rule is None
+                       else _extract_exit_settings_from_notes(template_rule.notes))
+    if template_config is None and (template_id or payload.enabled):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=f"模板 {template_id or '-'} 不存在，请先选择有效模板",
         )
-    template_config = _extract_exit_settings_from_notes(template_rule.notes)
-    resolved = _validate_exit_rule_payload(payload, template_config=template_config)
+    resolved = (_validate_exit_rule_payload(payload, template_config=template_config)
+                if template_config is not None else {})
 
     existing = None
     if payload.rule_id:
@@ -730,6 +740,15 @@ async def upsert_settings(payload: ExitSettingsPayload, request: Request) -> dic
         else f"{symbol}:strategy_exit:{int(datetime.now(timezone.utc).timestamp() * 1000)}"
     )
     notes_config = dict(resolved)
+    position_limit = _normalize_position_limit_payload(payload.position_limit)
+    if position_limit is not None:
+        values = (position_limit.max_net, position_limit.max_long, position_limit.max_short)
+        if any(value is not None and (not isfinite(value) or value < 0) for value in values):
+            raise HTTPException(status_code=422, detail="Position limits must be finite and nonnegative")
+        if all(value is None for value in values):
+            position_limit = None
+    if not payload.enabled and position_limit is not None:
+        notes_config["asset_position_limits_only"] = True
     if payload.stop_loss_mode in (None, "inherit"):
         notes_config["stop_loss_mode"] = "inherit"
     if payload.take_profit_mode in (None, "inherit"):
@@ -739,7 +758,7 @@ async def upsert_settings(payload: ExitSettingsPayload, request: Request) -> dic
         db_id=existing.db_id if existing is not None else None,
         symbol=symbol,
         enabled=payload.enabled,
-        position_limit=_normalize_position_limit_payload(payload.position_limit),
+        position_limit=position_limit,
         loss_limit=payload.loss_limit.to_domain() if payload.loss_limit is not None else None,
         max_time_span=payload.max_time_span,
         stop_loss_price=resolved.get("stop_loss_price"),
@@ -833,6 +852,8 @@ async def activate_rule(rule_id: str, request: Request) -> dict[str, object]:
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Rule {rule_id} is not a strategy_exit rule",
         )
+    if _extract_exit_settings_from_notes(target.notes).get("asset_position_limits_only") is True:
+        raise HTTPException(status_code=422, detail="Edit the asset application and select a template to enable exits")
     symbol = (target.symbol or "").strip().upper()
     if not symbol:
         raise HTTPException(

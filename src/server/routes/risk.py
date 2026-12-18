@@ -784,25 +784,14 @@ async def list_exit_templates(
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, object]:
     client = _get_risk_client(request)
-    ready = await client.is_ready()
-    if not ready:
-        return {"items": []}
     try:
+        if not await client.is_ready():
+            raise HTTPException(status_code=503, detail="Risk service is unavailable")
         items = await client.list_exit_templates()
         return {"items": list(items)}
     except RiskServiceUnavailable as exc:
-        LOGGER.warning("Risk exit templates unavailable, serving empty list", exc_info=exc)
-        return {"items": []}
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except RiskServiceResponseError as exc:
-        if exc.status_code >= 500:
-            LOGGER.warning(
-                "Risk exit templates upstream error, serving empty list",
-                extra={
-                    "risk_service.status_code": exc.status_code,
-                    "risk_service.detail": exc.detail,
-                },
-            )
-            return {"items": []}
         raise _handle_response_error(exc) from exc
 
 

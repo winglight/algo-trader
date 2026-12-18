@@ -11,6 +11,7 @@ from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.position_limits import POSITION_QUANTITY_ASSET_TYPES, PositionQuantityCaps
 from pydantic import TypeAdapter
 from redis.exceptions import RedisError
+from .asset_position_limits import load_asset_position_limits
 
 
 _CAPS = TypeAdapter(PositionQuantityCaps)
@@ -75,6 +76,11 @@ async def verify_quantity(control, active, request, target):
     covered = limit is not None
     context = request.adapter_parameters.get("executionContext") or {}
     automated = context.get("copilotTask") is not None
+    side = getattr(request.side, 'value', request.side)
+    asset_limits = (await load_asset_position_limits(getattr(control, 'sessions', None), request.symbol)
+                    if automated and not closing else {})
+    direction_limit = asset_limits.get('max_long' if side == 'BUY' else 'max_short')
+    net_limit = asset_limits.get('max_net')
     if not covered and not closing and not live_ib_futures and not automated:
         return None
     scope=runtime.scope(target)
@@ -123,9 +129,9 @@ async def verify_quantity(control, active, request, target):
                 if automated and row.account == native and row.contract_id:
                     contract_id = str(row.contract_id)
                     by_contract[contract_id] = by_contract.get(contract_id, Decimal(0)) + position
-    if automated and not closing and limit is None:
+    if automated and not closing and limit is None and net_limit is None and direction_limit is None:
         require(held == 0, 'COPILOT_POSITION_LIMIT_UNCONFIGURED',
-                f'Configure an account maximum for {request.symbol} before adding to its position.')
+                f'Configure a net or directional position limit in EE for {request.symbol} before adding to its position.')
     already_filled=Decimal(0)
     reserved_closes = {}
     for update in orders:
@@ -165,14 +171,21 @@ async def verify_quantity(control, active, request, target):
             continue
         require(contract.get('secType') != sec_type, 'MAX_SYMBOL_POSITION', 'An existing native order still occupies this instrument slot.')
     if closing:
-        side=getattr(request.side,'value',request.side)
         require(0 < quantity <= abs(signed) and ((side=='SELL' and signed>0) or (side=='BUY' and signed<0)),
                 'POSITION_REDUCTION_UNCONFIRMED', 'Closing stock order must reduce the actual native position.')
-    elif limit is not None:
-        projected = held + quantity - already_filled
-        require(projected <= limit, 'MAX_SYMBOL_POSITION',
-                f'Current {request.symbol} position {held} plus the remaining order quantity {quantity - already_filled} '
-                f'would total {projected}, above the configured maximum {limit}.')
+    else:
+        remaining = quantity - already_filled
+        if limit is not None:
+            projected = held + remaining
+            require(projected <= limit, 'MAX_SYMBOL_POSITION',
+                    f'Current {request.symbol} position {held} plus the remaining order quantity {remaining} '
+                    f'would total {projected}, above the configured maximum {limit}.')
+        projected_net = signed + remaining if side == 'BUY' else signed - remaining
+        require(net_limit is None or abs(projected_net) <= net_limit, 'MAX_SYMBOL_POSITION',
+                f'Projected {request.symbol} net position {projected_net} exceeds the EE net limit {net_limit}.')
+        projected_direction = projected_net if side == 'BUY' else -projected_net
+        require(direction_limit is None or projected_direction <= direction_limit, 'MAX_SYMBOL_POSITION',
+                f'Projected {request.symbol} {side} position {projected_direction} exceeds the EE directional limit {direction_limit}.')
     checked,after_native=await runtime.guard(scope)
     require(checked is active and after_native==native and monotonic()-started<=5,
             'POSITION_QUANTITY_UNAVAILABLE', 'Native quantity evidence expired or changed.')

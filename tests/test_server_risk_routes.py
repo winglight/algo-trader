@@ -37,25 +37,25 @@ class _ErrorRiskClient:
 
 
 @pytest.mark.asyncio
-async def test_list_exit_templates_returns_empty_on_risk_unavailable(licensed_risk) -> None:
+async def test_list_exit_templates_reports_risk_unavailable(licensed_risk) -> None:
     request = SimpleNamespace(
         app=SimpleNamespace(state=SimpleNamespace(risk_client=_UnavailableRiskClient()))
     )
 
-    payload = await list_exit_templates(request=request, user=SimpleNamespace())
-
-    assert payload == {"items": []}
+    with pytest.raises(HTTPException) as error:
+        await list_exit_templates(request=request, user=SimpleNamespace())
+    assert error.value.status_code == 503
 
 
 @pytest.mark.asyncio
-async def test_list_exit_templates_returns_empty_on_upstream_5xx(licensed_risk) -> None:
+async def test_list_exit_templates_reports_upstream_5xx(licensed_risk) -> None:
     request = SimpleNamespace(
         app=SimpleNamespace(state=SimpleNamespace(risk_client=_ErrorRiskClient()))
     )
 
-    payload = await list_exit_templates(request=request, user=SimpleNamespace())
-
-    assert payload == {"items": []}
+    with pytest.raises(HTTPException) as error:
+        await list_exit_templates(request=request, user=SimpleNamespace())
+    assert error.value.status_code == 502
 
 
 @pytest.mark.asyncio

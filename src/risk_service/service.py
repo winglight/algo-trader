@@ -1602,7 +1602,9 @@ class RiskService:
         return RiskService._to_float(rule_value)
 
     def _template_settings_by_id(self) -> dict[str, dict[str, Any]]:
-        return {
+        from .exit_templates import BUILTIN_EXIT_TEMPLATES
+
+        return BUILTIN_EXIT_TEMPLATES | {
             str(candidate.id): self._extract_exit_config_from_notes(candidate.notes)
             for candidate in self.engine.list_rules()
             if (candidate.rule_type or "").strip().lower() == "exit_template"
@@ -2618,11 +2620,7 @@ class RiskService:
             ]
 
         all_rules = list(self.engine.list_rules())
-        template_settings_by_id = {
-            str(candidate.id): self._extract_exit_config_from_notes(candidate.notes)
-            for candidate in all_rules
-            if (candidate.rule_type or "").strip().lower() == "exit_template"
-        }
+        template_settings_by_id = self._template_settings_by_id()
         strategy_rules = [
             rule
             for rule in all_rules
@@ -2865,6 +2863,7 @@ class RiskService:
                     {
                         "rule_id": candidate.id,
                         "enabled": bool(candidate.enabled),
+                        "asset_position_limits_only": candidate_config.get("asset_position_limits_only") is True,
                         "position_limit": (
                             {
                                 "max_net": candidate.position_limit.max_net,
@@ -8102,11 +8101,7 @@ class RiskService:
                 signal_owner = self._resolve_spec_exit_record_for_position(context, require_attribution=True)
                 if signal_owner is None or signal_owner.key != context.signal_spec_key:
                     return ()
-            template_settings_by_id = {
-                str(candidate.id): self._extract_exit_config_from_notes(candidate.notes)
-                for candidate in self.engine.list_rules()
-                if (candidate.rule_type or "").strip().lower() == "exit_template"
-            }
+            template_settings_by_id = self._template_settings_by_id()
             for rule in self.engine.iter_rules_for_symbol(context.symbol):
                 if context.position_lifecycle_id and self._strategy_exit_rule_is_anonymous_asset_rule(rule):
                     continue  # Resolve the selected asset rule without changing its inherited settings.
