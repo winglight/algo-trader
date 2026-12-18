@@ -12,6 +12,9 @@ from typing import Any, Protocol
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from ati_shared_sdk.common.change_signals import ChangeSignals
+from ati_shared_sdk.common.change_workers import run_change_worker
+
 from .broker_runner_client import ScreenersBrokerRunnerClient
 from .catalog import CatalogDocument, CatalogError, parse_ib_scanner_catalog
 from .repository import ScreenersRepository
@@ -63,29 +66,61 @@ class CatalogCoordinator:
         repository: ScreenersRepository,
         redis: CatalogRedis,
         broker_runner: ScreenersBrokerRunnerClient,
+        runtime_signals: ChangeSignals | None = None,
+        registry_signals: ChangeSignals | None = None,
     ) -> None:
         self.settings = settings
         self.repository = repository
         self.redis = redis
         self.broker_runner = broker_runner
+        self._runtime_signals = runtime_signals
+        self._registry_signals = registry_signals
         self._stop = asyncio.Event()
+        self._startup_requested = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
+        self._source_tasks: list[asyncio.Task[None]] = []
 
     def start(self) -> None:
         if not self.settings.catalog_sync_enabled:
             return
         if self._task is None or self._task.done():
             self._stop.clear()
+            self._startup_requested.set()
+            if not self._source_tasks:
+                sources = (
+                    (self._runtime_signals, {"runner.connection"}, set()),
+                    (self._registry_signals, set(), {self.settings.broker_runner_service_name}),
+                )
+                self._source_tasks = [
+                    asyncio.create_task(
+                        run_change_worker(
+                            signals,
+                            self._request_startup_check,
+                            topics=topics,
+                            registry_services=services,
+                            logger=LOGGER,
+                        ),
+                        name="screeners-catalog-source",
+                    )
+                    for signals, topics, services in sources
+                    if signals is not None
+                ]
             self._task = asyncio.create_task(self._loop(), name="screeners-catalog-sync")
 
     async def stop(self) -> None:
         self._stop.set()
-        task = self._task
+        tasks, self._source_tasks = self._source_tasks, []
+        if self._task is not None:
+            tasks.append(self._task)
         self._task = None
-        if task is not None:
+        for task in tasks:
             task.cancel()
+        for task in tasks:
             with suppress(asyncio.CancelledError):
                 await task
+
+    async def _request_startup_check(self, _subjects: set[str] | None) -> None:
+        self._startup_requested.set()
 
     async def sync(
         self,
@@ -253,37 +288,35 @@ class CatalogCoordinator:
                 return
 
     async def _loop(self) -> None:
-        try:
-            await self.sync_on_startup_if_needed()
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            # Startup refresh is best effort when a last-known-good version is
-            # available. With no active version the catalog endpoints remain
-            # fail-closed and the next scheduled/admin refresh can recover.
-            LOGGER.exception("Startup Screener catalog synchronization failed")
+        loop = asyncio.get_running_loop()
+        next_sync: float | None = None
         while not self._stop.is_set():
-            delay = _seconds_until_next_sync(
-                timezone_name=self.settings.catalog_sync_timezone,
-                hour=self.settings.catalog_sync_hour,
-                minute=self.settings.catalog_sync_minute,
-            )
+            if next_sync is None:
+                next_sync = loop.time() + _seconds_until_next_sync(
+                    timezone_name=self.settings.catalog_sync_timezone,
+                    hour=self.settings.catalog_sync_hour,
+                    minute=self.settings.catalog_sync_minute,
+                )
             try:
-                await asyncio.wait_for(self._stop.wait(), timeout=delay)
-                return
+                async with asyncio.timeout_at(next_sync):
+                    await self._startup_requested.wait()
             except asyncio.TimeoutError:
-                pass
-            try:
-                await self.sync(trigger_type="SCHEDULED")
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                LOGGER.exception("Scheduled Screener catalog synchronization failed")
+                next_sync = None
+                try:
+                    await self.sync(trigger_type="SCHEDULED")
+                except Exception:
+                    LOGGER.exception("Scheduled Screener catalog synchronization failed")
+            else:
+                self._startup_requested.clear()
+                try:
+                    await self.sync_on_startup_if_needed()
+                except Exception:
+                    LOGGER.exception("Startup Screener catalog synchronization failed")
 
     async def sync_on_startup_if_needed(
         self, *, now: datetime | None = None
     ) -> CatalogSyncResult | None:
-        """Refresh immediately when startup has no fresh local catalog.
+        """Refresh a missing or stale catalog at startup or source recovery.
 
         The daily scheduler alone is insufficient for a new database: a
         service started after the configured refresh time would otherwise stay
