@@ -13,6 +13,7 @@ from redis.exceptions import RedisError
 
 
 _CAPS = TypeAdapter(PositionQuantityCaps)
+TERMINAL_NATIVE_ORDERS = {"Filled", "Cancelled", "ApiCancelled"}
 
 
 async def load_quantity_limits(redis_manager, target) -> PositionQuantityCaps:
@@ -104,7 +105,11 @@ async def verify_quantity(control, active, request, target):
             if row.sec_type==sec_type:
                 held+=abs(amount(row.position))
                 signed+=amount(row.position)
+    if automated:
+        require(held == 0, 'COPILOT_POSITION_EXISTS',
+                'An existing native position is still open for this instrument. A new Copilot entry requires a flat position.')
     already_filled=Decimal(0)
+    working_close = False
     for update in orders:
         message=update.message or {}
         order,contract=message.get('order') or {},message.get('contract') or {}
@@ -121,9 +126,18 @@ async def verify_quantity(control, active, request, target):
         if exact_stock_close and contract.get('secType') == sec_type:
             raise OptionDomainError('STOCK_CLOSE_ORDER_WORKING',
                 'IBKR still reports a working order for this stock. Review it before retrying the close.')
+        if automated and contract.get('secType') == sec_type:
+            if getattr(update, 'status', None) in TERMINAL_NATIVE_ORDERS:
+                continue
+            native = (getattr(update, 'adapter_metadata', None) or {}).get('native') or {}
+            if (order.get('openClose') or native.get('openClose')) == 'C':
+                working_close = True
+                continue
         require(contract.get('secType') != sec_type, 'MAX_SYMBOL_POSITION', 'An existing native order still occupies this instrument slot.')
-    if automated:
-        require(held == 0, 'COPILOT_POSITION_EXISTS', 'An existing native position occupies this instrument.')
+    # A close still working against a flat position can execute into the next
+    # position or open exposure on its own. Require its native terminal state.
+    require(not working_close, 'COPILOT_CLOSE_ORDER_WORKING',
+            'A native closing order is still active for this instrument. A new Copilot entry requires its fill or cancellation to be confirmed.')
     if closing:
         side=getattr(request.side,'value',request.side)
         require(0 < quantity <= abs(signed) and ((side=='SELL' and signed>0) or (side=='BUY' and signed<0)),

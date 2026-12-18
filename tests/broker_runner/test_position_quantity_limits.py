@@ -4,7 +4,7 @@ from types import SimpleNamespace as N
 from unittest.mock import AsyncMock
 
 import pytest
-from algo_trader_broker_sdk import FutureOrderRequest,StockOrderRequest,PositionItem
+from algo_trader_broker_sdk import FutureOrderRequest,StockOrderRequest,PositionItem,TradeUpdate
 from ati_shared_sdk.common.options.models import ExecutionTarget
 from ati_shared_sdk.common.options.errors import OptionDomainError
 from src.broker_runner.position_limits import verify_quantity
@@ -49,6 +49,36 @@ async def test_pending_unknown_send_and_restart_continue_to_occupy_the_instrumen
                                                ordinary_context=control.ordinary_context)]:
         with pytest.raises(OptionDomainError,match='MAX_SYMBOL_POSITION'):
             await verify_quantity(actor,adapter,request,target)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("native_close_flag", [True, False])
+async def test_copilot_reopens_only_after_the_previous_position_and_stop_settle(native_close_flag):
+    control, adapter, request, target, native_orders = fixture(held=1)
+    request.adapter_parameters["executionContext"] = {"copilotTask": {"taskId": "fixture", "revision": 1}}
+    contract = {"symbol": "MNQ", "secType": "FUT", "conId": 123}
+    close = TradeUpdate(
+        "ibkr_paper", "481350", status="PreSubmitted", filled=0, remaining=1,
+        message={"order": {"account": "DU_TEST", "action": "SELL", "orderType": "STP",
+                           "openClose": "C" if native_close_flag else ""}, "contract": contract},
+        adapter_metadata=None if native_close_flag else {"schemaVersion": 1, "native": {"openClose": "C"}},
+    )
+    native_orders.append(close)
+
+    with pytest.raises(OptionDomainError, match="COPILOT_POSITION_EXISTS"):
+        await verify_quantity(control, adapter, request, target)
+    adapter.get_positions.return_value = []
+    with pytest.raises(OptionDomainError, match="COPILOT_CLOSE_ORDER_WORKING"):
+        await verify_quantity(control, adapter, request, target)
+    close.status, close.filled, close.remaining = "Filled", 1, 0
+    assert await verify_quantity(control, adapter, request, target) == target
+
+    native_orders.append(TradeUpdate(
+        "ibkr_paper", "496201", status="Submitted", filled=0, remaining=1,
+        message={"order": {"account": "DU_TEST", "action": "BUY", "openClose": "O"}, "contract": contract},
+    ))
+    with pytest.raises(OptionDomainError, match="MAX_SYMBOL_POSITION"):
+        await verify_quantity(control, adapter, request, target)
 
 
 @pytest.mark.asyncio
