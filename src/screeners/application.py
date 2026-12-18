@@ -14,6 +14,7 @@ from fastapi import FastAPI
 from ati_shared_sdk.app_logging.config import LoggingConfig
 from ati_shared_sdk.app_logging.environment import build_logging_config
 from ati_shared_sdk.app_logging.setup import setup_logging
+from ati_shared_sdk.common.change_signals import ChangeSignals
 from ati_shared_sdk.common.discovery import RedisServiceDiscovery
 from ati_shared_sdk.common.service_config import (
     ServiceConfigMetadata,
@@ -236,12 +237,20 @@ def create_app(
                 ),
                 market_data_client=market_data_client,
             )
+        runtime_signals = registry_signals = None
+        if resources.redis_manager is not None:
+            runtime_signals = ChangeSignals(resources.redis_manager)
+            registry_signals = ChangeSignals(
+                resources.redis_manager, key=f"{settings.service_registry_key}:changes"
+            )
         catalog_coordinator = (
             CatalogCoordinator(
                 settings=settings,
                 repository=repository,
                 redis=redis_client,
                 broker_runner=broker_runner_client,
+                runtime_signals=runtime_signals,
+                registry_signals=registry_signals,
             )
             if repository is not None and redis_client is not None
             else None
@@ -291,10 +300,7 @@ def create_app(
             )
         elif runtime_coordinator is not None:
             runtime_coordinator.action_coordinator = action_coordinator
-        runtime_signals = None
-        if resources.redis_manager is not None:
-            from ati_shared_sdk.common.change_signals import ChangeSignals
-            runtime_signals = ChangeSignals(resources.redis_manager)
+        if runtime_signals is not None:
             if repository is not None:
                 repository.report_signals = runtime_signals
             if isinstance(runtime_coordinator, RuntimeCoordinator):
@@ -378,6 +384,8 @@ def create_app(
             await service.stop()
             if runtime_signals is not None:
                 await runtime_signals.close()
+            if registry_signals is not None:
+                await registry_signals.close()
             if market_data_client is not None:
                 await market_data_client.aclose()
             if registrar is not None:

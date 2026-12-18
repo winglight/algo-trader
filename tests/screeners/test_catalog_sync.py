@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from contextlib import asynccontextmanager
 from dataclasses import asdict, replace
@@ -9,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from algo_trader_broker_sdk import BrokerConnectionError
 from src.screeners.catalog import CatalogDocument, CatalogError, parse_ib_scanner_catalog
 from src.screeners.catalog_sync import CatalogCoordinator, _seconds_until_next_sync
 from src.screeners.repository import ScreenersRepository
@@ -273,6 +275,93 @@ async def test_startup_keeps_fresh_catalog_and_refreshes_old_catalog() -> None:
     )
     assert await old.sync_on_startup_if_needed(now=now) is not None
     assert old_broker.calls == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recovery_source", ["registration", "connection"])
+async def test_cold_catalog_recovers_after_a_committed_broker_change(
+    recovery_source: str,
+) -> None:
+    class Hints:
+        def __init__(self):
+            self.queue = asyncio.Queue()
+
+        async def open(self):
+            return self
+
+        async def wait(self):
+            hints = await self.queue.get()
+            self.queue.task_done()
+            return hints
+
+    class Repository(FakeRepository):
+        def __init__(self):
+            super().__init__()
+            self.failed = asyncio.Event()
+            self.recovered = asyncio.Event()
+            self.checked_fresh = asyncio.Event()
+
+        async def active_catalog(self, provider):
+            active = await super().active_catalog(provider)
+            if active is not None:
+                self.checked_fresh.set()
+            return active
+
+        async def activate_catalog(self, document, *, fetched_at):
+            saved = await super().activate_catalog(document, fetched_at=fetched_at)
+            self.active = {"last_checked_at": fetched_at}
+            return saved
+
+        async def finish_catalog_sync(self, sync_run_id, *, status, **kwargs):
+            await super().finish_catalog_sync(sync_run_id, status=status, **kwargs)
+            (self.failed if status == "FAILED" else self.recovered).set()
+
+    class Broker(FakeBroker):
+        available = False
+
+        async def scanner_parameters(self):
+            if not self.available:
+                self.calls += 1
+                raise BrokerConnectionError(
+                    "Broker Runner is starting", details={"status_code": 502}
+                )
+            return await super().scanner_parameters()
+
+    repository, broker = Repository(), Broker()
+    registry, runtime = Hints(), Hints()
+    coordinator = CatalogCoordinator(
+        settings=ScreenersSettings(catalog_sync_enabled=True, catalog_retry_attempts=1),
+        repository=repository,  # type: ignore[arg-type]
+        redis=FakeRedis(),
+        broker_runner=broker,  # type: ignore[arg-type]
+        runtime_signals=runtime,  # type: ignore[arg-type]
+        registry_signals=registry,  # type: ignore[arg-type]
+    )
+    coordinator.start()
+    try:
+        await asyncio.wait_for(repository.failed.wait(), timeout=1)
+        assert broker.calls == 1
+        broker.available = True
+        registry.queue.put_nowait([("service.registry", "unrelated-service")])
+        runtime.queue.put_nowait([("runner.options.journal", "*")])
+        await asyncio.wait_for(registry.queue.join(), timeout=1)
+        await asyncio.wait_for(runtime.queue.join(), timeout=1)
+        assert broker.calls == 1
+        if recovery_source == "registration":
+            registry.queue.put_nowait(
+                [("service.registry", coordinator.settings.broker_runner_service_name)]
+            )
+        else:
+            runtime.queue.put_nowait([("runner.connection", "*")])
+        await asyncio.wait_for(repository.recovered.wait(), timeout=1)
+        assert broker.calls == 2
+        assert len(repository.calls) == 1
+
+        runtime.queue.put_nowait([("runner.connection", "*")])
+        await asyncio.wait_for(repository.checked_fresh.wait(), timeout=1)
+        assert broker.calls == 2
+    finally:
+        await coordinator.stop()
 
 
 def test_daily_schedule_uses_configured_iana_timezone() -> None:
