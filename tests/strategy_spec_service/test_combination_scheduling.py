@@ -281,7 +281,8 @@ async def test_failed_source_resume_remains_pending_until_database_recovery():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('code,timed,retryable', [('REPORT_HISTORY_UNAVAILABLE', True, True),
-    ('REPORT_SCREENERS_UNAVAILABLE', True, True), ('REPORT_CONTRACT_SPEC_MISSING', False, True),
+    ('REPORT_SCREENERS_UNAVAILABLE', True, True), ('REPORT_HISTORY_PROVIDER_UNAVAILABLE', True, True),
+    ('REPORT_CONTRACT_SPEC_MISSING', False, True),
     ('REPORT_INSTRUMENT_REFERENCE_UNRESOLVED', False, False)])
 async def test_worker_only_transport_failures_get_timed_input_retry(code, timed, retryable):
     from src.strategy_spec_service.combination_refresh import ReportInputsUnavailable
@@ -372,3 +373,36 @@ async def test_lease_failure_cancels_input_and_never_continues_stale_job(monkeyp
         if foreign:
             foreign.cancel()
             await asyncio.gather(foreign, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", [
+    "WAITING_INPUT", "REPLAN_REQUEST", "INITIAL_HISTORY_REQUEST", "CALCULATE_REQUEST",
+])
+async def test_scheduler_keeps_pending_day_with_its_original_worker(phase):
+    value, _, _ = await service()
+    # Older pending manifests do not carry the selection policy until prepared.
+    value.jobs.current_inputs.return_value = {DAY.isoformat(): {
+        "state": "QUEUED", "job_id": "existing", "input_json": json.dumps({
+            "phase": phase, "engineDigest": "engine", "instrumentSpecPolicy": "historical-only",
+        }),
+    }}
+    await value.schedule_once()
+    value.screeners.request.assert_not_awaited()
+    value.jobs.enqueue.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_unavailable_history_provider_keeps_scheduler_recovery_deadline():
+    from src.strategy_spec_service.combination_refresh import ReportReplayCapability
+
+    value, _, _ = await service()
+    value.capability_for_combination = AsyncMock(side_effect=[
+        ReportReplayCapability(False, "REPORT_HISTORY_PROVIDER_UNAVAILABLE"),
+        ReportReplayCapability(True, engine_digest="engine"),
+    ])
+    with pytest.raises(RuntimeError, match="REPORT_PLANNING_INFRASTRUCTURE_UNAVAILABLE"):
+        await value.schedule_once()
+    value.jobs.enqueue.assert_not_awaited()
+    await value.schedule_once()
+    value.jobs.enqueue.assert_awaited_once()

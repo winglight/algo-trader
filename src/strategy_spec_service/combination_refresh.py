@@ -34,6 +34,7 @@ from .combination_jobs import CombinationJobRepository, LostReportLease, ReportD
 LOGGER = logging.getLogger(__name__)
 MARKET_TZ = ZoneInfo("America/New_York")
 _TRANSIENT_INPUT_ERRORS = TRANSIENT_INPUT_ERRORS
+_WORKER_OWNED_PHASES = frozenset({"WAITING_INPUT", "REPLAN_REQUEST", "INITIAL_HISTORY_REQUEST", "CALCULATE_REQUEST"})
 
 
 @dataclass(frozen=True)
@@ -694,6 +695,7 @@ class CombinationRefreshService:
         for row in rows:
             capability = await self.capability_for_combination(row)
             if not capability.available:
+                infrastructure_failed |= capability.reason in _TRANSIENT_INPUT_ERRORS
                 continue
             current = await self.jobs.current_inputs(row["combo_id"])
             try:
@@ -718,12 +720,14 @@ class CombinationRefreshService:
                     day += timedelta(days=1)
                     continue
                 previous = current.get(day.isoformat())
+                prior_input = json.loads(previous["input_json"]) if previous else {}
                 if (previous and previous["state"] != "CANCELLED"
-                        and json.loads(previous["input_json"]).get("engineDigest") == capability.engine_digest
-                        and json.loads(previous["input_json"]).get("instrumentSpecPolicy", HISTORICAL_ONLY) == instrument_policy(row)
-                        and json.loads(previous["input_json"]).get("selectionPolicy") == CONFIRMED_SELECTION_VERSION):
-                    # Workers own pending retries. Completed immutable inputs do
-                    # not trigger full historical downloads every scheduler tick.
+                        and prior_input.get("engineDigest") == capability.engine_digest
+                        and prior_input.get("instrumentSpecPolicy", HISTORICAL_ONLY) == instrument_policy(row)
+                        and (prior_input.get("selectionPolicy") == CONFIRMED_SELECTION_VERSION
+                             or prior_input.get("phase") in _WORKER_OWNED_PHASES)):
+                    # Pending manifests can lack a selection policy until the
+                    # worker prepares them. Preserve their retries and request IDs.
                     day += timedelta(days=1)
                     continue
                 try:
