@@ -156,9 +156,9 @@ async def verify_quantity(control, active, request, target):
                 continue
             key = str(contract.get('conId'))
             position = by_contract.get(key, Decimal(0))
-            side = order.get('action')
+            close_side = order.get('action')
             require(order.get('account') == native and
-                    ((side == 'SELL' and position > 0) or (side == 'BUY' and position < 0)),
+                    ((close_side == 'SELL' and position > 0) or (close_side == 'BUY' and position < 0)),
                     'COPILOT_CLOSE_ORDER_WORKING', 'A native closing order cannot be matched to a position it reduces.')
             remaining = getattr(update, 'remaining', None)
             if remaining in (None, 0):

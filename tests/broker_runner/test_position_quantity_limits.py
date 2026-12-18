@@ -118,9 +118,14 @@ async def test_copilot_additions_require_an_account_quantity_limit():
     ("SELL", -1, {"max_short": 1}, "EE directional limit"),
 ])
 async def test_copilot_reads_the_saved_ee_limits_with_asset_exits_disabled(side, held, limits, violation):
-    control, adapter, request, target, _ = fixture(held=held)
+    control, adapter, request, target, native_orders = fixture(held=held)
     request.side = side
     request.adapter_parameters["executionContext"] = {"copilotTask": {"taskId": "fixture", "revision": 1}}
+    native_orders.append(TradeUpdate(
+        "ibkr_paper", "481350", status="PreSubmitted", remaining=1,
+        message={"order": {"account": "DU_TEST", "action": "SELL" if held > 0 else "BUY", "openClose": "C"},
+                 "contract": {"symbol": "MNQ", "secType": "FUT", "conId": 123}},
+    ))
     redis = await control.redis_manager.get_client()
     redis.get.return_value = "{}"
     rows = [
