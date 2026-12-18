@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 
 from ati_shared_sdk.common.options.errors import OptionDomainError, require
 from ati_shared_sdk.common.options.canonical import utc_datetime
+from ati_shared_sdk.common.options.intraday_paper import copilot_paper_order
 from ati_shared_sdk.common.options.models import CommandAccepted, OptionOrderGroupCommand
 from ati_shared_sdk.common.options.option_dispatch import OptionDispatchNoEffect
 from .options_dispatch import OptionGroupDispatchRepository
@@ -182,11 +183,24 @@ class OptionGroupService:
             # Only the authenticated Runner calls this route. Its adapter gate
             # verifies the same account before and after this DB authorization.
             approval = await self.dispatches.authorize_confirmed_open(command)
-            if approval.spec.confirmation.manual_override_reason == 'LOCAL_PAPER_AUTOMATION_GRANT':
+            automatic = approval.spec.confirmation.manual_override_reason == 'LOCAL_PAPER_AUTOMATION_GRANT'
+            scheduled = copilot_paper_order(group.round_id)
+            require(not scheduled or automatic, 'PAPER_GRANT_REVOKED', 'Missing scheduled entry authority.')
+            if automatic:
                 require(group.round_id.startswith('auto_') and self.paper_authority is not None,
                         'PAPER_GRANT_REVOKED', 'Native paper dispatch needs the current local approval.')
                 from ati_shared_sdk.common.options.canonical import utc_string
-                permitted_until = await self.paper_authority.verify(group.round_id, target)
+                if scheduled:
+                    # authorize_confirmed_open validated this hash against the
+                    # immutable execution spec. Do not allow another limit or
+                    # a replacement to borrow the same grant and reservation.
+                    require(group.groups == approval.spec.groups
+                            and group.signed_limit == approval.spec.order_policy.entry_signed_limit
+                            and group.order_group_id == group.round_id + '_open',
+                            'PAPER_GRANT_REVOKED', 'The opening differs from the scheduled limit.')
+                    permitted_until = await self.paper_authority.verify(group.round_id, target, plan_hash=group.plan_hash)
+                else:
+                    permitted_until = await self.paper_authority.verify(group.round_id, target)
                 return approval.model_copy(update={'valid_until': utc_string(min(permitted_until, utc_datetime(approval.valid_until)))})
             return approval
         # This callback is only callable by the authenticated Runner, whose

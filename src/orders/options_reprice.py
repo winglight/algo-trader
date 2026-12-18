@@ -49,6 +49,11 @@ class OptionRepriceRepository:
                     "REPRICE_AUTHORITY_UNAVAILABLE", "Repricing requires the action's owning service.")
             confirmed = group.action == "OPEN" and group.reservation_id is None
             if confirmed:
+                # A scheduled opening has authority for one exact limit only.
+                # Reject before cancellation. Guardian close/reduction prices
+                # use the independent close permit below, even after revocation.
+                require(not group.round_id.startswith('auto_'), 'ENTRY_REPLACEMENT_BLOCKED',
+                        'A scheduled opening cannot be repriced under its original grant.')
                 require(details is None and state["open_round_key"] == digest([key, group.round_id]),
                     "ENTRY_REPLACEMENT_BLOCKED", "Only the current user-confirmed opening can be repriced.")
                 require(state["status"] not in {"CANCEL_PENDING", "CANCELED", "REJECTED", "EXPIRED"},
@@ -154,6 +159,10 @@ async def finish_confirmed_open(repository, ownership, group_id, request, *, ada
         now = (await repository.leases._now(session)).replace(tzinfo=timezone.utc)
         if abandon:
             reason = "USER_CLOSE_SUPERSEDES_OPEN_REPRICE"
+        elif g.round_id.startswith('auto_'):
+            # Resolve old pending instructions without reconstructing a
+            # manual confirmation or issuing a new automatic opening.
+            reason = "ENTRY_REPLACEMENT_BLOCKED"
         elif state["status"] == "FILLED":
             reason = "ENTRY_ALREADY_FILLED"
         elif now >= utc_datetime(original.expires_at):

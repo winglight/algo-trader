@@ -24,10 +24,11 @@ def setup():
     context._bound=(proof,target,'synthetic-native');context._bound_adapter=adapter;context._nonce='nonce'
     context._recoveries={'existing':'unchanged'};context._event_binding=(adapter,'existing-events');context._lock=asyncio.Lock()
     context.instance='runner';context.journal=None
+    context.ib_account_mode=None
     context.active_adapter=lambda:adapter;context.active_profile=lambda:'paper';context.selected_profile=AsyncMock(return_value='paper')
     async def current(_):
         from ati_shared_sdk.common.options.canonical import utc_string
-        return adapter,profile,{},'IBKR',utc_string(observed.connected_since),context._nonce
+        return adapter,profile,{},'IBKR',profile.environment,utc_string(observed.connected_since),context._nonce
     context._current=current
     counter=[38]
     async def activate(new_proof):

@@ -84,6 +84,7 @@ async def test_each_quote_is_guarded_once_before_publish_and_scope_changes_end_t
     active = N(adapter_id='ibkr-paper', bind_option_account=Mock(), stream_option_quotes=native_quotes)
     parsed.bindings = (N(adapter_id=active.adapter_id, canonical_id=cid),)
     parsed.feed, parsed.lease_seconds = 'IBKR_LIVE', 30
+    parsed.purpose = 'RESEARCH'
     runtime._nonce = 1
     runtime.current_account = AsyncMock(return_value=(active, 'verified'))
     runtime.guard.return_value = (active, 'verified')

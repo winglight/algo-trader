@@ -164,7 +164,7 @@ async def test_close_uses_local_fence_then_rechecks_risk_at_native_boundary():
 
 @pytest.mark.asyncio
 async def test_confirmed_open_dispatch_does_not_contact_risk():
-    command=N(order_group=N(action='OPEN',reservation_id=None,order_group_id='confirmed',execution_target=N(
+    command=N(order_group=N(action='OPEN',reservation_id=None,order_group_id='confirmed',round_id='confirmed-round',execution_target=N(
         account_id='account',broker='ALPACA',environment='PAPER')))
     command.expires_at=utc_string(datetime.now(timezone.utc)+timedelta(minutes=1))
     service=OptionGroupService(N(sessions=None,dispatch_state=AsyncMock(return_value={
