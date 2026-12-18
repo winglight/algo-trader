@@ -1,8 +1,10 @@
 """Real scan route/client and report SQL jobs: missing inputs never become zero."""
 import asyncio
+from decimal import Decimal
 import json
 import logging
 import re
+import sqlite3
 from types import SimpleNamespace
 
 import httpx
@@ -47,9 +49,35 @@ async def route_consumer(*, selected=False):
     coordinator.screeners = ScreenersServiceClient(
         base_url_resolver=resolve, transport=httpx.ASGITransport(app=app),
     )
-    # Seed the producer's real SQL repository read surface with frozen artifacts;
-    # this does not reconstruct scans or run a live screener.
+    # The candidate endpoints read the active definition and the committed
+    # runtime candidate rows. Whole scans are optional enrichment for this API.
     plan = ReportScanPlan.from_payload(archive["plan"])
+    store.connection.executescript("""
+        CREATE TABLE screeners_definitions (
+            id INTEGER PRIMARY KEY, screener_id TEXT, name TEXT, status TEXT, enabled INTEGER,
+            created_by TEXT, created_at TEXT, updated_at TEXT, active_revision_id INTEGER, deleted_at TEXT
+        );
+        CREATE TABLE screeners_definition_revisions (
+            id INTEGER PRIMARY KEY, definition_id INTEGER, revision INTEGER, definition_json TEXT,
+            compiled_plan_json TEXT, definition_hash TEXT, compiled_plan_hash TEXT
+        );
+        CREATE TABLE screeners_runs (run_id TEXT, definition_id INTEGER, revision_id INTEGER, mode TEXT, session_date TEXT);
+        CREATE TABLE screeners_run_stages (id INTEGER, run_id TEXT, stage_key TEXT);
+        CREATE TABLE screeners_stage_symbol_results (
+            id INTEGER PRIMARY KEY, stage_id INTEGER, symbol_key TEXT, status TEXT,
+            input_json TEXT, output_json TEXT, created_at TEXT
+        );
+        INSERT INTO screeners_run_stages VALUES (1, 'run', 'RESULTS');
+    """)
+    store.connection.execute("INSERT INTO screeners_runs VALUES ('run', 1, 1, 'SESSION', ?)", (DAY.isoformat(),))
+    store.connection.execute(
+        "INSERT INTO screeners_definitions VALUES (1, ?, 'Source', 'ACTIVE', 1, 'test', ?, ?, 1, NULL)",
+        (row["screener_id"], SESSION.session_open.isoformat(), SESSION.session_open.isoformat()),
+    )
+    store.connection.execute(
+        "INSERT INTO screeners_definition_revisions VALUES (1, 1, 1, ?, '{}', ?, 'fixture-plan')",
+        (json.dumps(archive["plan"]["definition"]), plan.definition_hash),
+    )
     store.connection.execute(
         "INSERT INTO screeners_report_scan_days VALUES(?,?,?,?,?,?)",
         (plan.day_key, row["screener_id"], plan.definition_hash, DAY.isoformat(),
@@ -60,6 +88,18 @@ async def route_consumer(*, selected=False):
             "INSERT INTO screeners_report_scan_revisions VALUES(?,?,?,?,?,?,?,?,?)",
             (plan.day_key, scan["logicalScanId"], scan["revision"], scan["scheduledAt"],
              scan["availableAt"], scan["status"], scan["contentHash"], str(number), json.dumps(scan)),
+        )
+        candidates = scan["rows"] or [{"instrumentId": "conid:empty", "symbol": "EMPTY", "rank": 1,
+                                       "eligible": False, "fields": {}, "contract": {}}]
+        store.connection.executemany(
+            """INSERT INTO screeners_stage_symbol_results
+               (stage_id, symbol_key, status, input_json, output_json, created_at)
+               VALUES (1, ?, ?, ?, ?, ?)""",
+            [(entry["instrumentId"], "WATCHING" if entry["eligible"] else "FILTERED",
+              json.dumps({"cycleId": scan["logicalScanId"], "cycleAt": scan["scheduledAt"],
+                          "rank": entry["rank"], "summaryVisible": entry["eligible"]}),
+              json.dumps({"symbol": entry["symbol"], "contract": entry["contract"], "fields": entry["fields"]}),
+              scan["availableAt"]) for entry in candidates],
         )
     store.connection.commit()
     return coordinator, row, store, requests
@@ -108,7 +148,7 @@ async def test_real_archive_route_continuation_uses_frozen_input_and_single_resu
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure,expected", [
     ("missing_plan", "REPORT_SCAN_ARCHIVE_UNAVAILABLE"),
-    ("corrupt_scan", "SCAN_IMMUTABILITY_CONFLICT"),
+    ("changed_definition", "REPORT_SCREENER_REVISION_CHANGED"),
     ("invalid_hash", "REPORT_SCAN_REQUEST_INVALID"),
 ])
 async def test_actual_http_failure_is_persisted_and_correlated_without_zero(failure, expected, caplog):
@@ -122,10 +162,9 @@ async def test_actual_http_failure_is_persisted_and_correlated_without_zero(fail
             "c", DAY, DAY, expected_revision=1, request_id="failed-input-request-001",
         )
         if failure == "missing_plan":
-            store.connection.execute("DELETE FROM screeners_report_scan_revisions")
-            store.connection.execute("DELETE FROM screeners_report_scan_days")
-        elif failure == "corrupt_scan":
-            store.connection.execute("UPDATE screeners_report_scan_revisions SET content_hash='bad'")
+            store.connection.execute("DELETE FROM screeners_stage_symbol_results")
+        elif failure == "changed_definition":
+            store.connection.execute("UPDATE screeners_definition_revisions SET definition_hash=?", ("a" * 64,))
         else:
             snapshot = json.loads(row["snapshot_json"])
             snapshot["definitionHash"] = "invalid-frozen-hash"
@@ -183,22 +222,42 @@ async def test_untrusted_http_errors_keep_only_fixed_evidence(status, body, expe
     assert "PRIVATE" not in repr(error.evidence) and "PRIVATE" not in str(error)
 
 
+class ReportRow(sqlite3.Row):
+    def __getitem__(self, key):
+        value = super().__getitem__(key)
+        # MariaDB returns these DECIMAL columns as Decimal. Keep SQLite storage
+        # as text to preserve the exact value while matching the production read.
+        if key in ("net_pnl", "gross_pnl", "fees") and value is not None:
+            return Decimal(value)
+        return value
+
+
+def reports_app(coordinator, row, db):
+    db.conn.row_factory = ReportRow
+    extras = {**row, "package_id": 1, "version_id": 1, "screener_name": "Frozen screener",
+              "strategy_name": "Frozen strategy", "version_label": "v6"}
+    existing = {column[1] for column in db.conn.execute("PRAGMA table_info(report_combinations)")}
+    for key, value in extras.items():
+        if key not in existing:
+            db.conn.execute(f"ALTER TABLE report_combinations ADD COLUMN {key} TEXT")
+            if value is not None:
+                db.conn.execute(f"UPDATE report_combinations SET {key}=?", (str(value),))
+    coordinator.jobs = db.repo
+    app = FastAPI()
+    app.include_router(reports_router)
+    app.state.strategy_spec_repository = SimpleNamespace(session_factory=db.repo.session_factory)
+    app.state.strategy_spec_service = None
+    app.state.screeners_client = coordinator.screeners
+    app.state.combination_refresh_service = coordinator
+    return app
+
+
 @pytest.mark.asyncio
 async def test_schema_failure_survives_backfill_retry_and_actual_report_detail(caplog):
     coordinator, row, _ = await service()
     db = database()
     try:
-        # Real report SQL reads and API shape, with only dialect translation in
-        # the established SQLite fixture. No new schema is required by the fix.
-        extras = {**row, "package_id": 1, "version_id": 1, "screener_name": "Frozen screener",
-                  "strategy_name": "Frozen strategy", "version_label": "v6"}
-        existing = {r[1] for r in db.conn.execute("PRAGMA table_info(report_combinations)")}
-        for key, value in extras.items():
-            if key not in existing:
-                db.conn.execute(f"ALTER TABLE report_combinations ADD COLUMN {key} TEXT")
-                if value is not None:
-                    db.conn.execute(f"UPDATE report_combinations SET {key}=?", (str(value),))
-        coordinator.jobs = db.repo
+        app = reports_app(coordinator, row, db)
         calls = []
 
         async def resolve():
@@ -212,12 +271,6 @@ async def test_schema_failure_survives_backfill_retry_and_actual_report_detail(c
         failing_client = ScreenersServiceClient(
             base_url_resolver=resolve, transport=httpx.MockTransport(unavailable),
         )
-        app = FastAPI()
-        app.include_router(reports_router)
-        app.state.strategy_spec_repository = SimpleNamespace(session_factory=db.repo.session_factory)
-        app.state.strategy_spec_service = None
-        app.state.screeners_client = coordinator.screeners
-        app.state.combination_refresh_service = coordinator
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://offline") as client:
             body = {"startDate": DAY.isoformat(), "endDate": DAY.isoformat(),
                     "expectedRevision": 1, "requestId": "original-bounded-request"}
@@ -295,35 +348,29 @@ async def test_discovery_transport_and_cancellation_are_distinct():
         await coordinator._read_archive(row, DAY)
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('partial', [False, True])
-async def test_unified_calculate_discovers_real_archive_route_without_dates(partial):
+@pytest.mark.parametrize('missing_optional_scan', [False, True])
+async def test_unified_calculate_discovers_real_archive_route_without_dates(missing_optional_scan):
     """HTTP → discovery → archive proof → atomic jobs → existing runner publication."""
     from types import MethodType
     from unittest.mock import AsyncMock
     from src.strategy_spec_service.combination_refresh import CombinationRefreshService
-    from src.strategy_spec_service.reports_api import router as reports_router
     coordinator,row,store,requests=await route_consumer(selected=True)
     db=database()
     try:
         db.conn.execute('CREATE TABLE report_combination_calculations(combo_id TEXT,request_id TEXT,result_json TEXT,PRIMARY KEY(combo_id,request_id))')
-        coordinator.jobs=db.repo
+        app = reports_app(coordinator, row, db)
         coordinator._archived_dates=MethodType(CombinationRefreshService._archived_dates,coordinator)
         async def current(*args):
             return {**row,**db.one('report_combinations')}
         coordinator.repo.fetch_one=AsyncMock(side_effect=current)
-        if partial:
+        if missing_optional_scan:
             store.connection.execute('DELETE FROM screeners_report_scan_revisions WHERE scheduled_at=(SELECT MIN(scheduled_at) FROM screeners_report_scan_revisions)')
             store.connection.commit()
-        app=FastAPI();app.state.combination_refresh_service=coordinator;app.include_router(reports_router)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='http://reports') as client:
             response=await client.post('/spec/reports/v2/combinations/c/calculate',json={'expectedRevision':1,'requestId':'unified-http-intent-001'})
-            assert response.status_code==202
+            assert response.status_code == 202, response.text
             result=response.json()
-            assert any(path.endswith('/report-scan-days') for path,_,_ in requests)
-            if partial:
-                assert result['eligibleDays']==0 and result['skipped'][0]['reason']=='SCAN_COVERAGE_GAP'
-                assert not result['jobs'] and db.one('report_combinations')['history_start'] is None
-                return
+            assert any(path.endswith('/report-candidate-days') for path,_,_ in requests)
             assert result['eligibleDays']==1 and not result['skipped']
             first=await db.repo.claim();await coordinator.run_claimed(first)
             prepared=await db.repo.claim();await coordinator.run_claimed(prepared)

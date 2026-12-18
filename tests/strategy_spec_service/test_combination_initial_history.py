@@ -212,10 +212,13 @@ async def test_api_returns_accepted_real_ids_and_validation_errors():
 @pytest.mark.asyncio
 async def test_list_detail_exposes_current_job_ids_and_errors():
     from src.strategy_spec_service.combination_reports import CombinationReports
+    from tests.strategy_spec_service.test_combination_refresh import service as refresh_service
+
     db = database()
     for column in ['screener_id', 'package_id', 'screener_name', 'strategy_name', 'version_label', 'snapshot_json']:
         db.conn.execute(f'ALTER TABLE report_combinations ADD COLUMN {column} TEXT')
-    db.conn.execute("UPDATE report_combinations SET package_id='1',snapshot_json='{}'")
+    _, frozen, _ = await refresh_service()
+    db.conn.execute("UPDATE report_combinations SET package_id='1', snapshot_json=?", (frozen['snapshot_json'],))
     await submit(db)
     job = await db.repo.claim()
     await db.repo.fail(job, reason='REPORT_SCAN_ARCHIVE_UNAVAILABLE')
