@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -49,6 +50,40 @@ async def test_ee_templates_and_position_only_application_work_without_saved_tem
     assert not limit_rule.enabled
     assert limit_rule.position_limit.max_net == 2 and limit_rule.position_limit.max_short == 1
     assert service._extract_exit_config_from_notes(limit_rule.notes)["asset_position_limits_only"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy_enabled", [False, True])
+async def test_ee_saves_mnq_limits_alongside_the_legacy_fixed_rule(legacy_enabled):
+    from fastapi import HTTPException
+    from src.risk.models import PositionLimit
+    from src.risk_service.routes.exit_engine import upsert_settings
+    from src.risk_service.schemas import ExitSettingsPayload
+    from src.risk_service.service import RiskRuleConflictError
+
+    service = RiskService(RiskServiceSettings())
+    legacy = RiskRule(id="1", db_id=1, symbol="MNQ", rule_type="fixed", enabled=legacy_enabled,
+                      position_limit=PositionLimit(max_net=0), stop_loss_offset=200, take_profit_offset=320)
+    service.engine.upsert_rule(legacy)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(risk_service=service)))
+    payload = ExitSettingsPayload(symbol="MNQ", enabled=False, position_limit={"max_net": 2})
+    with pytest.raises(HTTPException) as wrong_rule:
+        await upsert_settings(payload.model_copy(update={"rule_id": "1"}), request)
+    assert wrong_rule.value.status_code == 409
+
+    saved = (await upsert_settings(payload, request))["rule"]
+    assert saved["id"] != legacy.id and saved["position_limit"]["max_net"] == 2
+    assert await service.get_rule("1") == legacy
+
+    stored = await service.get_rule(saved["id"])
+    service.engine.upsert_rule(replace(stored, db_id=2))
+    updated = (await upsert_settings(payload.model_copy(update={"rule_id": stored.id}), request))["rule"]
+    assert updated["id"] == stored.id
+    assert await service.get_rule("1") == legacy
+    changed_legacy = replace(legacy, take_profit_offset=330)
+    assert await service.upsert_rule(changed_legacy) == changed_legacy
+    with pytest.raises(RiskRuleConflictError):
+        await service.upsert_rule(replace(legacy, id="other-fixed", db_id=None))
 
 
 @pytest.mark.asyncio

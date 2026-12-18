@@ -702,6 +702,8 @@ async def create_intent(payload: ExitIntentPayload, request: Request) -> ExitInt
 async def upsert_settings(payload: ExitSettingsPayload, request: Request) -> dict[str, object]:
     service = _get_service(request)
     symbol = payload.symbol.strip().upper()
+    if (payload.rule_type or "strategy_exit").strip().lower() != "strategy_exit":
+        raise HTTPException(status_code=422, detail="Asset application settings require a strategy exit rule")
     template_id = (payload.template_id or "").strip()
     rules = await service.list_rules()
     template_rule = next(
@@ -732,8 +734,9 @@ async def upsert_settings(payload: ExitSettingsPayload, request: Request) -> dic
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Rule {target_id} not found",
             )
-    else:
-        existing = None
+        if ((existing.rule_type or "").strip().lower() != "strategy_exit"
+                or (existing.symbol or "").strip().upper() != symbol):
+            raise HTTPException(status_code=409, detail=f"Rule {target_id} is not an EE application for {symbol}")
     rule_id = (
         existing.id
         if existing is not None
@@ -765,7 +768,7 @@ async def upsert_settings(payload: ExitSettingsPayload, request: Request) -> dic
         take_profit_price=resolved.get("take_profit_price"),
         stop_loss_offset=resolved.get("stop_loss_offset"),
         take_profit_offset=resolved.get("take_profit_offset"),
-        rule_type=(payload.rule_type or "strategy_exit"),
+        rule_type="strategy_exit",
         notes=_build_notes_from_config(notes_config, user_notes=payload.notes),
     )
     try:

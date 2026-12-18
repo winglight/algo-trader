@@ -5317,12 +5317,18 @@ class RiskService:
 
     async def upsert_rule(self, rule: RiskRule) -> RiskRule:
         async with self._lock:
-            if rule.symbol is not None:
-                allow_multi_per_symbol = (
-                    (rule.rule_type or "").strip().lower() == "strategy_exit"
+            if rule.symbol is not None and (rule.rule_type or "").strip().lower() != "strategy_exit":
+                rules = self.engine.list_rules()
+                updating_ordinary = any(
+                    (existing.rule_type or "").strip().lower() != "strategy_exit"
+                    and (existing.id == rule.id or (rule.db_id is not None and existing.db_id == rule.db_id))
+                    for existing in rules
                 )
-                for existing in self.engine.list_rules():
-                    if allow_multi_per_symbol and (existing.rule_type or "").strip().lower() == "strategy_exit":
+                for existing in rules:
+                    # An explicitly identified ordinary rule can still be edited
+                    # alongside its EE applications. Implicit symbol upserts
+                    # must not overwrite an EE row through the repository fallback.
+                    if updating_ordinary and (existing.rule_type or "").strip().lower() == "strategy_exit":
                         continue
                     if (
                         existing.symbol == rule.symbol
