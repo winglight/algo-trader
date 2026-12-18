@@ -10,10 +10,9 @@ from .copilot_conditional import JOURNAL, reject
 
 COOLDOWN = "COPILOT_AUTOMATION_ENTRY_COOLDOWN"
 PREVIOUS_ENTRY_WORKING = "COPILOT_AUTOMATION_PREVIOUS_ENTRY_WORKING"
-PREVIOUS_POSITION_OPEN = "COPILOT_AUTOMATION_PREVIOUS_POSITION_OPEN"
 LIFECYCLE_UNAVAILABLE = "COPILOT_AUTOMATION_ENTRY_LIFECYCLE_UNAVAILABLE"
 TERMINAL_ENTRY = {"Filled", "Cancelled", "ApiCancelled", "Rejected", "Inactive", "Failed", "Error"}
-ENTRY_BLOCKS = {COOLDOWN, PREVIOUS_ENTRY_WORKING, PREVIOUS_POSITION_OPEN, LIFECYCLE_UNAVAILABLE}
+ENTRY_BLOCKS = {COOLDOWN, PREVIOUS_ENTRY_WORKING, LIFECYCLE_UNAVAILABLE}
 
 
 async def require_entry_ready(repository, orders, row, config, *, exclude_operation=""):
@@ -63,9 +62,10 @@ async def require_entry_ready(repository, orders, row, config, *, exclude_operat
     cycles = [cycle for cycle in ledger.rounds.values() if cycle.owner in filled_owners]
     if {cycle.owner for cycle in cycles} != filled_owners:
         raise reject(LIFECYCLE_UNAVAILABLE, 503)
-    if any(cycle.closed_at is None for cycle in cycles):
-        raise reject(PREVIOUS_POSITION_OPEN)
-    until = max(cycle.closed_at for cycle in cycles) + timedelta(minutes=config.cooldownMinutes)
+    last_close = max((cycle.closed_at for cycle in cycles if cycle.closed_at is not None), default=None)
+    if last_close is None:
+        return
+    until = last_close + timedelta(minutes=config.cooldownMinutes)
     if datetime.now(UTC) < until:
         error = reject(COOLDOWN)
         error.detail["cooldownUntil"] = until.timestamp()

@@ -481,9 +481,7 @@ async def test_entry_cooldown_uses_final_close_fill_and_survives_configuration_c
         request.assert_not_awaited()
 
         set_fills([opening, partial])
-        with pytest.raises(HTTPException) as open_position:
-            await check(5)
-        assert open_position.value.detail["code"] == gate.PREVIOUS_POSITION_OPEN
+        await check(5)  # The native quantity gate owns admission with an existing position.
 
         set_fills([opening, partial, final])
         with pytest.raises(HTTPException) as cooling:

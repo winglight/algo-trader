@@ -17,7 +17,7 @@ def fixture(symbol='MNQ',quantity=1,held=0,*,pending=False):
     asset='FUT' if symbol=='MNQ' else 'STK'
     positions=[] if not held else [PositionItem('DU_TEST',123,symbol,asset,'CME','USD',held,30000)]
     native_orders=[N(message={'order':{'account':'DU_TEST'},'contract':{'symbol':symbol,'secType':asset}})] if pending else []
-    adapter=N(manifest=lambda:N(environment='PAPER'),get_positions=AsyncMock(return_value=positions),
+    adapter=N(adapter_id='ibkr_paper',manifest=lambda:N(environment='PAPER'),get_positions=AsyncMock(return_value=positions),
               request_open_orders=AsyncMock(side_effect=lambda:list(native_orders)))
     runtime=N(active_profile=lambda:'ibkr_paper',current_target=AsyncMock(return_value=target),
               scope=lambda t:t,guard=AsyncMock(return_value=(adapter,'DU_TEST')),repository=N(sessions=None))
@@ -52,21 +52,31 @@ async def test_pending_unknown_send_and_restart_continue_to_occupy_the_instrumen
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("native_close_flag", [True, False])
-async def test_copilot_reopens_only_after_the_previous_position_and_stop_settle(native_close_flag):
+@pytest.mark.parametrize("close_evidence", ["order", "metadata", "managed_ref"])
+async def test_copilot_admits_against_held_quantity_with_a_native_protective_stop(close_evidence):
     control, adapter, request, target, native_orders = fixture(held=1)
     request.adapter_parameters["executionContext"] = {"copilotTask": {"taskId": "fixture", "revision": 1}}
     contract = {"symbol": "MNQ", "secType": "FUT", "conId": 123}
     close = TradeUpdate(
         "ibkr_paper", "481350", status="PreSubmitted", filled=0, remaining=1,
         message={"order": {"account": "DU_TEST", "action": "SELL", "orderType": "STP",
-                           "openClose": "C" if native_close_flag else ""}, "contract": contract},
-        adapter_metadata=None if native_close_flag else {"schemaVersion": 1, "native": {"openClose": "C"}},
+                           "openClose": "C" if close_evidence == "order" else "",
+                           "orderRef": "stp-" + "a" * 32 if close_evidence == "managed_ref" else ""},
+                 "contract": contract},
+        adapter_metadata={"schemaVersion": 1, "native": {"openClose": "C"}} if close_evidence == "metadata" else None,
     )
     native_orders.append(close)
 
-    with pytest.raises(OptionDomainError, match="COPILOT_POSITION_EXISTS"):
+    with pytest.raises(OptionDomainError, match="would total 2, above the configured maximum 1"):
         await verify_quantity(control, adapter, request, target)
+    redis = await control.redis_manager.get_client()
+    redis.get.return_value = json.dumps({"position_quantity_limits": {"MNQ": 2}})
+    assert await verify_quantity(control, adapter, request, target) == target
+    close.remaining = 2
+    with pytest.raises(OptionDomainError, match="Native closing orders can exceed the position"):
+        await verify_quantity(control, adapter, request, target)
+    close.remaining = 1
+
     adapter.get_positions.return_value = []
     with pytest.raises(OptionDomainError, match="COPILOT_CLOSE_ORDER_WORKING"):
         await verify_quantity(control, adapter, request, target)
@@ -84,6 +94,18 @@ async def test_copilot_reopens_only_after_the_previous_position_and_stop_settle(
     native_orders[-1].status, native_orders[-1].filled, native_orders[-1].remaining = "Filled", 1, 0
     with pytest.raises(OptionDomainError, match="MAX_SYMBOL_POSITION"):
         await verify_quantity(control, adapter, request, target)
+
+
+@pytest.mark.asyncio
+async def test_copilot_additions_require_an_account_quantity_limit():
+    control, adapter, request, target, _ = fixture(held=1)
+    request.adapter_parameters["executionContext"] = {"copilotTask": {"taskId": "fixture", "revision": 1}}
+    redis = await control.redis_manager.get_client()
+    redis.get.return_value = "{}"
+    with pytest.raises(OptionDomainError, match="COPILOT_POSITION_LIMIT_UNCONFIGURED"):
+        await verify_quantity(control, adapter, request, target)
+    adapter.get_positions.return_value = []
+    assert await verify_quantity(control, adapter, request, target) == target
 
 
 @pytest.mark.asyncio

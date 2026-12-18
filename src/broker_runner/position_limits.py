@@ -1,5 +1,6 @@
 """Serialize product quantity checks against real native positions and orders."""
 import json
+import re
 from copy import deepcopy
 from decimal import Decimal, InvalidOperation
 from time import monotonic
@@ -14,6 +15,7 @@ from redis.exceptions import RedisError
 
 _CAPS = TypeAdapter(PositionQuantityCaps)
 TERMINAL_NATIVE_ORDERS = {"Filled", "Cancelled", "ApiCancelled"}
+MANAGED_STOP_REF = re.compile(r"stp-[0-9a-f]{32}")
 
 
 async def load_quantity_limits(redis_manager, target) -> PositionQuantityCaps:
@@ -44,6 +46,17 @@ def amount(value):
         result=Decimal('NaN')
     require(result.is_finite(), 'POSITION_QUANTITY_UNAVAILABLE', 'Native quantity is invalid.')
     return result
+
+
+def copilot_closing_order(active, update, order):
+    metadata = (getattr(update, 'adapter_metadata', None) or {}).get('native') or {}
+    effect = order.get('openClose') or metadata.get('openClose')
+    if effect:
+        return effect == 'C'
+    # IBKR Paper may omit openClose on an ATI-managed futures stop.
+    return (getattr(active, 'adapter_id', None) == 'ibkr_paper' and active.manifest().environment == 'PAPER'
+            and order.get('orderType') == 'STP'
+            and MANAGED_STOP_REF.fullmatch(str(order.get('orderRef') or '')) is not None)
 
 
 async def verify_quantity(control, active, request, target):
@@ -85,6 +98,7 @@ async def verify_quantity(control, active, request, target):
     orders=await read_open_orders()
     require(isinstance(orders,list), 'POSITION_QUANTITY_UNAVAILABLE', 'Native working orders are unavailable.')
     held,signed=Decimal(0),Decimal(0)
+    by_contract = {}
     read_quantity = getattr(active, 'observed_stock_quantity', None)
     if sec_type == 'STK' and callable(read_quantity):
         require(not exact_stock_close, 'POSITION_QUANTITY_UNAVAILABLE',
@@ -103,13 +117,17 @@ async def verify_quantity(control, active, request, target):
             if exact_stock_close and (row.account != native or row.contract_id != request.contract_id):
                 continue
             if row.sec_type==sec_type:
-                held+=abs(amount(row.position))
-                signed+=amount(row.position)
-    if automated:
-        require(held == 0, 'COPILOT_POSITION_EXISTS',
-                'An existing native position is still open for this instrument. A new Copilot entry requires a flat position.')
+                position = amount(row.position)
+                held += abs(position)
+                signed += position
+                if automated and row.account == native and row.contract_id:
+                    contract_id = str(row.contract_id)
+                    by_contract[contract_id] = by_contract.get(contract_id, Decimal(0)) + position
+    if automated and not closing and limit is None:
+        require(held == 0, 'COPILOT_POSITION_LIMIT_UNCONFIGURED',
+                f'Configure an account maximum for {request.symbol} before adding to its position.')
     already_filled=Decimal(0)
-    working_close = False
+    reserved_closes = {}
     for update in orders:
         message=update.message or {}
         order,contract=message.get('order') or {},message.get('contract') or {}
@@ -126,23 +144,35 @@ async def verify_quantity(control, active, request, target):
         if exact_stock_close and contract.get('secType') == sec_type:
             raise OptionDomainError('STOCK_CLOSE_ORDER_WORKING',
                 'IBKR still reports a working order for this stock. Review it before retrying the close.')
-        if automated and contract.get('secType') == sec_type:
-            native_fields = (getattr(update, 'adapter_metadata', None) or {}).get('native') or {}
-            if (order.get('openClose') or native_fields.get('openClose')) == 'C':
-                if getattr(update, 'status', None) not in TERMINAL_NATIVE_ORDERS:
-                    working_close = True
+        if (automated and sec_type == 'FUT' and contract.get('secType') == sec_type
+                and copilot_closing_order(active, update, order)):
+            if getattr(update, 'status', None) in TERMINAL_NATIVE_ORDERS:
                 continue
+            key = str(contract.get('conId'))
+            position = by_contract.get(key, Decimal(0))
+            side = order.get('action')
+            require(order.get('account') == native and
+                    ((side == 'SELL' and position > 0) or (side == 'BUY' and position < 0)),
+                    'COPILOT_CLOSE_ORDER_WORKING', 'A native closing order cannot be matched to a position it reduces.')
+            remaining = getattr(update, 'remaining', None)
+            if remaining in (None, 0):
+                remaining = amount(order.get('totalQuantity')) - amount(getattr(update, 'filled', None) or 0)
+            remaining = amount(remaining)
+            reserved = reserved_closes.get(key, Decimal(0)) + remaining
+            require(0 < remaining and reserved <= abs(position), 'COPILOT_CLOSE_ORDER_WORKING',
+                    'Native closing orders can exceed the position they protect.')
+            reserved_closes[key] = reserved
+            continue
         require(contract.get('secType') != sec_type, 'MAX_SYMBOL_POSITION', 'An existing native order still occupies this instrument slot.')
-    # A close still working against a flat position can execute into the next
-    # position or open exposure on its own. Require its native terminal state.
-    require(not working_close, 'COPILOT_CLOSE_ORDER_WORKING',
-            'A native closing order is still active for this instrument. A new Copilot entry requires its fill or cancellation to be confirmed.')
     if closing:
         side=getattr(request.side,'value',request.side)
         require(0 < quantity <= abs(signed) and ((side=='SELL' and signed>0) or (side=='BUY' and signed<0)),
                 'POSITION_REDUCTION_UNCONFIRMED', 'Closing stock order must reduce the actual native position.')
     elif limit is not None:
-        require(held+quantity-already_filled <= limit, 'MAX_SYMBOL_POSITION', 'Combined native position and new order exceed the instrument maximum.')
+        projected = held + quantity - already_filled
+        require(projected <= limit, 'MAX_SYMBOL_POSITION',
+                f'Current {request.symbol} position {held} plus the remaining order quantity {quantity - already_filled} '
+                f'would total {projected}, above the configured maximum {limit}.')
     checked,after_native=await runtime.guard(scope)
     require(checked is active and after_native==native and monotonic()-started<=5,
             'POSITION_QUANTITY_UNAVAILABLE', 'Native quantity evidence expired or changed.')
