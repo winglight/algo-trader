@@ -336,3 +336,56 @@ async def test_unified_calculate_discovers_real_archive_route_without_dates(part
             assert db.conn.execute('SELECT COUNT(*) FROM report_combination_day_results').fetchone()[0]==1
     finally:
         store.connection.close();db.conn.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [None, 502])
+async def test_archive_outage_preserves_original_job_and_publishes_once_on_recovery(status):
+    coordinator, _, archive = await service(selected=True)
+    db = database()
+    db.conn.execute("UPDATE report_combinations SET auto_update=1 WHERE combo_id='c'")
+    coordinator.jobs = db.repo
+    requests = []
+    ready = False
+
+    async def resolve():
+        return "http://offline-screeners"
+
+    def upstream(request):
+        requests.append(request.headers["x-request-id"])
+        if ready:
+            return httpx.Response(200, json=archive)
+        if status is None:
+            raise httpx.ConnectError("offline connection refused", request=request)
+        return httpx.Response(status)
+
+    coordinator.screeners = ScreenersServiceClient(
+        base_url_resolver=resolve, transport=httpx.MockTransport(upstream),
+    )
+    try:
+        await coordinator.schedule_once()
+        job = await db.repo.claim()
+        await coordinator.run_claimed(job)
+        assert db.one("report_combination_jobs")["reason"] == "REPORT_SCREENERS_UNAVAILABLE"
+        assert db.one("report_combination_jobs")["next_retry_at"] is not None
+
+        ready = True
+        prior_requests = len(requests)
+        await coordinator.schedule_once()
+        assert len(requests) == prior_requests
+        assert await db.repo.claim() is None
+
+        await db.repo.resume_waiting_inputs()
+        retry = await db.repo.claim()
+        assert retry["job_id"] == job["job_id"]
+        await coordinator.run_claimed(retry)
+        prepared = await db.repo.claim()
+        assert prepared["job_id"] != retry["job_id"]
+        await coordinator.run_claimed(prepared)
+
+        assert await db.repo.claim() is None
+        assert db.one("report_combination_days")["state"] == "COMPLETE"
+        assert db.conn.execute("SELECT count(*) FROM report_combination_day_results").fetchone()[0] == 1
+        assert len(set(requests)) == len(requests)
+    finally:
+        db.conn.close()

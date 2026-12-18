@@ -581,3 +581,32 @@ async def test_portfolio_dependency_resumes_only_after_matching_published_predec
         assert lock < update
         assert 'WHERE j.combo_id=?' in db.queries[update]
     assert db.one('report_combinations')['auto_update'] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["REPORT_SCAN_REQUEST_INVALID", "REPORT_SCREENERS_ACCESS_DENIED"])
+async def test_source_event_does_not_reopen_invalid_or_denied_archive_request(reason):
+    db = Database()
+    await enqueue(db)
+    first = await db.repo.claim()
+    await db.repo.fail(first, reason=reason)
+    await db.repo.resume_waiting_inputs()
+
+    job = db.one("report_combination_jobs")
+    assert job["state"] == "WAITING_DATA"
+    assert job["next_retry_at"] is None
+    assert await db.repo.claim() is None
+
+
+@pytest.mark.asyncio
+async def test_failure_write_retries_a_rolled_back_deadlock_on_the_same_lease():
+    db = Database()
+    await enqueue(db)
+    job = await db.repo.claim()
+    db.deadlock_at = "UPDATE report_combination_days SET state=?,reason=?"
+    await db.repo.fail(job, reason="REPORT_HISTORY_PROVIDER_UNAVAILABLE", retry_on_timer=True)
+    recovered = db.one("report_combination_jobs")
+    assert recovered["job_id"] == job["job_id"]
+    assert recovered["state"] == "QUEUED"
+    assert await db.repo.next_lease_deadline() == db.now + timedelta(seconds=300)
+    assert db.one("report_combination_days")["reason"] == "REPORT_HISTORY_PROVIDER_UNAVAILABLE"

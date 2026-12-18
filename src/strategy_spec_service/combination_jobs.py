@@ -26,7 +26,7 @@ _UNSET_HEAD = object()
 COMPLETE_STATES = frozenset({"COMPLETE", "COMPLETE_NO_SELECTION", "COMPLETE_NO_TRADES"})
 TRANSIENT_INPUT_ERRORS = frozenset({
     "REPORT_SCREENERS_UNAVAILABLE", "REPORT_SCAN_DISCOVERY_UNAVAILABLE",
-    "REPORT_HISTORY_UNAVAILABLE", "REPORT_INPUT_PREPARATION_FAILED",
+    "REPORT_HISTORY_UNAVAILABLE", "REPORT_HISTORY_PROVIDER_UNAVAILABLE", "REPORT_INPUT_PREPARATION_FAILED",
     "REPORT_INSTRUMENT_REFERENCE_UNAVAILABLE",
 })
 
@@ -623,7 +623,8 @@ class CombinationJobRepository(BaseRepository):
         placeholders = ','.join('?' for _ in codes)
         await self._resume_current_jobs("""
             (j.state='WAITING_DATA' AND COALESCE(j.reason,'') NOT IN
-                    ('REPORT_PORTFOLIO_PREVIOUS_DAY_PENDING','REPORT_PORTFOLIO_CAPITAL_CHANGED')) OR
+                    ('REPORT_PORTFOLIO_PREVIOUS_DAY_PENDING','REPORT_PORTFOLIO_CAPITAL_CHANGED',
+                     'REPORT_SCAN_REQUEST_INVALID','REPORT_SCREENERS_ACCESS_DENIED')) OR
                    (j.state='QUEUED' AND j.next_retry_at IS NOT NULL AND j.reason IN (
             """ + placeholders + "))", codes)
 
@@ -765,13 +766,15 @@ class CombinationJobRepository(BaseRepository):
                     (job['combo_id'],job['session_date']))
         await self._notify(job["combo_id"])
 
+    @_retry_deadlocked_transaction
     async def fail(self, job: Mapping[str, Any], *, reason: str, retryable: bool = True,
                    retry_on_timer: bool = False) -> None:
         # Store bounded machine codes, never raw broker errors or credentials.
         if not reason or len(reason) > 191 or any(not (c.isalnum() or c == '_') for c in reason):
             reason = "REPORT_EXECUTION_FAILED"
         delay = min(3600, 300 * 2 ** min(4, max(0, int(job.get("attempt", 1)) - 1)))
-        state = ("QUEUED" if retry_on_timer else "WAITING_DATA") if retryable else "FAILED"
+        timed_retry = retryable and retry_on_timer
+        state = "QUEUED" if timed_retry else "WAITING_DATA" if retryable else "FAILED"
         async with self.session_factory() as session:
             await session.execute(
                 "SELECT combo_id FROM report_combinations WHERE combo_id=? FOR UPDATE",
@@ -786,7 +789,7 @@ class CombinationJobRepository(BaseRepository):
                     next_retry_at=CASE WHEN ?=1 THEN TIMESTAMPADD(SECOND,?,UTC_TIMESTAMP(6)) ELSE NULL END,
                     updated_at=UTC_TIMESTAMP(6)
                 WHERE job_id=? AND state='RUNNING' AND lease_token=? AND lease_until>UTC_TIMESTAMP(6)
-            """, (state, reason, int(retryable), delay, job["job_id"], job["lease_token"]))
+            """, (state, reason, int(timed_retry), delay, job["job_id"], job["lease_token"]))
             if result.rowcount != 1:
                 raise LostReportLease("REPORT_LEASE_LOST")
             await session.execute("""
