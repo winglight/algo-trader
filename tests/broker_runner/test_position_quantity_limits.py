@@ -79,6 +79,11 @@ async def test_copilot_reopens_only_after_the_previous_position_and_stop_settle(
     ))
     with pytest.raises(OptionDomainError, match="MAX_SYMBOL_POSITION"):
         await verify_quantity(control, adapter, request, target)
+    # A reported opening fill can precede its position callback. It must not
+    # release the instrument merely because the positions read is still flat.
+    native_orders[-1].status, native_orders[-1].filled, native_orders[-1].remaining = "Filled", 1, 0
+    with pytest.raises(OptionDomainError, match="MAX_SYMBOL_POSITION"):
+        await verify_quantity(control, adapter, request, target)
 
 
 @pytest.mark.asyncio

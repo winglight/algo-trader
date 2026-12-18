@@ -127,11 +127,10 @@ async def verify_quantity(control, active, request, target):
             raise OptionDomainError('STOCK_CLOSE_ORDER_WORKING',
                 'IBKR still reports a working order for this stock. Review it before retrying the close.')
         if automated and contract.get('secType') == sec_type:
-            if getattr(update, 'status', None) in TERMINAL_NATIVE_ORDERS:
-                continue
-            native = (getattr(update, 'adapter_metadata', None) or {}).get('native') or {}
-            if (order.get('openClose') or native.get('openClose')) == 'C':
-                working_close = True
+            native_fields = (getattr(update, 'adapter_metadata', None) or {}).get('native') or {}
+            if (order.get('openClose') or native_fields.get('openClose')) == 'C':
+                if getattr(update, 'status', None) not in TERMINAL_NATIVE_ORDERS:
+                    working_close = True
                 continue
         require(contract.get('secType') != sec_type, 'MAX_SYMBOL_POSITION', 'An existing native order still occupies this instrument slot.')
     # A close still working against a flat position can execute into the next
