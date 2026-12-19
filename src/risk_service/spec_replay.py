@@ -10,6 +10,7 @@ from ati_shared_sdk.common.change_workers import run_change_worker
 LOGGER = logging.getLogger(__name__)
 _REGISTRY_SERVICES = {"strategy-spec", "strategy-spec-service"}
 _COMMITTED_REGISTRY = "risk.spec.committed_registry"
+_RUNNER_CONNECTION = "runner.connection"
 
 
 class _SpecReplaySignals:
@@ -27,21 +28,37 @@ class _SpecReplaySignals:
                 # This causes one full SPEC replay, even if a stream resync
                 # was delivered in the same batch.
                 return [(_COMMITTED_REGISTRY, "strategy-spec")]
-            return [hint for hint in hints if hint[0] == RESYNC_TOPIC]
+            if any(topic == RESYNC_TOPIC for topic, _ in hints):
+                return [(RESYNC_TOPIC, "*")]
+            if any(topic == _RUNNER_CONNECTION for topic, _ in hints):
+                return [(_RUNNER_CONNECTION, "broker-runner")]
+            return []
 
         return SimpleNamespace(wait=wait)
 
 
 async def run_spec_replay(signals, replay):
     if signals is not None:
+        pending = False
+
         async def process(subjects):
-            if subjects is None:
-                await replay(None)
-            else:
-                await replay(None, fresh_discovery=True)
+            nonlocal pending
+            if subjects == {"broker-runner"} and not pending:
+                return
+            try:
+                if subjects == {"strategy-spec"}:
+                    await replay(None, fresh_discovery=True)
+                else:
+                    await replay(None)
+            except Exception:
+                # Registrations can call Runner to qualify calendar identities.
+                # A reconnect can finish a failed replay while SPEC stays up.
+                pending = True
+                raise
+            pending = False
 
         await run_change_worker(_SpecReplaySignals(signals), process,
-                                topics={_COMMITTED_REGISTRY}, logger=LOGGER)
+                                topics={_COMMITTED_REGISTRY, _RUNNER_CONNECTION}, logger=LOGGER)
     else:
         try:
             await replay(None)

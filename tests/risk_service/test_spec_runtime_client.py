@@ -56,6 +56,30 @@ async def test_missing_registered_endpoint_is_unavailable_without_inventing_cont
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('replacement', [False, True])
+async def test_committed_spec_registration_checks_replacement_while_old_peer_returns_503(replacement):
+    stale = ServiceInstance('strategy-spec', 'http://old-fixture:8114')
+    new = ServiceInstance('strategy-spec', 'http://new-fixture:8114') if replacement else stale
+    discovery = SimpleNamespace(get_service=AsyncMock(side_effect=[stale, new]))
+    calls = []
+
+    def request(req):
+        calls.append(req.url.host)
+        return httpx.Response(503 if req.url.host == 'old-fixture' else 200)
+
+    service = client(resolver(discovery), SpecRiskRuntimeRegistry(), request)
+    if replacement:
+        await service.reload(fresh_discovery=True)
+        assert calls == ['old-fixture', 'new-fixture']
+    else:
+        with pytest.raises(httpx.HTTPStatusError) as raised:
+            await service.reload(fresh_discovery=True)
+        assert raised.value.response.status_code == 503
+        assert calls == ['old-fixture']
+    assert discovery.get_service.await_count == 2
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('mode', ['same-address', 'http-error', 'invalid-record', 'invalid-schema'])
 async def test_failed_snapshot_preserves_prior_registry_and_never_presents_it_as_a_fresh_read(mode):
     registry = SpecRiskRuntimeRegistry()

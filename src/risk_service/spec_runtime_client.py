@@ -31,7 +31,8 @@ class SpecRuntimeClient:
 
     async def _request(self, method, path, *, fresh_discovery=False, **kwargs):
         config = await self.resolver.resolve()
-        if fresh_discovery and not config.base_url:
+        refreshed_missing = fresh_discovery and not config.base_url
+        if refreshed_missing:
             # A registry commit is new evidence even inside the negative TTL.
             config = await self.resolver.resolve(force=True)
         base_url = config.base_url
@@ -48,6 +49,13 @@ class SpecRuntimeClient:
                 if not refreshed or refreshed.rstrip('/') == base_url.rstrip('/'):
                     raise
                 response = await client.request(method, refreshed.rstrip('/') + path, **kwargs)
+            else:
+                if fresh_discovery and not refreshed_missing and response.status_code in {502, 503}:
+                    # A committed registration may replace a draining peer that
+                    # still answers requests. Retry only at the newly advertised URL.
+                    refreshed = (await self.resolver.resolve(force=True)).base_url
+                    if refreshed and refreshed.rstrip('/') != base_url.rstrip('/'):
+                        response = await client.request(method, refreshed.rstrip('/') + path, **kwargs)
         response.raise_for_status()
         return response
 

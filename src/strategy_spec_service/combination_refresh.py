@@ -205,6 +205,10 @@ class CombinationRefreshService:
         await self.jobs.resume_portfolio_dependencies()
         self._wake_workers()
 
+    async def _commands_changed(self, _subjects):
+        self._wake.set()
+        self._wake_workers()
+
     async def _portfolio_capital(self, row, day, engine_digest, *, require_complete=True):
         from .combination_capital import CAPITAL_QUERY, capital_carry
         rows = await self.repo.fetch_all(CAPITAL_QUERY, (row['combo_id'], day.isoformat()))
@@ -430,8 +434,10 @@ class CombinationRefreshService:
             from ati_shared_sdk.common.change_workers import run_change_worker
             self._tasks.extend([
                 asyncio.create_task(run_change_worker(self.signals, self._inputs_changed,
-                    topics={'market.history','screeners.report.archive','reports.combination.command'},
+                    topics={'market.history','screeners.report.archive'},
                     registry_services={'screeners','market-data','broker-runner'},logger=LOGGER)),
+                asyncio.create_task(run_change_worker(self.signals, self._commands_changed,
+                    topics={'reports.combination.command'},logger=LOGGER)),
                 asyncio.create_task(run_change_worker(self.signals, self._job_changes,
                     topics={'reports.combination.jobs'},logger=LOGGER))])
         else:
