@@ -2896,6 +2896,22 @@ class AccountDataService:
             name="account-market-data-resync",
         )
 
+    async def recover_failed_market_sources(self, signals) -> None:
+        """An unchanged Market URL need not cause discovery to rebind the helper."""
+        from ati_shared_sdk.common.change_workers import run_change_worker
+
+        async def recover(subjects):
+            if subjects is not None and "market-data" not in subjects:
+                return
+            # Read after any in-flight ensure completes so a readiness hint
+            # cannot race the failure receipt. Only retry current positions.
+            async with self._market_data_sync_lock:
+                failed = self._market_data_failure_state.keys() & self._positions_by_symbol.keys()
+                if failed:
+                    self._price_deadlines.request(failed)
+
+        await run_change_worker(signals, recover, topics={"service.ready"}, logger=LOGGER)
+
     async def _market_data_resync_loop(self) -> None:
         try:
             while not self._market_data_resync_stop.is_set():
