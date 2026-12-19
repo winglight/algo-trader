@@ -35,6 +35,11 @@ async def health(request: Request) -> dict[str, object]:
     option_tasks = getattr(request.app.state, "option_dispatch_tasks", ())
     service = getattr(request.app.state, "order_service", None)
 
+    signals = getattr(request.app.state, "readiness_signals", None)
+    if status == "ok" and signals is not None:
+        signals.notify("service.ready", "orders")
+        request.app.state.readiness_signals = None
+
     return {
         "status": status,
         "timestamp": datetime.now(timezone.utc).isoformat(),

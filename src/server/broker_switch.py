@@ -143,6 +143,7 @@ class HttpBrokerSwitchControl:
         service_urls: Mapping[str, str],
         timeout: float = 10.0,
         redis_manager=None,
+        registry_key: str = "services:registry",
         signals=None,
     ) -> None:
         self.broker_runner_url = broker_runner_url.rstrip("/")
@@ -151,7 +152,7 @@ class HttpBrokerSwitchControl:
         self.timeout = max(float(timeout), 1.0)
         if signals is None and redis_manager is not None:
             from ati_shared_sdk.common.change_signals import ChangeSignals
-            signals = ChangeSignals(redis_manager)
+            signals = ChangeSignals(redis_manager, listen_keys=(f"{registry_key}:changes",))
         self.signals = signals
         self.redis_manager = redis_manager
 

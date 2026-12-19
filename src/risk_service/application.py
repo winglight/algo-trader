@@ -1161,12 +1161,18 @@ def create_app(
                 asyncio.create_task(global_runtime.start(), name="risk-global-runtime")
             )
 
-        if option_signals is not None:
-            from .session_runtime import SessionRiskRuntime
-            background_tasks.append(asyncio.create_task(SessionRiskRuntime(risk_service, option_signals).run(),
-                name='risk-no-overnight-session-events'))
         from .market_runtime import MarketSubscriptionRuntime
-        market_runtime = MarketSubscriptionRuntime(risk_service, option_signals,
+        # Session, Market and SPEC each open their own cursor on both source streams.
+        dependency_signals = (
+            ChangeSignals(resources.redis_manager,
+                          listen_keys=(f"{settings.service_discovery_registry_key}:changes",))
+            if resources.redis_manager is not None else None
+        )
+        if dependency_signals is not None:
+            from .session_runtime import SessionRiskRuntime
+            background_tasks.append(asyncio.create_task(SessionRiskRuntime(risk_service, dependency_signals).run(),
+                name='risk-no-overnight-session-events'))
+        market_runtime = MarketSubscriptionRuntime(risk_service, dependency_signals,
             configured=_ensure_configured_market_data_instruments)
         background_tasks.append(asyncio.create_task(market_runtime.run(),
             name="risk-market-data-source-events"))
@@ -1201,12 +1207,8 @@ def create_app(
             # starting it earlier can exhaust peer readiness while this
             # lifespan still prevents the Risk API from serving requests.
             from .spec_replay import run_spec_replay
-            spec_signals = (
-                ChangeSignals(resources.redis_manager,
-                              listen_keys=(f"{settings.service_discovery_registry_key}:changes",))
-                if resources.redis_manager is not None else None
-            )
-            background_tasks.append(asyncio.create_task(run_spec_replay(spec_signals,
+            app.state.readiness_signals = option_signals
+            background_tasks.append(asyncio.create_task(run_spec_replay(dependency_signals,
                 _reload_spec_runtime_after_start), name="risk-spec-runtime-source-replay"))
             yield
         except asyncio.CancelledError:
@@ -1228,6 +1230,8 @@ def create_app(
                 task.cancel()
             if background_tasks:
                 await asyncio.gather(*background_tasks, return_exceptions=True)
+            if dependency_signals is not None:
+                await dependency_signals.close()
             if option_signals is not None:
                 await option_signals.close()
             if monitor is not None:

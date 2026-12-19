@@ -682,6 +682,7 @@ def create_app(
             await callback_inbox.ensure_schema()
             service._retained_callback_delivery = True
         await service.startup()
+        app.state.readiness_signals = option_changes
         if callback_inbox is not None:
             background_tasks.append(asyncio.create_task(callback_inbox.run(), name="orders.retained-broker-callbacks"))
         if exposure_admission is not None:

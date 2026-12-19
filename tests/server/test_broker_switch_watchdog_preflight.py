@@ -228,7 +228,7 @@ class _HttpHarness:
                 "/broker/connection": {"connected": True},
                 "/broker/orders/open": [],
                 "/broker/streams/status": {},
-                "/orders": {"total": 0, "items": []},
+                "/orders/broker-switch/preflight": {"total": 0},
                 "/spec/deployments": {"items": []},
                 "/healthz": {"status": "ok"},
                 "/readyz": {"status": "ready"},

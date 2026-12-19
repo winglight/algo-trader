@@ -22,8 +22,8 @@ class _RiskMarketSignals:
                 while True:
                     hints = await cursor.wait()
                     if any(topic == 'runtime.resync'
-                           or topic == 'service.registry' and subject in {'market-data', 'broker-runner', 'account'}
-                           or topic == 'runner.options.context'
+                           or topic in {'service.registry', 'service.ready'} and subject in {'market-data', 'broker-runner', 'account'}
+                           or topic in {'runner.options.context', 'runner.connection'}
                            or topic in {'market.subscription.lost', 'risk.market.source'}
                            and subject == runtime.service._market_data_owner_id
                            for topic, subject in hints):

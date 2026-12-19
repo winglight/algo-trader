@@ -446,11 +446,26 @@ async def test_committed_spec_registration_bypasses_only_stale_endpoint_cache():
         assert discovery.get_service.await_count == cold_start_lookups + 1
         assert len(calls) == 2
 
-        # Even a matching event should not refresh a still-valid cached URL.
+        # A committed registration supersedes a positive cache as well.
         queue.put_nowait([("service.registry", "strategy-spec")])
         assert await asyncio.wait_for(outcomes.get(), 1) == (True, "ok")
-        assert discovery.get_service.await_count == cold_start_lookups + 1
+        assert discovery.get_service.await_count == cold_start_lookups + 2
         assert len(calls) == 3
     finally:
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_committed_replacement_must_not_acknowledge_reload_on_draining_healthy_peer():
+    discovery = SimpleNamespace(get_service=AsyncMock(side_effect=[
+        ServiceInstance('strategy-spec', 'http://old-fixture:8114'),
+        ServiceInstance('strategy-spec', 'http://new-fixture:8114')]))
+    lookup = resolver(discovery)
+    lookup.endpoint._refresh_interval = 3600
+    await lookup.resolve()
+    calls = []
+    service = client(lookup, SpecRiskRuntimeRegistry(), lambda req: (
+        calls.append(req.url.host) or httpx.Response(200)))
+    await service.reload(fresh_discovery=True)
+    assert calls == ['new-fixture']

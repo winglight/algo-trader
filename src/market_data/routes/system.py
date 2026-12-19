@@ -45,6 +45,11 @@ async def health(request: Request) -> JSONResponse:
 
     local_ready = bool(provider_ready and indexer_ready)
     status = "ok" if local_ready and all(dependencies.values()) else "degraded"
+    signals = getattr(request.app.state, "readiness_signals", None)
+    if status == "ok" and signals is not None:
+        signals.notify("service.ready", "market-data")
+        request.app.state.readiness_signals = None
+
     payload = {
         "status": status,
         "timestamp": datetime.now(timezone.utc).isoformat(),
