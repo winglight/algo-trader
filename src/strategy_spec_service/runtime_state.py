@@ -57,10 +57,13 @@ def retain_runtime_cursors(current, incoming):
     recovered_at = max(
         _time(result.get("startupHistoryReadyAt")), _time(result.get("lastRuntimeSuccessfulAt"))
     )
-    if (
-        recovered_at > _time(None)
-        and str(error.get("message") or "").startswith("startup_history_cache_")
-        and _time(error.get("recordedAt")) <= recovered_at
+    message = str(error.get("message") or "")
+    error_at = _time(error.get("recordedAt"))
+    # Startup admission follows the Risk callback. A bar evaluation alone
+    # cannot prove that a failed registration refresh was subsequently accepted.
+    if (message.startswith("startup_history_cache_") and recovered_at > _time(None) and error_at <= recovered_at) or (
+        message == "strategy_spec_runtime_reload_failed (status=503)"
+        and _time(None) < error_at <= _time(result.get("startupHistoryReadyAt"))
     ):
         result.pop("lastRuntimeRecoverableError", None)
     wait = result.get("inputAlignmentWait") or {}

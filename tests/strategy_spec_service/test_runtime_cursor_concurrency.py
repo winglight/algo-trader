@@ -170,6 +170,18 @@ async def test_startup_risk_callback_retries_only_the_same_running_revision(monk
         assert callback.await_count == (2 if scenario == "ready" else 1)
 
 
+def test_only_a_later_startup_admission_retires_a_persisted_risk_callback_failure():
+    error = {"message": "strategy_spec_runtime_reload_failed (status=503)",
+             "recordedAt": "2026-12-19T13:14:38Z"}
+    failed = {"lastRuntimeRecoverableError": error}
+    later = {"startupHistoryReadyAt": "2026-12-19T13:23:17Z"}
+    for current, incoming in [(failed, later), (later, failed)]:
+        assert "lastRuntimeRecoverableError" not in retain_runtime_cursors(current, incoming)
+    for other in [{"lastRuntimeSuccessfulAt": "2026-12-19T13:23:17Z"},
+                  {"startupHistoryReadyAt": "2026-12-19T13:13:00Z"}]:
+        assert retain_runtime_cursors(failed, other)["lastRuntimeRecoverableError"] == error
+
+
 def test_completed_admission_cannot_be_overwritten_by_stale_wait_or_startup_error():
     stamp = "2026-11-13T11:20:00+00:00"
     current = {
