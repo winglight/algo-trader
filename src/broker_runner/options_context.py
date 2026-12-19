@@ -224,11 +224,14 @@ class RunnerOptionContext:
                 and recovery.connection_id == proof.connection_id,
                 "EXECUTION_TARGET_CHANGED", "Request context differs from the active verified option connection.")
         current = await self._current(target.profile_id)
+        await self._guard_bound(proof, target, current)
+        return current[0], native
+
+    async def _guard_bound(self, proof, target, current):
         require(self._bound_adapter is current[0] and self._matches(proof, current), "EXECUTION_TARGET_CHANGED", "Connection or profile revision changed.")
         await self.repository.guard(target, proof.connection_id)
         require(self._nonce == proof.connection_nonce and self.active_adapter() is current[0],
                 "EXECUTION_TARGET_CHANGED", "Connection changed while checking its durable generation.")
-        return current[0], native
 
     async def recover(self, request):
         from ati_shared_sdk.common.options.connection_recovery import OptionConnectionRecoveryReceipt
@@ -268,11 +271,15 @@ class RunnerOptionContext:
         selected = await self.selected_profile()
         require(bool(selected), 'OPTION_CONTEXT_REQUIRED', 'Select and connect an option broker account in the main account page.')
         current = await self._current(selected)
-        if self._bound is None or self._bound_adapter is not current[0] or not self._matches(self._bound[0], current):
-            _, profile, _, broker, environment, _, _ = current
-            await self.establish(OptionContextRequest(protocol_version='options/1.0', broker=broker,
-                environment=environment.lower(), profile_id=profile.profile_id,
-                profile_account_id=profile.current_broker_account_id, profile_revision=profile.revision))
+        bound = self._bound
+        if bound is not None and self._bound_adapter is current[0] and self._matches(bound[0], current):
+            proof, target, _ = bound
+            await self._guard_bound(proof, target, current)
+            return target
+        _, profile, _, broker, environment, _, _ = current
+        await self.establish(OptionContextRequest(protocol_version='options/1.0', broker=broker,
+            environment=environment.lower(), profile_id=profile.profile_id,
+            profile_account_id=profile.current_broker_account_id, profile_revision=profile.revision))
         target = self._bound[1]
         await self.guard(self.scope(target))
         return target

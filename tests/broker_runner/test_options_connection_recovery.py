@@ -56,6 +56,7 @@ async def test_ib_paper_historical_guard_recovers_only_exact_registered_current_
         _nonce='nonce',_bound_adapter=object(),repository=repo)
     from src.broker_runner.options_context import RunnerOptionContext
     actor.scope=RunnerOptionContext.scope
+    actor._guard_bound=RunnerOptionContext._guard_bound.__get__(actor)
     adapter=actor._bound_adapter
     actor.active_adapter=lambda:adapter
     actor._current=AsyncMock(return_value=(adapter,))

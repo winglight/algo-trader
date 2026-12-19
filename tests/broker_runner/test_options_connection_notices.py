@@ -5,6 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace as N
 from unittest.mock import AsyncMock,Mock
 import pytest
+from ati_shared_sdk.common.options.errors import OptionDomainError
 from ati_shared_sdk.common.options.models import ExecutionTarget
 from src.broker_runner.options_context import RunnerOptionContext
 from src.broker_runner.options_context_repository import VerifiedOptionConnection
@@ -50,6 +51,22 @@ def test_maintained_ib1102_and_repeated_reads_do_not_change_generation_or_event_
     assert context._bound==before and context._nonce=='nonce'
     assert context._recoveries=={'existing':'unchanged'}
     adapter.set_option_event_handler.assert_not_called();context.repository.activate.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_current_binding_checks_registry_once_and_still_fences_reconnect_during_db_read():
+    context, _, _, _, _ = setup()
+    context._current = AsyncMock(wraps=context._current)
+    target = await context.current_target()
+    context._current.assert_awaited_once_with('paper')
+    context.repository.guard.assert_awaited_once_with(target, context._bound[0].connection_id)
+
+    async def reconnect(*args):
+        context.connection_changed()
+
+    context.repository.guard.side_effect = reconnect
+    with pytest.raises(OptionDomainError, match='EXECUTION_TARGET_CHANGED'):
+        await context.current_target()
 
 
 @pytest.mark.parametrize('change',[
