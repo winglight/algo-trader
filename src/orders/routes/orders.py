@@ -1141,7 +1141,6 @@ async def list_orders(
         offset=(page - 1) * page_size,
     )
     list_for_api = getattr(repository, "list_for_api", None)
-    subtotal = None
     native_amounts = exclude_options and (view == "workspace" or sort_by is not None)
     if native_amounts and sort_by is not None:
         query.statuses = statuses or None
@@ -1154,7 +1153,6 @@ async def list_orders(
         if scope == "pnl":
             amounts = [row for row in amounts if row.get("pnl") is not None]
         total = len(amounts)
-        subtotal = order_list_subtotal(amounts)
         ordered = sort_order_list(amounts, sort_by, sort_direction)[query.offset:query.offset + page_size]
         by_id = {record.id: record for record in records}
         payloads = [
@@ -1184,7 +1182,6 @@ async def list_orders(
             payloads = [payload for payload in payloads if payload.get("pnl") is not None]
         total = len(payloads)
         if sort_by is not None:
-            subtotal = order_list_subtotal(payloads)
             payloads = sort_order_list(payloads, sort_by, sort_direction)
         payloads = payloads[query.offset:query.offset + page_size]
     else:
@@ -1204,8 +1201,8 @@ async def list_orders(
     }
     if account_scope is not None:
         response["account_scope"] = account_scope
-    if subtotal is not None:
-        response["subtotal"] = subtotal
+    if sort_by is not None:
+        response["subtotal"] = order_list_subtotal(payloads)
     if include_spec_exit_capability:
         response["specExitAdmission"] = await _spec_exit_admission_capability(repository)
     return response

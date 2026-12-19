@@ -14,7 +14,7 @@ OrderListSortDirection = Literal["asc", "desc"]
 
 
 class OrderListSubtotal(BaseModel):
-    """Sum of available amounts across matching rows, before pagination."""
+    """Sum of available amounts for the returned page."""
 
     pnl: float | None = None
     commission: float | None = None

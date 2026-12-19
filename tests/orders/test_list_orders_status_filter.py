@@ -150,7 +150,7 @@ def test_gateway_and_real_service_client_accept_uppercase_filter(orders_app, mon
     assert response.json()["items"][0]["status"] == "Filled"
 
 
-def test_gateway_sorted_orders_total_the_filtered_set_across_pages(orders_app, monkeypatch):
+def test_gateway_sorted_orders_subtotal_only_the_returned_page(orders_app, monkeypatch):
     downstream, repository = orders_app
     gateway = FastAPI()
     gateway.include_router(proxy_routes.router)
@@ -189,7 +189,8 @@ def test_gateway_sorted_orders_total_the_filtered_set_across_pages(orders_app, m
             ) as client:
                 params = {"view": "workspace", "symbol": "MNQ", "status": "Filled", "page_size": 2}
                 cases = [("executed_at", "desc", 1), ("executed_at", "desc", 2),
-                         ("executed_at", "asc", 2), ("pnl", "desc", 1), ("pnl", "asc", 1)]
+                         ("executed_at", "asc", 2), ("pnl", "desc", 1), ("pnl", "asc", 1),
+                         ("pnl", "asc", 3)]
                 return [await client.get("/orders", params={
                     **params, "sort_by": field, "sort_direction": direction, "page": page,
                 }) for field, direction, page in cases]
@@ -197,12 +198,13 @@ def test_gateway_sorted_orders_total_the_filtered_set_across_pages(orders_app, m
             await service_client.aclose()
 
     responses = asyncio.run(scenario())
-    for response, expected in zip(responses, ([4, 1], [2, 3], [1, 3], [2, 1], [4, 1]), strict=True):
+    cases = [([4, 1], -2), ([2, 3], 4.5), ([1, 3], 0), ([2, 1], 4.5), ([4, 1], -2), ([], None)]
+    for response, (expected_ids, expected_pnl) in zip(responses, cases, strict=True):
         assert response.status_code == 200, response.text
         payload = response.json()
-        assert [row["id"] for row in payload["items"]] == expected
+        assert [row["id"] for row in payload["items"]] == expected_ids
         assert payload["total"] == 4
-        assert payload["subtotal"] == {"pnl": 2.5, "commission": -2.44}
+        assert payload["subtotal"] == ({"pnl": expected_pnl, "commission": -1.22} if expected_ids else {})
 
 
 @pytest.mark.parametrize('requested,expected', [('Submitted', [2]), ('Filled', [1])])
