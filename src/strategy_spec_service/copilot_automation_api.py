@@ -220,3 +220,32 @@ async def performance(request: Request, start: date, end: date, taskId: str | No
                 scope={key: account[key] for key in ("accountId", "environment")}, usage=usage,
                 netAfterAi=net_after_ai, activity=activity, assessments=assessments,
                 openQuantity=str(sum(cycle.quantity for cycle in open_rounds)), fills=events[-200:])
+
+@router.post("/prompt-studies/{study}/draft")
+async def prompt_draft(request: Request, study: str = Path(pattern=r"^[0-9a-f]{32}$"),
+                       user=Depends(get_current_user)):
+    """Only a reviewed comparison can hand off a disabled, manual-review copy."""
+    from ati_shared_sdk.common.copilot.contracts import canonical
+    identity = await authority(request, user, write=True)
+    instance = backend(request)
+    owner = identity["owner"]
+    record = await instance.repo.fetch_one(
+        "SELECT packet FROM copilot_prompt_studies WHERE id=? AND owner=?", (study, owner))
+    if not record:
+        raise reject("COPILOT_TASK_NOT_FOUND", 404)
+    packet = json.loads(record["packet"])
+    plan = packet["plan"]
+    if ((packet.get("decision") or {}).get("action") != "shortlist" or packet.get("failure")
+            or len(packet["pairs"]) != 3 * plan["samples"]):
+        raise reject("PROMPT_INCOMPLETE")
+    row = await instance.row(plan["taskId"])
+    if (not row or row["owner"] != owner or row["deleted_at"] is not None or row["revision"] != plan["revision"]):
+        raise reject("PROMPT_CHANGED")
+    config, binding = json.loads(row["config_json"]), json.loads(row["binding_json"])
+    if (hashlib.sha256(canonical([config, binding]).encode()).hexdigest() != packet["source"]
+            or binding != await instance.account()):
+        raise reject("PROMPT_CHANGED")
+    config.update(prompt=packet["candidate"], name=config["name"][:85] + " · Review", autoExecute=False)
+    key = hashlib.sha256(canonical(["prompt-draft", owner, study]).encode()).hexdigest()[:32]
+    payload = TaskWrite(config=config, revision=0, enabled=False, requestId=key)
+    return await instance.save(owner, user.username, None, payload, binding["accountId"])

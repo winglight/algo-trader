@@ -185,6 +185,9 @@ def create_app(service,*,jwt_secret,start_callbacks=(),close_callbacks=()):
     def products(scope):
         return ('copilot','options') if str(scope.get('domain','')).startswith('options.') else ('copilot',)
 
+    from .prompt_research import install
+    install(app, service)
+
     @app.get('/copilot/recommendation-settings')
     async def recommendation_settings(user=Depends(get_current_user)):
         identity = await service.authority.authorize(user.username)

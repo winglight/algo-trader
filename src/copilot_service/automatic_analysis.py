@@ -94,8 +94,8 @@ def _parse_watches(raw, now):
     return result
 
 
-async def analyze(turn, payload, context, complete):
-    now = datetime.now(UTC)
+async def analyze(turn, payload, context, complete, *, replay_at=None):
+    now = replay_at or datetime.now(UTC)
     minimum = Decimal(payload["_minimumRewardRisk"])
     market, reason = conditional_market(context, now)
     candidates = nearby_candidates(context, market, minimum_reward_risk=minimum) if market else []
@@ -190,7 +190,7 @@ async def analyze(turn, payload, context, complete):
                 result = validate_answer(
                     dict(answer="Trade plan", recommendation=recommendation, evidenceRefs=[],
                          facts=candidate["facts"], tradePlans=[candidate["proposal"]], contingencyPlans=[]),
-                    context, user=payload["text"], now=datetime.now(UTC), minimum_reward_risk=minimum, automated=True,
+                    context, user=payload["text"], now=replay_at or datetime.now(UTC), minimum_reward_risk=minimum, automated=True,
                 )
             except ValidationError:
                 notes.append("COPILOT_OUTPUT_PLAN_INVALID")

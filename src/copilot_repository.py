@@ -13,6 +13,9 @@ from src.copilot_conditional_events import RUN_CHANGED, TURN_CHANGED
 
 
 SCHEMA = (
+"""CREATE TABLE IF NOT EXISTS copilot_prompt_studies (
+ id CHAR(32) PRIMARY KEY, owner CHAR(64) NOT NULL, revision BIGINT NOT NULL,
+ created_at DOUBLE NOT NULL, packet LONGTEXT NOT NULL, INDEX prompt_owner(owner,created_at))""",
 '''CREATE TABLE IF NOT EXISTS copilot_sessions (
  id VARCHAR(64) PRIMARY KEY, owner CHAR(64) NOT NULL, scope_key CHAR(64) NOT NULL,
  scope_json LONGTEXT NOT NULL, active_turn VARCHAR(64), event_seq BIGINT NOT NULL DEFAULT 0,
