@@ -179,10 +179,15 @@ async def qualified_candidates(identity: str, request: Request):
         if task.get('audit'):
             from urllib.parse import quote
             audit = task['audit']
-            data = await svc.studio_factory(svc.spec,headers(request)).audit(
+            from .report_audit import candidate_scopes
+            client = svc.studio_factory(svc.spec,headers(request))
+            scopes = await candidate_scopes(client, audit)
+            data = await client.audit(
                 'projects/'+quote(audit['projectId'],safe='')+'/candidates')
-            return {'items':[{k:c[k] for k in ('candidateId','label','status')} for c in data['items']
-                    if c['branchId']==audit['branchId'] and c.get('registrationKind')=='STAGE']}
+            return {'items':[{**{k:c[k] for k in ('candidateId','label','status','branchId')},
+                              'branchTitle':scopes[c['branchId']].get('branchTitle')} for c in data['items']
+                    if c['branchId'] in scopes and c.get('registrationKind')=='STAGE'
+                    and (c['branchId']==audit['branchId'] or (c.get('sourceStageRunId') or '').startswith(scopes[c['branchId']]['runId']+':'))]}
         if not task.get('studyId'):
             raise ValueError('NATIVE_STUDY_REQUIRED')
         return await candidates(svc.studio_factory(svc.spec,headers(request)), task['studyId'])

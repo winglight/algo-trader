@@ -13,6 +13,7 @@ class LinkAudit(Mutation):
 
 
 class AuditCandidate(Mutation):
+    branchId: str | None = Field(None, pattern=r'^[A-Za-z0-9_-]{1,191}$')
     candidateId: str = Field(pattern=r'^[A-Za-z0-9_-]{1,191}$')
 
 
@@ -56,11 +57,8 @@ async def link(svc, task, client, payload):
                 createdHere=payload.projectId is None)
 
 
-async def status(client, audit):
-    branch = 'branches/'+quote(audit['branchId'],safe='')
-    project = await client.audit('projects/'+quote(audit['projectId'],safe=''))
-    if project['projectId'] != audit['projectId'] or project.get('readOnly'):
-        raise ValueError('AUDIT_OWNER_REQUIRED')
+async def _branch_state(client, branch_id):
+    branch = 'branches/'+quote(branch_id,safe='')
     latest = (await client.audit(branch+'/plans/latest')).get('plan')
     runs = (await client.audit(branch+'/runs'))['items']
     current = next((r for r in sorted(runs,key=lambda x:x['createdAt'],reverse=True)
@@ -73,14 +71,44 @@ async def status(client, audit):
             result = await client.audit('stages/'+quote(detail['stageRunId'],safe='')+'/result')
             progress['gate'] = (result.get('gate') or {}).get('result')
             progress['reason'] = (result.get('dataDiagnostics') or {}).get('error')
+    return {'plan':{k:latest[k] for k in ('planRevisionId','status','contentHash')} if latest else None,
+            'run':current, 'progress':progress}
+
+
+async def status(client, audit):
+    project = await client.audit('projects/'+quote(audit['projectId'],safe=''))
+    if project['projectId'] != audit['projectId'] or project.get('readOnly'):
+        raise ValueError('AUDIT_OWNER_REQUIRED')
+    root = await _branch_state(client, audit['branchId'])
+    replay = None
     branches = []
     if project.get('activeBranchId') != audit['branchId']:
         tree = await client.audit('projects/'+quote(audit['projectId'],safe='')+'/branches')
         branches = [{k:b[k] for k in ('branchId','title','status')} for b in tree['items']
                     if audit['branchId'] in b.get('lineagePath',[]) and b['branchId']!=audit['branchId']]
-    return {'title':project['title'], 'status':project['status'], 'progress':progress, 'branches':branches,
-            'plan':{k:latest[k] for k in ('planRevisionId','status','contentHash')} if latest else None,
-            'run':current}
+        active = next((b for b in branches if b['branchId']==project.get('activeBranchId')), None)
+        if active:
+            state = await _branch_state(client, active['branchId'])
+            # A diagnostic sub-window can explain an error, but can never
+            # substitute for the original trial or supply its candidate.
+            expected = root['plan'] or {}
+            actual = state['plan'] or {}
+            same = bool(expected.get('contentHash') and expected.get('status') == actual.get('status') == 'FROZEN'
+                        and expected['contentHash'] == actual.get('contentHash'))
+            replay = {**active, **state, 'samePlan':same}
+    return {'title':project['title'], 'status':project['status'], 'branches':branches,
+            'activeReplay':replay, **root}
+
+
+async def candidate_scopes(client, audit):
+    info = await status(client, audit)
+    scopes = {audit['branchId']: audit}
+    replay = info.get('activeReplay')
+    if replay and replay['samePlan'] and replay['run']:
+        scopes[replay['branchId']] = {**audit, 'branchId':replay['branchId'],
+            'branchTitle':replay['title'], 'runId':replay['run']['runId'],
+            'replayPlanHash':replay['plan']['contentHash']}
+    return scopes
 
 
 async def run_command(svc, identity, name, p, headers):
@@ -112,7 +140,7 @@ async def run_command(svc, identity, name, p, headers):
         if name == 'link_audit':
             updates = {'audit':await link(svc,task,client,p), 'state':'AUDIT_BOUND'}
         elif name == 'adopt_audit':
-            updates = await adopt(svc,task,client,p.candidateId)
+            updates = await adopt(svc,task,client,p.candidateId,p.branchId)
         else:
             audit = task['audit']
             path = 'branches/'+quote(audit['branchId'],safe='')
@@ -155,7 +183,7 @@ AUDIT_MODELS = dict(link_audit=LinkAudit, save_audit_draft=Mutation, start_audit
                     adopt_audit=AuditCandidate)
 
 
-async def adopt(svc, task, client, candidate_id):
+async def adopt(svc, task, client, candidate_id, branch_id=None):
     from ati_shared_sdk.common.historical_runtime import prepared as kernel
     from ati_shared_sdk.common.execution_templates import resolve_fee_profile
     from ati_shared_sdk.common.session_risk import no_overnight_rule_params
@@ -163,6 +191,10 @@ async def adopt(svc, task, client, candidate_id):
     from .report_optimization_loop import frozen_execution
 
     audit = task['audit']
+    if branch_id and branch_id != audit['branchId']:
+        audit = (await candidate_scopes(client, audit)).get(branch_id)
+        if not audit:
+            raise ValueError('AUDIT_APPROVAL_MISMATCH')
     contract = await deployment_contract(svc,task,audit['deploymentId'])
     if contract['contractHash'] != audit['contractHash']:
         raise ValueError('AUDIT_BASELINE_CHANGED')
@@ -173,6 +205,7 @@ async def adopt(svc, task, client, candidate_id):
     if (result['projectId']!=audit['projectId'] or result['branchId']!=audit['branchId']
             or result['candidateId']!=candidate_id or proof['runId']!=result['contract']['runId']
             or not all(proof.get(k) for k in ('reportArtifactHash','gateDecisionId','runDecisionId','planContentHash'))
+            or (audit.get('replayPlanHash') and audit['replayPlanHash']!=proof.get('planContentHash'))
             or (audit.get('runId') and audit['runId']!=proof['runId'])):
         raise ValueError('AUDIT_APPROVAL_MISMATCH')
     fields, policy = result['contract']['fields'], result['policy']
@@ -203,7 +236,7 @@ async def adopt(svc, task, client, candidate_id):
     baseline, target = input_digest(original), input_digest(config)
     h = dict(configurationHash=target,baselineHash=baseline,configurations={baseline:original,target:config},
              qualificationId=proof['gateDecisionId'],approval=proof,candidateId=candidate_id,
-             projectId=audit['projectId'],artifactHash=result['artifactHash'])
+             projectId=audit['projectId'],branchId=audit['branchId'],artifactHash=result['artifactHash'])
     c = dict(deploymentId=audit['deploymentId'],deploymentVersion=d['deployment_version'],
         oldVersionId=d['version_id'],oldRuntimeOverride=d.get('runtime_override',{}),
         packageId=task['packageId'],runtimeProfileKey=d['runtime_profile_key'],symbolOverride=d.get('symbol_override'),

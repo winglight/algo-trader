@@ -485,3 +485,36 @@ async def test_stale_original_audit_reservation_does_not_repeat_remote_write(mon
     with pytest.raises(ValueError,match='OPERATION_CHANGED'):
         await svc.command(t['id'],'link_audit',p)
     assert native.audit.await_count==1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("same,descendant,eligible",[(True,True,True),(False,True,False),(True,False,False)])
+async def test_optimization_follows_only_same_plan_replay(same,descendant,eligible):
+    from src.strategy_spec_service.report_audit import candidate_scopes, status
+    async def read(path):
+        if path == "projects/p":
+            return dict(projectId="p",activeBranchId="retry",title="Research",status="ACTIVE")
+        if path == "projects/p/branches":
+            return dict(items=[dict(branchId="retry",title="Replay",status="ACTIVE",
+                lineagePath=["base","retry"] if descendant else ["other","retry"])])
+        if path.endswith("/plans/latest"):
+            return dict(plan=dict(planRevisionId="frozen",status="FROZEN",
+                contentHash="original" if same or path.startswith("branches/base/") else "different"))
+        if path.endswith("/runs"):
+            return dict(items=[dict(planRevisionId="frozen",runId=path.split("/")[1],createdAt="2026-01-02")])
+        if path=="runs/base/task":
+            return dict(status="TERMINATED",stageKey="R04")
+        if path=="runs/retry/task":
+            return dict(status="RUNNING",stageKey="R05")
+        raise AssertionError(path)
+    client=SimpleNamespace(audit=read)
+    audit=dict(projectId="p",branchId="base",runId="base")
+    info=await status(client,audit)
+    scopes=await candidate_scopes(client,audit)
+    assert info["run"]["runId"]==audit["runId"]=="base"
+    assert bool(info["activeReplay"])==descendant
+    assert ("retry" in scopes)==eligible
+    if eligible:
+        assert scopes["retry"]["replayPlanHash"]=="original"
+        assert scopes["retry"]["runId"]=="retry"
+        assert info["activeReplay"]["progress"]["stageKey"]=="R05"
