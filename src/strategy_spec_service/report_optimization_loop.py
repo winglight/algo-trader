@@ -22,6 +22,7 @@ from ati_shared_sdk.common.workflow_timeframes import require_fixed_bar_timefram
 from ati_shared_sdk.redis_client.pubsub import PubSubChannel
 from .report_optimization import Mutation, Strict, native_data, now
 from .combination_jobs import input_digest
+from .report_solutions import preview_content
 from .combination_calendar import CashEquityCalendar
 from .combination_history import _utc
 from .performance import load_performance_ledger
@@ -153,9 +154,17 @@ class OptimizationLoop:
         if task['state'] in {'KEEP','REJECT'}: return []
         if task.get('kind')=='PREVIEW': return ['commit_assessment']
         if not task.get('plan'): return ['commit_plan','decision','cancel']
+        if task.get('route') == 'local':
+            actions = ['preview_apply']
+            if task.get('applyPreview'): actions.append('apply_configuration')
+            if task.get('application'): actions.extend(['refresh_effect','review_effect','review_decision'])
+            return actions
         actions=['cancel']
         if not task.get('application'): actions.append('decision')
         if not task.get('candidate'):
+            if task.get('audit'):
+                return actions+['save_audit_draft','start_audit','adopt_audit']
+            if not task.get('studyId'): actions.append('link_audit')
             return actions+['studio','bind_study']+(['adopt_candidate'] if task.get('studyId') else [])
         if not task.get('comparison'): return actions+['compare']
         if task['comparison'].get('economicGate')!='PASSED': return actions
@@ -251,7 +260,9 @@ class OptimizationLoop:
             raise ValueError('OPTIMIZATION_OPERATION_PENDING')
         if task['state'] in {'KEEP','REJECT','CANCELLED'}:
             raise ValueError('OPTIMIZATION_TERMINAL')
-        if name != 'adopt_candidate' and not task.get('candidate'):
+        if task.get('route') == 'local' and name not in self.allowed_actions(task):
+            raise ValueError('LOCAL_OPERATION_NOT_AVAILABLE')
+        if name not in {'adopt_candidate','link_audit','save_audit_draft','start_audit','adopt_audit'} and not task.get('candidate'):
             raise ValueError('QUALIFIED_CANDIDATE_REQUIRED')
         if name == 'compare' and task.get('comparison'):
             raise ValueError('COMPARISON_ALREADY_FROZEN')
@@ -261,7 +272,11 @@ class OptimizationLoop:
             preview = task.get('applyPreview',{})
             if preview.get('previewHash') != envelope['previewHash'] or _utc(preview['expiresAt']) < self.clock():
                 raise ValueError('APPLY_PREVIEW_EXPIRED_OR_CHANGED')
-            if not preview['rollback'] and task.get('forward',{}).get('verdict',{}).get('status') != 'PASSED':
+            if not envelope['authorization'].strip():
+                raise ValueError('APPLICATION_AUTHORIZATION_REQUIRED')
+            if not preview.get('content') or input_digest({k:v for k,v in preview.items() if k!='previewHash'}) != preview['previewHash']:
+                raise ValueError('APPLICATION_REFRESH_PREVIEW_REQUIRED')
+            if not preview['rollback'] and task.get('route') != 'local' and task.get('forward',{}).get('verdict',{}).get('status') != 'PASSED':
                 raise ValueError('NEW_MARKET_FORWARD_GATE_REQUIRED')
         return {**task,'loopIntent':{'name':name,'envelope':envelope,'hash':key,'reservedAt':now()},
                 'state': {'compare':'COMPARISON_PENDING','apply_configuration':'APPLICATION_PENDING',
@@ -379,23 +394,31 @@ class OptimizationLoop:
                 if (d['deployment_version']!=c['deploymentVersion'] or d['version_id']!=c['oldVersionId']
                         or d.get('runtime_override',{})!=c['oldRuntimeOverride']):
                     raise ValueError('CANDIDATE_BASELINE_DEPLOYMENT_CHANGED')
-                if task.get('comparison',{}).get('economicGate') != 'PASSED': raise ValueError('ECONOMIC_TOLERANCE_NOT_MET')
-                if task.get('forward',{}).get('verdict',{}).get('status') != 'PASSED':
-                    raise ValueError('NEW_MARKET_FORWARD_GATE_REQUIRED')
-                target=None
-                config=c['handoff']['configurations'][c['handoff']['configurationHash']]
-                from ati_shared_sdk.common.strategy_v3_runtime import compile_strategy_v3_risk, merge_effective_risk_specs
-                risk=compile_strategy_v3_risk(config['definition']['runtimeSpecs']['riskSpec'])
-                risk=merge_effective_risk_specs(risk,{'enabled':True,'rules':{'position':[{
-                    'ruleId':'study.intraday-flat','type':'no_overnight_positions','enabled':True,
-                    'params':c['execution']['intradayFlatPolicy']}]}})
-                # Preserve non-policy operational bindings, replace all previous
-                # EE overlays, and bind the exact frozen order size.
-                override={k:v for k,v in c['oldRuntimeOverride'].items() if k not in {'riskEeOverlay','quantity'}}
-                override.update(quantity=c['execution']['defaultQuantity'], riskEeOverlay={
-                    'riskManagementSpec':risk,'exitEngineSpec':kernel.compile_strategy_v3_exit(config['definition']['runtimeSpecs']['eeSpec'],timeframe=config['definition']['executionProfile']['timeframe']).model_dump(mode='json',by_alias=True,exclude_none=True),
-                    'note':'Optimization '+task['id']})
-            preview={'deploymentId':c['deploymentId'],'deploymentVersion':d['deployment_version'],
+                if task.get('route') == 'local':
+                    target, override = c['versionId'], c['targetOverride']
+                else:
+                    if task.get('comparison',{}).get('economicGate') != 'PASSED': raise ValueError('ECONOMIC_TOLERANCE_NOT_MET')
+                    if task.get('forward',{}).get('verdict',{}).get('status') != 'PASSED':
+                        raise ValueError('NEW_MARKET_FORWARD_GATE_REQUIRED')
+                    target=None
+                    config=c['handoff']['configurations'][c['handoff']['configurationHash']]
+                    from ati_shared_sdk.common.strategy_v3_runtime import compile_strategy_v3_risk, merge_effective_risk_specs
+                    risk=compile_strategy_v3_risk(config['definition']['runtimeSpecs']['riskSpec'])
+                    risk=merge_effective_risk_specs(risk,{'enabled':True,'rules':{'position':[{
+                        'ruleId':'study.intraday-flat','type':'no_overnight_positions','enabled':True,
+                        'params':c['execution']['intradayFlatPolicy']}]}})
+                    # Preserve non-policy operational bindings, replace all previous
+                    # EE overlays, and bind the exact frozen order size.
+                    override={k:v for k,v in c['oldRuntimeOverride'].items() if k not in {'riskEeOverlay','quantity'}}
+                    override.update(quantity=c['execution']['defaultQuantity'], riskEeOverlay={
+                        'riskManagementSpec':risk,'exitEngineSpec':kernel.compile_strategy_v3_exit(config['definition']['runtimeSpecs']['eeSpec'],timeframe=config['definition']['executionProfile']['timeframe']).model_dump(mode='json',by_alias=True,exclude_none=True),
+                        'note':'Optimization '+task['id']})
+            content = await preview_content(self.svc, d, target, override,
+                None if target is not None else config['normalizedSpec'])
+            if task.get('route') == 'local' and not p.rollback and (
+                    c['targetHash'] != content['targetHash'] or c['currentHash'] != content['currentHash']):
+                raise ValueError('LOCAL_SOLUTION_CHANGED')
+            preview={'content':content,'deploymentId':c['deploymentId'],'deploymentVersion':d['deployment_version'],
                 'currentVersionId':d['version_id'],'currentOverrideHash':input_digest(d.get('runtime_override',{})),
                 'targetVersionId':target,'runtimeOverride':override,'rollback':p.rollback,
                 'candidateHash':c['candidateHash'], 'policy':'WAIT_FOR_FLAT_AND_NO_PENDING_ORDERS',
@@ -744,7 +767,9 @@ class OptimizationLoop:
             d=await self.svc.spec_repo.get_deployment(identity)
             # A retry after DB commit reconciles the exact target and applied
             # revision, then restores runtime registration before acknowledgement.
-            target=p['targetVersionId'] if p['rollback'] else await self.import_candidate(task)
+            target=p['targetVersionId']
+            if not target and d['deployment_version']==p['deploymentVersion']+1 and task.get('applicationCommit'):
+                target=task['applicationCommit']['versionId']
             expected=p['deploymentVersion']
             commit=task.get('applicationCommit')
             commit=commit if commit and commit['commandHash']==key else None
@@ -770,6 +795,12 @@ class OptimizationLoop:
                     return await self.save(task,'apply-wait-'+input_digest(waiting)[:45],
                         'application_waiting_flat',lambda t:{**t,'applicationWaiting':waiting})
                 return
+            if not already:
+                if target is None:
+                    target=await self.import_candidate(task)
+                actual = await preview_content(self.svc, d, target, target_override)
+                if actual != p['content']:
+                    raise ValueError('APPLICATION_CONTENT_CHANGED')
             if commit is None:
                 return await self.save(task,'application-commit-'+key[:40],'application_commit_prepared',
                     lambda t:{**t,'applicationCommit':{'commandHash':key,'startedAt':now(),'versionId':target}})
@@ -797,6 +828,9 @@ class OptimizationLoop:
             elif str(d['status']).lower()=='running':
                 bundle=await self.spec._get_version_bundle_or_raise(target)
                 await self.spec._register_risk_spec_runtime(deployment=d,bundle=bundle)
+            if (d['deployment_version'] != expected+1 or d['version_id'] != target
+                    or d.get('runtime_override',{}) != target_override):
+                raise ValueError('APPLICATION_ACK_MISMATCH')
             application={'id':p['applicationId'],'deploymentId':identity,'versionId':target,
                 'deploymentVersion':expected+1,'configurationHash':c['candidateHash'] if not p['rollback'] else 'rollback:'+str(target),
                 'rollback':p['rollback'],'savedAt':commit['startedAt'], 'runtimeOverride':target_override, 'runtimeStatus':d['status'],
@@ -817,7 +851,7 @@ class OptimizationLoop:
         ledger=await load_performance_ledger(self.spec._orders_client,matched_reporting=True)
         begin=_utc(a['savedAt']); stop=end or self.clock()
         current=await self.svc.spec_repo.get_deployment(a['deploymentId'])
-        if current and (current['deployment_version']!=a['deploymentVersion'] or current['version_id']!=a['versionId']
+        if not current or (current['deployment_version']!=a['deploymentVersion'] or current['version_id']!=a['versionId']
                         or current.get('runtime_override',{})!=a['runtimeOverride']):
             # Without an immutable exact cutover receipt, publishing a mixed
             # cohort would be misleading. Preserve the last certified snapshot.

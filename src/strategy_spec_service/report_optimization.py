@@ -260,8 +260,15 @@ class ReportOptimizationService:
 
     async def command(self, identity, command, payload, *, request_headers=None):
         from .report_optimization_loop import LOOP_MODELS
+        from .report_audit import AUDIT_MODELS, run_command
+        if command in AUDIT_MODELS:
+            return await run_command(self, identity, command, payload, request_headers or {})
         if command in LOOP_MODELS:
             return await self.loop.command(identity,command,payload,request_headers or {})
+        if command != "commit_assessment" and (await self.repo.get(identity)).get("route") == "local":
+            raise ValueError("LOCAL_OPERATION_NOT_AVAILABLE")
+        if command in {"studio","bind_study"} and (await self.repo.get(identity)).get("audit"):
+            raise ValueError("AUDIT_BINDING_IMMUTABLE")
         if command == "studio":
             return await self.native_command(identity, payload, request_headers or {})
         if command == "bind_study":

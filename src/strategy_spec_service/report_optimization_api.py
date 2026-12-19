@@ -9,6 +9,9 @@ from starlette.responses import JSONResponse
 from .report_optimization import AssessmentPreview, MODELS, READ_NATIVE, WORKSPACE_NATIVE, optimization_trade_counts
 
 from .report_optimization_loop import LOOP_MODELS
+from .report_audit import AUDIT_MODELS, status, deployment_contract
+MODELS.update(AUDIT_MODELS)
+from .report_solutions import LocalSelection, installed, manual_task, candidates
 MODELS.update(LOOP_MODELS)
 
 router = APIRouter(prefix="/spec/reports/v2", tags=["report-optimization"])
@@ -51,11 +54,11 @@ async def list_optimizations(request: Request):
     def summary(task):
         # Source bars, complete candidate definitions, command receipts and
         # per-session trades are fetched only when a detail is opened.
-        value={k:task[k] for k in ("id","kind","name","packageId","revision","state","evidenceHash","createdAt","plan","studyId") if k in task}
+        value={k:task[k] for k in ("id","kind","name","packageId","revision","state","evidenceHash","createdAt","plan","studyId","decision","route","audit") if k in task}
         evidence=task['evidence']
         value['tradeCounts']=optimization_trade_counts(task)
         value['evidence']={k:evidence.get(k) for k in ('scope','latestVersionId','specHash','configurations')}
-        value['evidence']['ledger']={k:evidence['ledger'].get(k) for k in ('metrics','quality','ledgerRevision')}
+        value['evidence']['ledger']={k:evidence['ledger'].get(k) for k in ('metrics','quality','ledgerRevision','reportingScope')}
         return value
     return {"items":[summary(t) for t in await service(request).repo.list_tasks()]}
 
@@ -94,6 +97,96 @@ async def studio_context(request: Request):
             "tools": [t for t in catalog["tools"] if t["name"] in READ_NATIVE | WORKSPACE_NATIVE],
         }
     except ValueError as exc:
+        failure(exc)
+
+
+@router.get("/optimization/local/catalog")
+async def local_catalog(request: Request):
+    return await installed(service(request))
+
+
+@router.post("/optimization/local/select")
+async def local_select(payload: LocalSelection, request: Request):
+    try:
+        return await manual_task(service(request), payload)
+    except (KeyError, ValueError) as exc:
+        failure(exc)
+
+
+@router.post("/optimization/{identity}/revision")
+async def derive_plan(identity: str, request: Request):
+    from .combination_jobs import input_digest
+    from .report_optimization import now
+    svc = service(request)
+    try:
+        parent = await svc.repo.get(identity)
+        if (not parent.get("plan") or parent.get("route")=="local" or parent.get("studyId")
+                or parent.get("audit") or parent.get("pendingNative") or parent.get("loopIntent")
+                or parent['state']!='WAITING_AGENT'):
+            raise ValueError("OPTIMIZATION_PLAN_REVISION_UNAVAILABLE")
+        source = input_digest([identity,parent['planHash']])
+        child = 'plan-'+source[:48]
+        await svc.repo.create_review_task(child,dict(
+            state='ASSESSMENT_READY', name=parent['name'],packageId=parent['packageId'],
+            evidence=parent['evidence'],evidenceHash=parent['evidenceHash'],createdAt=now(),
+            parentTaskId=identity,sourceReviewId=source,planDraft=parent['plan']))
+        return await svc.get(child)
+    except (ValueError,KeyError) as exc:
+        failure(exc)
+
+
+@router.get("/optimization/{identity}/handoff")
+async def research_handoff(identity: str, deploymentId: int, request: Request):
+    svc = service(request)
+    try:
+        task = await svc.repo.get(identity)
+        if not task.get('plan') or task.get('route') == 'local':
+            raise ValueError('OPTIMIZATION_PLAN_REQUIRED')
+        contract = await deployment_contract(svc,task,deploymentId)
+        return dict(taskId=identity, name=task['name'], revision=task['revision'],
+                    plan=task['plan'], planHash=task['planHash'], evidenceHash=task['evidenceHash'],
+                    scope=task['evidence']['scope'], contract=contract)
+    except (KeyError, ValueError) as exc:
+        failure(exc)
+
+
+@router.get("/optimization/studio/catalog")
+async def studio_catalog(request: Request):
+    svc = service(request)
+    try:
+        data = await svc.studio_factory(svc.spec, headers(request)).audit('projects')
+        return {'items':[{k:p[k] for k in ('projectId','title','status')} for p in data['items']
+                         if p.get('activeBranchId') and not p.get('readOnly')]}
+    except (ValueError, KeyError) as exc:
+        failure(exc)
+
+
+@router.get("/optimization/{identity}/audit")
+async def audit_status(identity: str, request: Request):
+    svc = service(request)
+    try:
+        task = await svc.repo.get(identity)
+        return await status(svc.studio_factory(svc.spec,headers(request)), task['audit'])
+    except (ValueError,KeyError) as exc:
+        failure(exc)
+
+
+@router.get("/optimization/{identity}/candidates")
+async def qualified_candidates(identity: str, request: Request):
+    svc = service(request)
+    try:
+        task = await svc.repo.get(identity)
+        if task.get('audit'):
+            from urllib.parse import quote
+            audit = task['audit']
+            data = await svc.studio_factory(svc.spec,headers(request)).audit(
+                'projects/'+quote(audit['projectId'],safe='')+'/candidates')
+            return {'items':[{k:c[k] for k in ('candidateId','label','status')} for c in data['items']
+                    if c['branchId']==audit['branchId'] and c.get('registrationKind')=='STAGE']}
+        if not task.get('studyId'):
+            raise ValueError('NATIVE_STUDY_REQUIRED')
+        return await candidates(svc.studio_factory(svc.spec,headers(request)), task['studyId'])
+    except (ValueError, KeyError) as exc:
         failure(exc)
 
 

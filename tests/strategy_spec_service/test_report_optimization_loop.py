@@ -403,3 +403,55 @@ async def test_real_market_subscription_success_contract_and_continuous_warmup(m
             await svc.loop.prepare_forward_session(t,await svc.loop.calendar.session(date(2026,10,16)))
     finally:
         sentinel.cancel();await asyncio.gather(sentinel,return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_manual_selection_preview_is_local_and_revision_bound(monkeypatch):
+    from src.strategy_spec_service.report_solutions import LocalSelection, manual_task
+    _, repo, svc, native, d, _, _, _ = await configured(monkeypatch)
+    svc.spec_repo.get_version=AsyncMock(return_value={'package_id':1})
+    payload=LocalSelection(deploymentId=8, deploymentVersion=2, versionId=9,
+                           overlays='retain', reviewMonths=1, requestId='local-solution-request')
+    selected=await manual_task(svc,payload)
+    assert selected['route']=='local' and 'studyId' not in selected and 'forward' not in selected
+    assert (await manual_task(svc,payload))['id']==selected['id']
+    preview=await cmd(svc,selected,'preview_apply',ApplyPreview)
+    assert preview['applyPreview']['targetVersionId']==9 and preview['applyPreview']['content']['targetHash']
+    with pytest.raises(ValueError,match='AUTHORIZATION_REQUIRED'):
+        await cmd(svc,preview,'apply_configuration',ApplyConfiguration,
+                  previewHash=preview['applyPreview']['previewHash'],authorization=' ')
+    with pytest.raises(ValueError,match='LOCAL_OPERATION'):
+        await cmd(svc,preview,'compare')
+    d['deployment_version']+=1
+    with pytest.raises(ValueError,match='DEPLOYMENT_CHANGED'):
+        await manual_task(svc,payload)
+    svc.spec_repo.get_version.return_value={'package_id':2}
+    d['deployment_version']=2
+    with pytest.raises(ValueError,match='PACKAGE_MISMATCH'):
+        await manual_task(svc,payload)
+    native.call.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_report_original_audit_creation_draft_and_replay(monkeypatch):
+    from src.strategy_spec_service.report_audit import LinkAudit
+    _,repo,svc,native,d,t,_,_=await configured(monkeypatch)
+    t=await repo.command(t['id'],request_id='test-audit-unbound',expected_revision=t['revision'],payload={},
+        transform=lambda x:{**x,'studyId':None,'evidence':{**x['evidence'],'configurations':[
+            {'deploymentId':8,'deploymentVersion':2,'versionId':4,'runtimeOverride':{}}]}})
+    svc.loop.strategy_contract=AsyncMock(return_value={'deploymentId':8,'deploymentVersion':2,'versionId':4,
+        'runtimeOverride':{},'packageId':1,'workflow':{'fixture':True},'contractHash':'contract'})
+    native.audit=AsyncMock(side_effect=[{'campaign':{'campaignId':'campaign','version':1}},
+        {'project':{'projectId':'audit'},'rootBranch':{'branchId':'branch'}},
+        {'acceptedPlan':None,'configurationHash':'original'}, {'plan':{'planRevisionId':'draft'}}])
+    p=LinkAudit(expectedRevision=t['revision'],requestId='create-native-audit-request',deploymentId=8)
+    bound=await svc.command(t['id'],'link_audit',p)
+    assert bound['audit']['branchId']=='branch' and not bound.get('studyId')
+    assert (await svc.command(t['id'],'link_audit',p))['revision']==bound['revision']
+    assert native.audit.await_count==2
+    saved=await cmd(svc,bound,'save_audit_draft')
+    assert saved['audit']['draftId']=='draft' and not saved['audit'].get('runId')
+    assert native.audit.call_args.args[1]['expectedConfigurationHash']=='original'
+    with pytest.raises(ValueError,match='BINDING_IMMUTABLE'):
+        await cmd(svc,saved,'link_audit',LinkAudit,deploymentId=8)
+    assert native.audit.await_count==4

@@ -65,7 +65,7 @@ class ReportStudioClient:
             raise StudioMCPError("STUDIO_MCP_PAYLOAD_INVALID") from exc
 
     async def call(self, name, arguments):
-        if not self.delegated and name in {"research_study_get", "research_study_export_candidate"}:
+        if not self.delegated and name in {"research_study_get", "research_study_export_candidate", "research_campaign_list", "research_campaign_items", "research_item_get"}:
             # These owned reads share the exact current workspace controller
             # with MCP. Use the user's existing Gateway login for handoff,
             # rather than requiring a second resource OAuth credential.
@@ -102,3 +102,25 @@ class ReportStudioClient:
 
     async def catalog(self):
         return await self.rpc("tools/list")
+
+    async def audit(self, path, body=None, *, method=None):
+        """Use the bound user's Gateway session and native original Audit endpoints."""
+        if self.delegated:
+            raise StudioMCPError("STUDIO_USER_AUTHORIZATION_REQUIRED")
+        url = self.service._require_cloud_base_url().rstrip("/") + "/strategy-studio/research/" + path
+        try:
+            async with httpx.AsyncClient(transport=self.transport, timeout=80, headers=self.headers) as client:
+                response = await client.request(method or ("POST" if body else "GET"), url, json=body)
+            if response.status_code in {401,403}:
+                raise StudioMCPError("STUDIO_USER_AUTHORIZATION_REQUIRED")
+            if response.is_error:
+                import re
+                reason = response.json().get("detail")
+                if isinstance(reason, dict):
+                    reason = reason.get("code")
+                if not isinstance(reason, str) or not re.fullmatch(r'[a-zA-Z_0-9]{2,90}', reason):
+                    reason = str(response.status_code)
+                raise StudioMCPError("AUDIT_" + reason.upper())
+            return response.json()
+        except httpx.HTTPError as exc:
+            raise StudioMCPError("STUDIO_UNAVAILABLE") from exc
