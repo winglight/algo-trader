@@ -191,6 +191,7 @@ class OrderRepository(BaseRepository):
         "contract_fingerprint",
         "position_side",
         "position_opened_at",
+        "entry_order_links",
         "intent_id",
         "order_spec_id",
         "signal_node_id",
@@ -888,6 +889,21 @@ class OrderRepository(BaseRepository):
             params.append(max(query.offset, 0))
         rows = await self.fetch_all(sql, params)
         return [OrderRecord.from_row(row) for row in rows]
+
+    async def read_order_entries(self, order_ids: set[int]) -> list[OrderRecord]:
+        available = await self._get_available_columns()
+        columns = [column for column in (
+            "id", "account", "adapter_id", "symbol", "contract_fingerprint", "local_symbol",
+            "instrument_id", "side", "filled_quantity", "avg_fill_price", "fill_price", "commission",
+        ) if column in available]
+        entries = []
+        ids = sorted(order_ids)
+        for start in range(0, len(ids), 500):
+            batch = ids[start:start + 500]
+            placeholders = ", ".join("?" for _ in batch)
+            rows = await self.fetch_all(f"SELECT {', '.join(columns)} FROM orders WHERE id IN ({placeholders})", batch)
+            entries.extend(OrderRecord.from_row(row) for row in rows)
+        return entries
 
     async def count(self, query: OrderQuery) -> int:
         where_sql, params = await self._build_filters(query)
@@ -1653,8 +1669,12 @@ class OrderRepository(BaseRepository):
             conditions.append(condition_sql)
             params.extend(identifier_params)
         if query.order_source and "order_source" in available:
-            conditions.append("order_source = ?")
+            source_condition = "order_source = ?"
             params.append(query.order_source.value)
+            if query.include_copilot_owned and query.order_source is OrderSource.COPILOT and "metrics_owner_id" in available:
+                source_condition = f"({source_condition} OR metrics_owner_id LIKE ?)"
+                params.append("copilot-plan:%")
+            conditions.append(source_condition)
         if query.position_effects and "position_effect" in available:
             placeholders = ", ".join("?" for _ in query.position_effects)
             conditions.append(f"position_effect IN ({placeholders})")

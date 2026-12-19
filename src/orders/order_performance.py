@@ -68,14 +68,6 @@ class OrderPnlProjection:
             "pnl_calculation_version": self.snapshot.get("calculationVersion"),
         }
 
-    def proves_opening(self, order_ids: set[str], filled: Any) -> bool:
-        events = self.available_events(order_ids)
-        return bool(
-            filled and events
-            and all(not event.get("entryId") and event.get("gross") == 0 for event in events)
-            and sum((event["qty"] for event in events), Decimal(0)) == Decimal(str(filled))
-        )
-
 
 def project_order_pnl(snapshot: Mapping[str, Any], order_ids: set[str]) -> dict[str, Any]:
     """Select this order's events, including its synthetic fill orders."""
@@ -86,8 +78,6 @@ async def enrich_order_payloads(
     repository: Any,
     records: Sequence[Any],
     payloads: Sequence[dict[str, Any]],
-    *,
-    include_opening_pnl: bool = False,
 ) -> None:
     """One ledger per explicit account/adapter scope, independent of page dates."""
     groups: dict[tuple[str, str], list[tuple[Any, dict[str, Any]]]] = defaultdict(list)
@@ -185,16 +175,10 @@ async def enrich_order_payloads(
                 )
                 snapshot = ledger.snapshot()
                 projection = OrderPnlProjection(snapshot)
-                opening = None
-                if include_opening_pnl and snapshot.get("reportingScope", {}).get("policy") == "paper_matched_only":
-                    opening = OrderPnlProjection({"events": ledger.events, "quality": {"issues": ledger.issues}})
-                projections = []
-                for record, payload in batch:
-                    order_ids = order_ids_by_record[str(record.id)]
-                    amounts = projection.order_amounts(order_ids)
-                    if amounts["pnl"] is None and opening and opening.proves_opening(order_ids, payload.get("filled_quantity")):
-                        amounts.update(pnl=0.0, realized_pnl=0.0, pnl_quality="AVAILABLE")
-                    projections.append((payload, amounts))
+                projections = [
+                    (payload, projection.order_amounts(order_ids_by_record[str(record.id)]))
+                    for record, payload in batch
+                ]
                 recovered = {key[-1] for key in getattr(ledger, "recovered_manual_open_orders", ())
                              if key[:2] == (adapter, scope_account)}
                 for payload, projection in projections:

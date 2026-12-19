@@ -573,6 +573,7 @@ class OrderQuery:
     attributed_strategy_id: str | None = None
     order_source: OrderSource | None = None
     position_effects: Sequence[PositionEffect] | None = None
+    include_copilot_owned: bool = False
     rule_id: str | None = None
     account: str | None = None
     created_from: datetime | None = None

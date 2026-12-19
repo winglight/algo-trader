@@ -62,37 +62,6 @@ def test_broker_pnl_is_not_the_order_total_and_snapshot_is_immutable():
     assert s == before
 
 
-def test_order_history_distinguishes_verified_opening_zero_from_missing_pnl(monkeypatch):
-    ledger = PerformanceLedger([
-        fill(1, "BUY", "OPEN", 2, 100),
-        fill(2, "SELL", "CLOSE", 2, 104, minute=1, links=[(1, 2)]),
-        fill(3, "BUY", "OPEN", 2, 100, minute=2, fee=None),
-        fill(4, "BUY", "OPEN", 1, 100, minute=3),
-    ])
-    ledger.reporting_policy = "paper_matched_only"
-
-    class Service:
-        def __init__(self, _repository):
-            pass
-
-        async def execution_snapshot(self, **_kwargs):
-            return SimpleNamespace(rows=[])
-
-        async def order_account_scopes(self, **_kwargs):
-            return {str(order_id): {"TEST"} for order_id in range(1, 5)}
-
-        async def ledger(self, **_kwargs):
-            return ledger
-
-    monkeypatch.setattr("src.orders.order_performance.PerformanceService", Service)
-    records = [SimpleNamespace(id=i, adapter_id="test", account="TEST") for i in range(1, 6)]
-    payloads = [{"filled_quantity": 2} for _ in records]
-    asyncio.run(enrich_order_payloads(object(), records, payloads, include_opening_pnl=True))
-    assert [row["pnl"] for row in payloads] == [0, 6, None, None, None]
-    assert payloads[0]["pnl_quality"] == "AVAILABLE"
-    assert all(row["pnl_quality"] == "UNAVAILABLE" for row in payloads[2:])
-
-
 @pytest.mark.parametrize('policy', ['strict', 'paper_matched_only'])
 def test_unrelated_invalid_native_child_does_not_blank_matched_close(policy):
     rows = [fill(533, 'BUY', 'OPEN', 40, 698.06),

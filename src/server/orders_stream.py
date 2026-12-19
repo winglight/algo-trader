@@ -82,6 +82,7 @@ class OrdersSnapshotBroadcaster:
             "include_deleted": False,
         })
         self._default_params["exclude_options"] = True
+        self._default_params.setdefault("view", "workspace")
         self._pubsub_factory = pubsub_factory
         self._listener_task: asyncio.Task | None = None
         self._refresh_task: asyncio.Task | None = None

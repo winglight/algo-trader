@@ -890,7 +890,7 @@ async def websocket_events(websocket: WebSocket) -> None:
                 for topic, account_id in halt_accounts.items():
                     if topic in topics:
                         await _push_global_halt_snapshot(app, hub, client_id, topic, account_id)
-                if "strategy_spec.runtime" in topics:
+                if "strategy_spec.runtime" in topics and payload.get("include_runtime_snapshot") is not False:
                     await _push_strategy_spec_runtime_snapshot(app, hub, client_id)
                 for topic in topics:
                     prefix = "strategy_spec.runtime.deployment."
@@ -978,7 +978,7 @@ async def websocket_events(websocket: WebSocket) -> None:
                                     "timestamp": datetime.now(timezone.utc).isoformat(),
                                 },
                             )
-                if "orders.snapshot" in topics:
+                if "orders.snapshot" in topics and payload.get("include_orders_snapshot") is not False:
                     broadcaster = getattr(
                         app.state, "orders_snapshot_broadcaster", None
                     )

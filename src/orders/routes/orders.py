@@ -34,6 +34,7 @@ from src.orders.account_identity import (
     ACCOUNT_IDENTITY_READ_TIMEOUT_SECONDS, account_from_summary,
 )
 from src.orders.order_performance import enrich_order_payloads
+from src.orders.order_amounts import apply_order_amounts
 from src.orders.order_list_contract import OrderListSortDirection, OrderListSortField
 from src.orders.order_list_query import order_list_subtotal, sort_order_list
 from src.orders.service import (
@@ -1127,6 +1128,7 @@ async def list_orders(
         order_spec_id=order_spec_id,
         metrics_owner_id=metrics_owner_id,
         order_source=order_source,
+        include_copilot_owned=view == "workspace" or sort_by is not None,
         position_effects=position_effect or None,
         rule_id=rule_id,
         created_from=start,
@@ -1140,20 +1142,25 @@ async def list_orders(
     )
     list_for_api = getattr(repository, "list_for_api", None)
     subtotal = None
+    native_amounts = exclude_options and (view == "workspace" or sort_by is not None)
     if sort_by is not None or scope == "pnl" or (view == "workspace" and statuses):
-        # Canonical PnL is a ledger projection, not the legacy broker pnl
-        # column. Determine membership once before slicing the requested page.
         records = await list_for_api(query, paginate=False)
         payloads = [_record_list_payload(record) for record in records]
-        if sort_by is not None:
-            await enrich_order_payloads(repository, records, payloads, include_opening_pnl=True)
+        if native_amounts:
+            if statuses and view == "workspace":
+                allowed = {item.value for item in statuses}
+                matched = [(record, payload) for record, payload in zip(records, payloads, strict=True)
+                           if payload.get("status") in allowed]
+                records = [record for record, _ in matched]
+                payloads = [payload for _, payload in matched]
+            await apply_order_amounts(repository, records, payloads)
         else:
             await enrich_order_payloads(repository, records, payloads)
+            if view == "workspace" and statuses:
+                allowed = {item.value for item in statuses}
+                payloads = [payload for payload in payloads if payload.get("status") in allowed]
         if scope == "pnl":
             payloads = [payload for payload in payloads if payload.get("pnl") is not None]
-        if view == "workspace" and statuses:
-            allowed = {item.value for item in statuses}
-            payloads = [payload for payload in payloads if payload.get("status") in allowed]
         total = len(payloads)
         if sort_by is not None:
             subtotal = order_list_subtotal(payloads)
@@ -1163,7 +1170,10 @@ async def list_orders(
         records = await list_for_api(query) if callable(list_for_api) else await repository.list(query)
         total = await repository.count(query)
         payloads = [_record_list_payload(record) for record in records]
-        await enrich_order_payloads(repository, records, payloads)
+        if native_amounts:
+            await apply_order_amounts(repository, records, payloads)
+        else:
+            await enrich_order_payloads(repository, records, payloads)
     response = {
         "items": payloads,
         "total": total,
@@ -1241,7 +1251,9 @@ async def query_strategy_performance(query: StrategyPerformanceQuery, request: R
 
 
 @router.get("/orders/{order_id:int}", summary="Retrieve a single order")
-async def get_order(order_id: int, request: Request) -> dict[str, Any]:
+async def get_order(
+    order_id: int, request: Request, pnl_view: Literal["order", "performance"] = "performance",
+) -> dict[str, Any]:
     repository = _get_repository(request)
     record = await repository.get_by_id(order_id)
     if record is None:
@@ -1289,7 +1301,10 @@ async def get_order(order_id: int, request: Request) -> dict[str, Any]:
         if not OrderExecutionService.spec_exit_record_matches_scope(record, scope):
             raise HTTPException(status.HTTP_404_NOT_FOUND, detail=f"order {order_id} not found")
     response = {"order": _record_payload(record)}
-    await enrich_order_payloads(repository, [record], [response["order"]])
+    if pnl_view == "order":
+        await apply_order_amounts(repository, [record], [response["order"]])
+    else:
+        await enrich_order_payloads(repository, [record], [response["order"]])
     from ati_shared_sdk.common.copilot_assessments import AssessmentRepository
     try:
         response['order']['copilot_assessments']=await AssessmentRepository(repository.session_factory).order_results(record.id,record.command_id)

@@ -161,7 +161,8 @@ def test_gateway_sorted_orders_total_the_filtered_set_across_pages(orders_app, m
     timestamps = {1: "2026-12-19 01:20:00", 2: "2026-12-19 01:10:00", 4: "2026-12-19 01:20:00"}
     rows = [
         OrderRecord(id=i, symbol="MNQ", status=OrderStatus.FILLED if i != 5 else OrderStatus.SUBMITTED,
-                    executed_at=timestamps.get(i), commission=0.61 if i != 5 else 1000)
+                    executed_at=timestamps.get(i), commission=0.61 if i != 5 else 1000,
+                    pnl={1: 0, 2: 4.5, 3: None, 4: -2, 5: 999}[i])
         for i in (1, 2, 3, 4, 5)
     ]
 
@@ -170,14 +171,7 @@ def test_gateway_sorted_orders_total_the_filtered_set_across_pages(orders_app, m
         assert query.symbol == "MNQ"
         return rows
 
-    async def enrich(_repository, _records, payloads, *, include_opening_pnl):
-        assert include_opening_pnl
-        values = {1: 0, 2: 4.5, 3: None, 4: -2, 5: 999}
-        for payload in payloads:
-            payload["pnl"] = values[payload["id"]]
-
     monkeypatch.setattr(repository, "list_for_api", list_for_api, raising=False)
-    monkeypatch.setattr(orders_routes, "enrich_order_payloads", enrich)
 
     async def scenario():
         service_client = GatewayOrderServiceClient(

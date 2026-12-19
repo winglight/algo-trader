@@ -34,6 +34,8 @@ def _sort_value(order: Mapping[str, Any], field: OrderListSortField) -> Any:
     if field == "commission":
         return _commission(order)
     if field == "strategy":
+        if str(order.get("strategy") or "").startswith("copilot-plan:"):
+            return "copilot"
         return _text(order.get("strategy_name"), order.get("strategy"), order.get("order_source"), order.get("source"))
     if field == "action":
         return (_text(order.get("position_effect")) or "",
