@@ -24,9 +24,10 @@ class _SpecReplaySignals:
 
         async def wait():
             hints = await cursor.wait()
-            if any(topic == "service.registry" and subject in _REGISTRY_SERVICES for topic, subject in hints):
-                # This causes one full SPEC replay, even if a stream resync
-                # was delivered in the same batch.
+            if any(topic in {"service.registry", "service.ready"} and subject in _REGISTRY_SERVICES
+                   for topic, subject in hints):
+                # Coalesce committed topology and usable-service evidence into
+                # a single replay if a stream resync is also present.
                 return [(_COMMITTED_REGISTRY, "strategy-spec")]
             if any(topic == RESYNC_TOPIC for topic, _ in hints):
                 return [(RESYNC_TOPIC, "*")]

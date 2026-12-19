@@ -14,11 +14,11 @@ async def test_status_refresh_waits_for_actual_topology_or_connection_and_ignore
         signals.queue.put_nowait([('options.account','account'),('orders.cash.record','1')])
         await asyncio.sleep(.04)
         assert refresh.await_count == 1
-        for expected,topic in enumerate(('service.registry','runner.connection','runtime.resync'),2):
+        for expected,topic in enumerate(('service.registry','service.ready','runner.connection','runtime.resync'),2):
             signals.queue.put_nowait([(topic,'*')])
             await until(lambda:refresh.await_count == expected)
         await asyncio.sleep(.04)
-        assert refresh.await_count == 4
+        assert refresh.await_count == 5
     finally:
         task.cancel()
         await asyncio.gather(task,return_exceptions=True)

@@ -101,9 +101,9 @@ class CombinationRefreshService:
     """
 
     def __init__(self, repository, *, screeners_client, engine=None, calendar=None,
-                 clock=None, on_updated=None, input_queue=None):
+                 clock=None, on_updated=None, input_queue=None, signals=None):
         self.repo = repository
-        self.signals = getattr(repository, 'signals', None)
+        self.signals = signals if signals is not None else getattr(repository, 'signals', None)
         self.jobs = CombinationJobRepository(repository.session_factory, on_updated=self._job_updated)
         self.input_queue = input_queue or CombinationInputQueue(repository.session_factory)
         self.screeners = screeners_client
