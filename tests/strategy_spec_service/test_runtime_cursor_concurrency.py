@@ -79,7 +79,8 @@ def test_recovery_cannot_erase_an_entry_cooldown():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "old_error", ["startup_history_cache_status_unavailable:", "order_runtime_rejected"]
+    "old_error", ["startup_history_cache_status_unavailable:", "order_runtime_rejected",
+                  "strategy_spec_runtime_reload_failed (status=503)"]
 )
 async def test_bootstrap_queues_the_shared_runtime_instead_of_computing_in_parallel(old_error):
     from src.strategy_spec_service.service import StrategySpecService
@@ -116,7 +117,7 @@ async def test_bootstrap_queues_the_shared_runtime_instead_of_computing_in_paral
     service._signal_deployment_for_bar_wakeup.assert_awaited_once_with(7)
     service._run_deployment_once.assert_not_awaited()
 
-    if old_error.startswith("startup_history_cache_"):
+    if old_error.startswith(("startup_history_cache_", "strategy_spec_runtime_reload_failed")):
         service.repository.update_deployment_runtime.assert_awaited_once()
         assert (
             "lastRuntimeRecoverableError"
@@ -130,6 +131,43 @@ async def test_bootstrap_queues_the_shared_runtime_instead_of_computing_in_paral
             ]["message"]
             == old_error
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["ready", "stopped", "new_run", "replaced", "failed", "denied", "cancelled"])
+async def test_startup_risk_callback_retries_only_the_same_running_revision(monkeypatch, scenario):
+    from ati_shared_sdk.common.risk_api import RiskServiceResponseError
+    from src.strategy_spec_service.service import StrategySpecService
+
+    original = dict(deployment_id=7, version_id=24, deployment_version=4, run_id="a", status="running")
+    current = dict(original)
+    service = StrategySpecService(repository=SimpleNamespace(get_deployment=AsyncMock(return_value=current)))
+    transient = RiskServiceResponseError(503, "strategy_spec_runtime_reload_failed")
+    callback = AsyncMock(side_effect=[transient, None])
+    if scenario == "failed":
+        callback.side_effect = transient
+    if scenario == "denied":
+        callback.side_effect = RiskServiceResponseError(503, "another_failure")
+    service._notify_risk_spec_runtime_reload = callback
+
+    async def backoff(_delay):
+        if scenario == "stopped":
+            current["status"] = "stopped"
+        elif scenario == "new_run":
+            current["run_id"] = "b"
+        elif scenario == "replaced":
+            current["deployment_version"] += 1
+        elif scenario == "cancelled":
+            raise asyncio.CancelledError()
+
+    monkeypatch.setattr(asyncio, "sleep", backoff)
+    if scenario in {"failed", "denied", "cancelled"}:
+        with pytest.raises(asyncio.CancelledError if scenario == "cancelled" else RiskServiceResponseError):
+            await service._reload_startup_risk_snapshot(original, object())
+        assert callback.await_count == (5 if scenario == "failed" else 1)
+    else:
+        assert await service._reload_startup_risk_snapshot(original, object()) is (scenario == "ready")
+        assert callback.await_count == (2 if scenario == "ready" else 1)
 
 
 def test_completed_admission_cannot_be_overwritten_by_stale_wait_or_startup_error():

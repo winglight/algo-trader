@@ -127,7 +127,7 @@ from ati_shared_sdk.redis_client.manager import RedisClientManager
 from ati_shared_sdk.redis_client.pubsub import PubSubChannel
 from ati_shared_sdk.common.orders_api import OrderServiceClient, OrderServiceError, OrderServiceResponseError
 from ati_shared_sdk.common.notification_localization import build_global_halt_localized_content
-from ati_shared_sdk.common.risk_api import OrderEvaluationRequest, RiskServiceClient
+from ati_shared_sdk.common.risk_api import OrderEvaluationRequest, RiskServiceClient, RiskServiceResponseError
 from .repository import StrategySpecRepository
 from .runtime_evaluation_repository import StrategySpecRuntimeEvaluationRepository
 from .schemas import (
@@ -3615,6 +3615,36 @@ class StrategySpecService:
         # prerequisite. A mismatch is surfaced as runtime degradation.
         await self._require_compatible_ml_inference_runtime(ml_runtime)
 
+    async def _reload_startup_risk_snapshot(
+        self, deployment: Mapping[str, Any], bundle: StrategyPackageBundle,
+    ) -> bool:
+        """Risk reads SPEC back. Its own registration replay can still be in flight."""
+        identity = ("version_id", "deployment_version", "run_id")
+
+        async def still_running() -> bool:
+            row = await self.repository.get_deployment(int(deployment["deployment_id"]))
+            return (row is not None and row.get("status") == "running"
+                    and all(row.get(k) == deployment.get(k) for k in identity))
+
+        # Retry only the idempotent projection refresh, never registration,
+        # orders, or the whole bootstrap. A lasting failure must stay visible.
+        delays = iter((1, 2, 4, 8))
+        while True:
+            try:
+                await self._notify_risk_spec_runtime_reload(deployment=deployment, bundle=bundle)
+            except RiskServiceResponseError as exc:
+                delay = next(delays, None)
+                if (delay is None or exc.status_code != 503
+                        or exc.detail != "strategy_spec_runtime_reload_failed"):
+                    raise
+                LOGGER.info("Retrying startup Risk snapshot for deployment %s in %ss",
+                            deployment["deployment_id"], delay)
+            else:
+                return await still_running()
+            await asyncio.sleep(delay)
+            if not await still_running():
+                return False
+
     async def _run_deployment_startup_bootstrap(self, deployment_id: int) -> None:
         try:
             deployment = await self.repository.get_deployment(deployment_id)
@@ -3625,7 +3655,8 @@ class StrategySpecService:
             await self._require_agent_provider_ready(bundle, deployment)
             await self._validate_ml_runtime_readiness(bundle, deployment)
             await self._register_risk_spec_runtime(deployment=deployment, bundle=bundle)
-            await self._notify_risk_spec_runtime_reload(deployment=deployment, bundle=bundle)
+            if not await self._reload_startup_risk_snapshot(deployment, bundle):
+                return
             subscription_bindings = self._build_subscription_bindings(bundle, deployment)
             cache_covered = await self._ensure_workflow_history_coverage(deployment, bundle, warm_if_missing=False)
             await self._sync_history_cache_targets(deployment, bundle, wait_for_warm=not cache_covered)
@@ -3641,7 +3672,9 @@ class StrategySpecService:
             if admitted is not None:
                 admitted_state = dict(admitted.get("runtime_state") or {})
                 previous_error = admitted_state.get("lastRuntimeRecoverableError") or {}
-                if str(previous_error.get("message") or "").startswith("startup_history_cache_"):
+                message = str(previous_error.get("message") or "")
+                if (message.startswith("startup_history_cache_")
+                        or message == "strategy_spec_runtime_reload_failed (status=503)"):
                     admitted_state.pop("lastRuntimeRecoverableError", None)
                 admitted_state["startupHistoryReadyAt"] = datetime.now(timezone.utc).isoformat()
                 await self.repository.update_deployment_runtime(deployment_id, runtime_state=admitted_state)
