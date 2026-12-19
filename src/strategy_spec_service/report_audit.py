@@ -34,10 +34,11 @@ async def link(svc, task, client, payload):
         if detail.get('readOnly') or detail['projectId'] != project:
             raise ValueError('AUDIT_OWNER_REQUIRED')
         branch = detail['activeBranchId']
+        title, branch_title = detail['title'], None
         campaign = None
     else:
         key = 'report-' + task['id']
-        title = (task['name'] + ' · ' + task['evidence']['scope']['from'][:10] + ' · '+task['id'])[:255]
+        title = (task['name'] + ' · ' + task['evidence']['scope']['from'][:10])[:255]
         plan = task['plan']
         campaign = (await client.audit('audit-campaigns', {
             'idempotencyKey':key, 'title':title, 'objective':plan['objective'], 'goals':plan}))['campaign']
@@ -46,10 +47,11 @@ async def link(svc, task, client, payload):
             clientTaskId=key, title=title, hypothesis=plan['objective'],
             brief='\n'.join([plan['objective'], plan['stopCondition'],task['id'],task['planHash'],
                              contract['contractHash']]), sourceLabel='ATI Trading System'))
+        branch_title = created['rootBranch'].get('title')
         project, branch = created['project']['projectId'], created['rootBranch']['branchId']
     if not branch:
         raise ValueError('AUDIT_BRANCH_REQUIRED')
-    return dict(projectId=project, branchId=branch, campaignId=campaign and campaign['campaignId'],
+    return dict(projectId=project, branchId=branch, title=title, branchTitle=branch_title, campaignId=campaign and campaign['campaignId'],
                 contractHash=contract['contractHash'], deploymentId=payload.deploymentId,
                 createdHere=payload.projectId is None)
 
@@ -63,7 +65,20 @@ async def status(client, audit):
     runs = (await client.audit(branch+'/runs'))['items']
     current = next((r for r in sorted(runs,key=lambda x:x['createdAt'],reverse=True)
                     if latest and r['planRevisionId']==latest['planRevisionId']), None)
-    return {'title':project['title'], 'status':project['status'],
+    progress = {}
+    if current:
+        detail = await client.audit('runs/'+quote(current['runId'], safe='')+'/task')
+        progress = {k:detail.get(k) for k in ('stageKey','status','allowedActions')}
+        if detail.get('stageRunId') and detail.get('status') in ('WAITING_REVIEW','FAILED','COMPLETED','BRANCHED','STOPPED','TERMINATED','DECIDED'):
+            result = await client.audit('stages/'+quote(detail['stageRunId'],safe='')+'/result')
+            progress['gate'] = (result.get('gate') or {}).get('result')
+            progress['reason'] = (result.get('dataDiagnostics') or {}).get('error')
+    branches = []
+    if project.get('activeBranchId') != audit['branchId']:
+        tree = await client.audit('projects/'+quote(audit['projectId'],safe='')+'/branches')
+        branches = [{k:b[k] for k in ('branchId','title','status')} for b in tree['items']
+                    if audit['branchId'] in b.get('lineagePath',[]) and b['branchId']!=audit['branchId']]
+    return {'title':project['title'], 'status':project['status'], 'progress':progress, 'branches':branches,
             'plan':{k:latest[k] for k in ('planRevisionId','status','contentHash')} if latest else None,
             'run':current}
 

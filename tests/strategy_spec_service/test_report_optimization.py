@@ -45,6 +45,7 @@ def setup():
     ledger = SimpleNamespace(revision="facts-1", reporting_policy="STRICT",
                              events=snapshot["events"], issues=[], snapshot=lambda **_: snapshot)
     specs = SimpleNamespace(
+        get_version=AsyncMock(return_value={"version_label":"Momentum stable"}),
         get_package=AsyncMock(
             return_value={"name": "Momentum", "latest_version_id": 4, "latest_spec_hash": "spec-4"}
         ),

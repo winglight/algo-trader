@@ -190,12 +190,29 @@ async def qualified_candidates(identity: str, request: Request):
         failure(exc)
 
 
+async def display_versions(svc, task):
+    # Keep presentation fields out of the frozen evidence and command receipts.
+    keys = {d['versionId'] for d in task.get('evidence',{}).get('configurations', [])}
+    preview = task.get('applyPreview') or {}
+    keys.update([preview.get('targetVersionId'), preview.get('currentVersionId'),
+                 (task.get('application') or {}).get('versionId')])
+    keys.update(item['application'].get('versionId') for item in task.get('applicationHistory', []))
+    labels = {}
+    for key in keys:
+        if key:
+            version = await svc.spec_repo.get_version(key)
+            if version and isinstance(version.get('version_label'), str):
+                labels[str(key)] = version['version_label']
+    return {**task, 'versionLabels':labels}
+
+
 @router.get("/optimization/{identity}")
 async def get_optimization(identity: str, request: Request, reconcile: bool = False):
     try:
-        return await service(request).get(
+        svc = service(request)
+        return await display_versions(svc, await svc.get(
             identity, reconcile=reconcile, request_headers=headers(request)
-        )
+        ))
     except (KeyError, ValueError) as exc:
         failure(exc)
 
@@ -220,7 +237,7 @@ async def optimization_command(identity: str, command: str, payload: dict, reque
     try:
         model = MODELS[command].model_validate(payload)
         value=await service(request).command(identity, command, model, request_headers=headers(request))
-        return {**value,"allowedActions":service(request).loop.allowed_actions(value),"tradeCounts":optimization_trade_counts(value)}
+        return await display_versions(service(request), {**value,"allowedActions":service(request).loop.allowed_actions(value),"tradeCounts":optimization_trade_counts(value)})
     except (KeyError, ValueError, HTTPException) as exc:
         failure(exc)
 
