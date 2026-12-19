@@ -148,9 +148,7 @@ async def read_native(app, runtime, parsed, response_type, method):
             native_options = extension.read_kwargs(lifecycle,scope,method,resolve_contract if normalizer is not None else None)
         async def retain_lifecycle(raw):
             return await lifecycle.retain(scope, raw)
-        if method in {"option_capabilities", "option_account_permissions"} and isinstance(runtime, RunnerOptionContext):
-            result = await runtime.capability_read(scope, permissions=method == "option_account_permissions")
-        elif method == "option_calendar" and getattr(runtime, "calendar_rules", None) is not None and runtime.calendar_rules.has_scope(verified.broker, scope.account, scope.environment.upper()):
+        if method == "option_calendar" and getattr(runtime, "calendar_rules", None) is not None and runtime.calendar_rules.has_scope(verified.broker, scope.account, scope.environment.upper()):
             result = await runtime.calendar_with_rules(parsed)
         elif method == "option_lifecycle_events" and lifecycle is not None:
             result = await active.option_lifecycle_events(parsed, retain_evidence=retain_lifecycle, **native_options)
@@ -163,6 +161,8 @@ async def read_native(app, runtime, parsed, response_type, method):
         try:
             result = option_from_payload(response_type, dataclass_to_payload(result))
         except BrokerContractError as exc:
+            if method in {"option_capabilities", "option_account_permissions"} and isinstance(runtime, RunnerOptionContext):
+                raise
             raise OptionDomainError("BROKER_OPTIONS_RESPONSE_INVALID", "Broker returned an invalid options response.", status=502) from exc
         validate_read_response(parsed, result, adapter_id=active.adapter_id)
         if isinstance(result, OptionAccountState):

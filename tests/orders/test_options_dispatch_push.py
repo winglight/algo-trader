@@ -13,6 +13,60 @@ from tests.orders.test_options_journal_push import Signals, until
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('action,reservation_id,attempts', [
+    ('OPEN', None, None), ('OPEN', 'reserved', 0), ('OPEN', 'reserved', 1),
+    ('CLOSE', None, 0), ('CLOSE', None, 1),
+])
+async def test_begin_counts_attempts_only_when_the_limit_applies(monkeypatch, action, reservation_id, attempts):
+    from src.orders import options_dispatch
+
+    session = N(execute=AsyncMock())
+
+    @asynccontextmanager
+    async def sessions():
+        yield session
+
+    target = N(account_id='account', broker='IBKR', environment='PAPER')
+    group = N(action=action, reservation_id=reservation_id, execution_target=target,
+              order_group_id='group', intent_id='intent')
+    command = N(order_group=group, payload_hash='command')
+    state = dict(group_id='group', status='PENDING', admission_phase='PENDING', resource_version=3,
+                 frozen_spec={'order_policy': {'max_attempts': 1}})
+    account = object()
+    lock = AsyncMock(return_value=account)
+    event = AsyncMock()
+    monkeypatch.setattr(options_dispatch, 'lock_account', lock)
+    monkeypatch.setattr(options_dispatch, 'group_event', event)
+    reads = []
+
+    async def read(_session, sql, params):
+        reads.append(sql)
+        if 'COUNT(*)' in sql:
+            assert attempts is not None
+            assert params['intent'] == group.intent_id
+            return {'n': attempts}
+        return {'status': 'PENDING', 'payload_hash': command.payload_hash}
+
+    monkeypatch.setattr(options_dispatch, 'row', read)
+    repository = options_dispatch.OptionGroupDispatchRepository(sessions)
+    repository._current = AsyncMock(return_value=(state, object()))
+    if attempts == 1:
+        with pytest.raises(OptionDomainError, match='MAX_ORDER_ATTEMPTS'):
+            await repository.begin(command, 'owner')
+        session.execute.assert_not_awaited()
+        event.assert_not_awaited()
+    else:
+        assert await repository.begin(command, 'owner') is True
+        session.execute.assert_awaited_once()
+        assert 'AUTHORIZED' in session.execute.await_args.args[0]
+        event.assert_awaited_once_with(session, state, 'DISPATCH_STARTED', {'command_hash': command.payload_hash})
+        assert state['resource_version'] == 4
+    lock.assert_awaited_once_with(session, target)
+    repository._current.assert_awaited_once_with(session, command, 'owner', account)
+    assert len(reads) == (1 if attempts is None else 2)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(('ownership_sequence', 'owned', 'expired'), [(8, True, False), (7, True, False), (8, False, False), (8, True, True)])
 async def test_close_dispatch_rechecks_exact_lots_and_expiry_without_replaying_a_current_ledger(
         monkeypatch, ownership_sequence, owned, expired):

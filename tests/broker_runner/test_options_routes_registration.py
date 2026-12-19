@@ -1,3 +1,4 @@
+import pytest
 from fastapi.testclient import TestClient
 
 from src.broker_runner.application import create_app
@@ -134,3 +135,74 @@ def test_option_account_display_reads_bound_broker_and_returns_structured_errors
     del adapter.option_account_display
     refusal = client.post('/broker/options/v1/account/display', json=dataclass_to_payload(scope))
     assert refusal.status_code == 503 and refusal.json()['error']['code'] == 'ACCOUNT_DISPLAY_UNAVAILABLE'
+
+
+@pytest.mark.parametrize('permissions', [False, True])
+@pytest.mark.parametrize('change', [None, 'connection', 'scope', 'malformed'])
+def test_option_capability_routes_verify_exact_scope_once_on_either_side(monkeypatch, permissions, change):
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from algo_trader_broker_sdk import dataclass_to_payload
+    from algo_trader_broker_sdk.options_account import OptionAccountPermissions
+    from ati_shared_sdk.common.options.errors import OptionDomainError
+    from ati_shared_sdk.common.options.models import ExecutionTarget
+    from src.broker_runner.options_context import RunnerOptionContext
+    from tests.broker_runner.test_options_certification import native
+
+    monkeypatch.delenv('ATI_OPTIONS_SERVICE_TOKENS', raising=False)
+    app = create_app(BrokerRunnerSettings(profile_registry_enabled=False, service_registry_enabled=False))
+    app.state.options_service_auth = OptionServiceAuth({'account': 'a' * 48, 'orders': 'd' * 48})
+    target = ExecutionTarget(broker='IBKR', environment='PAPER', account_id='paper-account',
+                             profile_id='ibkr_paper', expected_generation=1)
+    scope = RunnerOptionContext.scope(target)
+    caps = native(scope, broker='IBKR')
+    result = OptionAccountPermissions(scope, 'UNKNOWN', None, (), 'UNKNOWN', 'UNKNOWN', 'UNKNOWN',
+        'UNKNOWN', caps.observed_at, caps.expires_at, 'native-read', ()) if permissions else caps
+    if change == 'scope':
+        result = replace(result, scope=replace(scope, expected_generation=2))
+    elif change == 'malformed':
+        result = {}
+    calls = []
+    adapter = SimpleNamespace(adapter_id='ibkr_paper', manifest=lambda: SimpleNamespace(provider_id='IBKR'),
+                              bind_option_account=Mock())
+
+    async def verify(request):
+        assert request == scope
+        calls.append('guard')
+        if change == 'connection' and calls.count('guard') > 1:
+            raise OptionDomainError('CONNECTION_FENCED', 'Test connection retired.')
+        return adapter, 'DU_SYNTHETIC'
+
+    async def read(request):
+        assert request == scope
+        calls.append('native')
+        return result
+
+    if permissions:
+        path, token = '/account/permissions', 'a'
+        adapter.option_account_permissions = read
+    else:
+        path, token = '/capabilities', 'd'
+        adapter.option_capabilities = read
+    context = object.__new__(RunnerOptionContext)
+    context._bound = (object(), target, 'DU_SYNTHETIC')
+    context.guard = verify
+    app.state.option_context = context
+    url = '/broker/options/v1' + path
+    request = dataclass_to_payload(scope)
+    client = TestClient(app)
+    if permissions:
+        assert client.post(url, json=request, headers={'Authorization': 'Bearer ' + 'd' * 48}).status_code == 403
+        assert not calls
+    response = client.post(url, json=request, headers={'Authorization': 'Bearer ' + token * 48})
+    assert calls == ['guard', 'native', 'guard']
+    adapter.bind_option_account.assert_called_once()
+    assert adapter.bind_option_account.call_args.args[0].scope == scope
+    if change:
+        expected = {'connection': 'CONNECTION_FENCED', 'scope': 'BROKER_OPTIONS_RESPONSE_INVALID',
+                    'malformed': 'BROKER_OPTIONS_CONTRACT_INVALID'}
+        assert response.json()['error']['code'] == expected[change]
+    else:
+        assert response.status_code == 200 and response.json() == dataclass_to_payload(result)

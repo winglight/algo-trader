@@ -97,20 +97,21 @@ class OptionGroupDispatchRepository:
         return state, now
 
     async def begin(self, command, owner):
+        group = command.order_group
         async with self.sessions() as session:
             # Historical sends are recovered through Runner's read path only.
-            account = await lock_account(session, command.order_group.execution_target)
-            stored = await row(session, "SELECT status,payload_hash FROM option_order_group WHERE group_id=:id", {"id": command.order_group.order_group_id})
+            account = await lock_account(session, group.execution_target)
+            stored = await row(session, "SELECT status,payload_hash FROM option_order_group WHERE group_id=:id", {"id": group.order_group_id})
             require(stored is not None and stored["payload_hash"] == command.payload_hash, "DISPATCH_COMMAND_MISMATCH", "Command is not retained.")
             if stored["status"] in {"SENDING", "SUBMISSION_UNKNOWN"}:
                 return False
             state, _ = await self._current(session, command, owner, account)
             require(state["status"] == "PENDING" and state["admission_phase"] == "PENDING", "DISPATCH_ALREADY_ATTEMPTED", "Only a pending group may begin a native attempt.")
-            attempts = await row(session, "SELECT COUNT(*) AS n FROM option_order_group WHERE account_key=:key AND intent_id=:intent AND admission_phase='AUTHORIZED'",
-                {"key": account_key(command.order_group.execution_target), "intent": command.order_group.intent_id})
-            require((command.order_group.action == "OPEN" and command.order_group.reservation_id is None)
-                    or attempts["n"] < payload(state["frozen_spec"])["order_policy"]["max_attempts"],
-                    "MAX_ORDER_ATTEMPTS", "This intent exhausted its native attempt limit.")
+            if group.action != "OPEN" or group.reservation_id is not None:
+                attempts = await row(session, "SELECT COUNT(*) AS n FROM option_order_group WHERE account_key=:key AND intent_id=:intent AND admission_phase='AUTHORIZED'",
+                    {"key": account_key(group.execution_target), "intent": group.intent_id})
+                require(attempts["n"] < payload(state["frozen_spec"])["order_policy"]["max_attempts"],
+                        "MAX_ORDER_ATTEMPTS", "This intent exhausted its native attempt limit.")
             await session.execute("UPDATE option_order_group SET status='SENDING',admission_phase='AUTHORIZED',resource_version=resource_version+1,updated_at=UTC_TIMESTAMP(6) WHERE group_id=:id", {"id": state["group_id"]})
             state["resource_version"] += 1
             await group_event(session, state, "DISPATCH_STARTED", {"command_hash": command.payload_hash})
