@@ -173,9 +173,14 @@ def test_gateway_sorted_orders_total_the_filtered_set_across_pages(orders_app, m
 
     monkeypatch.setattr(repository, "list_for_api", list_for_api, raising=False)
 
+    class OrderReadTransport(httpx.ASGITransport):
+        async def handle_async_request(self, request):
+            assert request.url.path != "/healthz"
+            return await super().handle_async_request(request)
+
     async def scenario():
         service_client = GatewayOrderServiceClient(
-            "http://orders-test", transport=httpx.ASGITransport(app=downstream), retry_attempts=0
+            "http://orders-test", transport=OrderReadTransport(app=downstream), retry_attempts=0
         )
         gateway.state.orders_client = service_client
         try:

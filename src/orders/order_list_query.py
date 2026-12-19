@@ -1,10 +1,52 @@
 """Sort and total the authoritative order-list projection before pagination."""
 
 from collections.abc import Mapping
+from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any
 
 from src.orders.order_list_contract import OrderListSortDirection, OrderListSortField
+from src.orders.display_semantics import resolve_executed_position_effect, resolve_exit_reason_semantic
+from src.orders.models import OrderRecord
+
+
+def _timestamp(value: datetime | str | None) -> float | None:
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+    if value is None:
+        return None
+    return (value if value.tzinfo else value.replace(tzinfo=timezone.utc)).timestamp()
+
+
+def order_history_values(order: OrderRecord, sort_by: OrderListSortField | None) -> dict[str, Any]:
+    """Expose only the small set of fields used before pagination."""
+    effect = resolve_executed_position_effect(order) or order.position_effect
+    return {
+        "id": order.id,
+        "status": order.status.value,
+        "executed_at": _timestamp(order.executed_at),
+        "created_at": _timestamp(order.created_at),
+        "symbol": order.symbol,
+        "side": order.side.value if order.side else None,
+        "filled_quantity": order.filled_quantity,
+        "quantity": order.quantity,
+        "order_type": order.order_type.value if order.order_type else None,
+        "price": order.price,
+        "limit_price": order.limit_price,
+        "stop_price": order.stop_price,
+        "fill_price": order.fill_price,
+        "avg_fill_price": order.avg_fill_price,
+        "commission": order.commission,
+        "position_effect": getattr(effect, "value", effect),
+        "exit_reason_semantic": resolve_exit_reason_semantic(order) if sort_by == "action" else None,
+        "order_source": order.order_source.value if order.order_source else None,
+        "source": order.source,
+        "strategy": order.strategy,
+        "strategy_name": order.strategy_name,
+    }
 
 
 def _commission(order: Mapping[str, Any]) -> Decimal | None:

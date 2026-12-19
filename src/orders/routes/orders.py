@@ -36,7 +36,7 @@ from src.orders.account_identity import (
 from src.orders.order_performance import enrich_order_payloads
 from src.orders.order_amounts import apply_order_amounts
 from src.orders.order_list_contract import OrderListSortDirection, OrderListSortField
-from src.orders.order_list_query import order_list_subtotal, sort_order_list
+from src.orders.order_list_query import order_history_values, order_list_subtotal, sort_order_list
 from src.orders.service import (
     BrokerExitCleanupResult,
     BrokerPreflightUnavailable,
@@ -1143,7 +1143,28 @@ async def list_orders(
     list_for_api = getattr(repository, "list_for_api", None)
     subtotal = None
     native_amounts = exclude_options and (view == "workspace" or sort_by is not None)
-    if sort_by is not None or scope == "pnl" or (view == "workspace" and statuses):
+    if native_amounts and sort_by is not None:
+        query.statuses = statuses or None
+        list_for_history = getattr(repository, "list_for_history", None)
+        records = await list_for_history(query) if callable(list_for_history) else await list_for_api(query, paginate=False)
+        if statuses:
+            records = [record for record in records if record.status in statuses]
+        amounts = [order_history_values(record, sort_by) for record in records]
+        await apply_order_amounts(repository, records, amounts)
+        if scope == "pnl":
+            amounts = [row for row in amounts if row.get("pnl") is not None]
+        total = len(amounts)
+        subtotal = order_list_subtotal(amounts)
+        ordered = sort_order_list(amounts, sort_by, sort_direction)[query.offset:query.offset + page_size]
+        by_id = {record.id: record for record in records}
+        payloads = [
+            {
+                **_record_list_payload(by_id[row["id"]]),
+                **{field: row[field] for field in ("pnl", "realized_pnl", "pnl_source", "pnl_estimated")},
+            }
+            for row in ordered
+        ]
+    elif sort_by is not None or scope == "pnl" or (view == "workspace" and statuses):
         records = await list_for_api(query, paginate=False)
         payloads = [_record_list_payload(record) for record in records]
         if native_amounts:

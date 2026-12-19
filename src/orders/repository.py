@@ -202,6 +202,14 @@ class OrderRepository(BaseRepository):
         "pricing_trace_json",
         "is_deleted",
     )
+    _HISTORY_COLUMNS = (
+        "id", "created_at", "updated_at", "order_id", "client_order_id", "adapter_id", "adapter_order_id",
+        "adapter_order_ref", "account", "symbol", "side", "status", "quantity", "filled_quantity",
+        "remaining_quantity", "order_type", "price", "limit_price", "stop_price", "avg_fill_price", "fill_price",
+        "commission", "pnl", "realized_pnl", "executed_at", "order_source", "source", "strategy", "strategy_name",
+        "deployment_id", "parent_order_id", "rule_id", "position_effect", "position_opened_at", "entry_order_links",
+        "contract_fingerprint", "instrument_id", "local_symbol", "sec_type", "notes",
+    )
     _PNL_CALENDAR_COLUMNS = (
         "id",
         "created_at",
@@ -874,8 +882,16 @@ class OrderRepository(BaseRepository):
         return [OrderRecord.from_row(row) for row in rows]
 
     async def list_for_api(self, query: OrderQuery, *, paginate: bool = True) -> List[OrderRecord]:
+        return await self._list_order_columns(query, self._LIST_COLUMNS, paginate=paginate)
+
+    async def list_for_history(self, query: OrderQuery) -> List[OrderRecord]:
+        return await self._list_order_columns(query, self._HISTORY_COLUMNS, paginate=False)
+
+    async def _list_order_columns(
+        self, query: OrderQuery, columns: Sequence[str], *, paginate: bool,
+    ) -> List[OrderRecord]:
         available = await self._get_available_columns()
-        selected_columns = [column for column in self._LIST_COLUMNS if column in available]
+        selected_columns = [column for column in columns if column in available]
         if not selected_columns:
             return await self.list(query)
         where_sql, params = await self._build_filters(query)
