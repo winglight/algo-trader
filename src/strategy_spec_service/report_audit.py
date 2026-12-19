@@ -86,12 +86,14 @@ async def run_command(svc, identity, name, p, headers):
         raise ValueError('AUDIT_REQUIRED')
     envelope = {'command':name, **p.model_dump(mode='json')}
     digest = input_digest(envelope)
-    task = await svc.repo.command(identity,request_id=p.requestId,expected_revision=p.expectedRevision,
+    await svc.repo.command(identity,request_id=p.requestId,expected_revision=p.expectedRevision,
         payload=envelope,transform=lambda t:svc.loop.reserve(t,name,envelope,digest))
+    # A replayed reservation receipt may predate a failure or an explicit abort.
+    task = await svc.repo.get(identity)
     if (task.get('loopIntent') or {}).get('hash') != digest:
         raise ValueError('OPTIMIZATION_OPERATION_CHANGED')
-    client = svc.studio_factory(svc.spec,headers)
     try:
+        client = svc.studio_factory(svc.spec,headers)
         if name == 'link_audit':
             updates = {'audit':await link(svc,task,client,p), 'state':'AUDIT_BOUND'}
         elif name == 'adopt_audit':

@@ -455,3 +455,33 @@ async def test_report_original_audit_creation_draft_and_replay(monkeypatch):
     with pytest.raises(ValueError,match='BINDING_IMMUTABLE'):
         await cmd(svc,saved,'link_audit',LinkAudit,deploymentId=8)
     assert native.audit.await_count==4
+
+
+@pytest.mark.asyncio
+async def test_original_audit_uses_executable_effective_workflow(monkeypatch):
+    from ati_shared_sdk.common.workflow_runtime.schemas import StrategyStudioWorkflowDefinition
+    _,_,svc,_,d,_,_,_=await configured(monkeypatch)
+    contract = await svc.loop.strategy_contract(d['deployment_id'])
+    graph = StrategyStudioWorkflowDefinition.model_validate(contract['workflow'])
+    assert graph.execution_profile.mode == graph.workflow_config.runtime_mode == 'research'
+    assert graph.workflow_config.live_trading_enabled is False
+    assert graph.nodes and graph.output_node_id
+    assert graph.spec_layering_mode == 'strategy_v3'
+    assert contract['contractHash'] == (await svc.loop.strategy_contract(8))['contractHash']
+
+
+@pytest.mark.asyncio
+async def test_stale_original_audit_reservation_does_not_repeat_remote_write(monkeypatch):
+    from src.strategy_spec_service.report_audit import LinkAudit
+    _,repo,svc,native,_,t,_,_=await configured(monkeypatch)
+    t=await repo.command(t['id'],request_id='test-unbound',expected_revision=t['revision'],payload={},
+        transform=lambda x:{**x,'studyId':None,'evidence':{**x['evidence'],'configurations':[
+            {'deploymentId':8,'deploymentVersion':2,'versionId':4,'runtimeOverride':{}}]}})
+    native.audit=AsyncMock(side_effect=ValueError('STUDIO_UNAVAILABLE'))
+    p=LinkAudit(expectedRevision=t['revision'],requestId='test-rejected-reservation',deploymentId=8)
+    with pytest.raises(ValueError,match='STUDIO_UNAVAILABLE'):
+        await svc.command(t['id'],'link_audit',p)
+    assert not (await repo.get(t['id'])).get('loopIntent')
+    with pytest.raises(ValueError,match='OPERATION_CHANGED'):
+        await svc.command(t['id'],'link_audit',p)
+    assert native.audit.await_count==1

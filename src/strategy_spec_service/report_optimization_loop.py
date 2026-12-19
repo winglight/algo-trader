@@ -299,6 +299,8 @@ class OptimizationLoop:
         rules={'riskSpec':effective.risk_management_spec.model_dump(mode='json',by_alias=True,exclude_none=True),
                'eeSpec':effective.exit_engine_spec.model_dump(mode='json',by_alias=True,exclude_none=True)}
         doc.update(specLayeringMode='strategy_v3')
+        # The SDK resolves workflowConfig first when decoding a serialized graph.
+        doc['workflowConfig'].update(runtimeMode='research',liveTradingEnabled=False)
         doc['executionProfile']['mode']='research'
         doc['runtimeSpecs']=strategy_v3_from_effective_runtime(rules['riskSpec'],rules['eeSpec'],timeframe=workflow.execution_profile.timeframe)
         return {'deploymentId':deployment_id,'packageId':d['package_id'],'versionId':d['version_id'],

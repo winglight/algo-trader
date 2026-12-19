@@ -284,6 +284,10 @@ for name, model in MODELS.items():
             "studio": "Execute an admitted native Studio tool with its exact schema and current user permissions. Requires a committed plan. Retains uncertain outcomes for exact retry.",
             "commit_assessment": "Commit the exact assessment preview without starting research.",
             "commit_plan": "Freeze objective, axis, economics, explicit user limits and stopping rules; await agent research.",
+            "link_audit": "Create an original Audit in a Campaign or bind an existing owned project. Requires the assessed deployment and committed plan.",
+            "save_audit_draft": "Save the unchanged effective strategy as the first R02 draft for the linked report-created Audit. Does not run it.",
+            "start_audit": "Start the exact frozen original Audit plan after authorization. Stages remain controlled by Studio.",
+            "adopt_audit": "Read one exact R12-approved candidate from the bound original Audit for local comparison.",
             "bind_study": "Bind an accessible native Study immutably; this does not certify baseline equality or qualification.",
             "decision": "Record KEEP, REJECT or NEEDS_MORE_EVIDENCE with rationale; never changes a deployment.",
             "cancel": "Cancel local optimization follow-up. Already admitted native jobs remain Studio-owned.",
@@ -374,13 +378,13 @@ async def call_tool(name, args, request):
             "forwardReadiness": {"runnerReady": service(request).loop.worker is not None,
                 "feedReady": getattr(service(request).spec,"_redis_manager",None) is not None
                              and getattr(service(request).spec,"_market_data_client",None) is not None},
-            "lifecycle": ["adopt_candidate","compare","start_forward","preview_apply",
+            "lifecycle": ["link_audit","save_audit_draft","start_audit","adopt_audit","compare","start_forward","preview_apply",
                           "apply_configuration","refresh_effect","review_effect","review_decision"],
             "nativeStudioContextTool": "reports_get_studio_context",
             "nativeResearchTransport":"CONNECTED_STUDIO_MCP_OR_OPTIONAL_RESOURCE_DELEGATION",
             "candidateHandoffAuthorization":"CURRENT_USER_GATEWAY_LOGIN",
-            "nativeResearchInstructions":"Use the connected ATI Trading System Strategy Studio MCP for native research, then bind its Study ID here. The Report studio proxy is optional and requires its own delegated resource credential; it is not needed for candidate handoff or the local lifecycle.",
-            "instructions": "Freeze report evidence and a plan before native research. Use current Studio schemas and server-owned gates. New research and deployment require user authorization. A bound Study is a reference, not proof of matching A/B/C contracts. No client-supplied performance grants qualification. Never treat native historical simulation as forward evidence.",
+            "nativeResearchInstructions":"Use the connected ATI Strategy Studio MCP with its current instructions and the linked original Audit project and branch. Verify the R02 draft, preview and freeze the execution contract and plan, then start the authorized run once and follow allowedActions. Legacy Study references are read-only.",
+            "instructions": "Freeze report evidence and a plan before native research. Respect Studio gates. New research and deployment require user authorization. Binding is not approval. Never treat historical simulation as forward evidence.",
             "tools": tool_catalog(),
         }
     if name == "reports_get_account":
