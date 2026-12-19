@@ -967,13 +967,13 @@ def create_app(
         app.state.risk_repository = repository
         app.state.risk_state_store = state_store
 
-        async def _reload_spec_runtime_after_start(_subjects=None, *, fresh_discovery=False) -> None:
+        async def _reload_spec_runtime_after_start(_subjects=None, *, fresh_discovery=False) -> bool:
             """Replay once per process/dependency recovery, never on an interval."""
-            if fresh_discovery:
-                await app.state.spec_runtime_client.reload(fresh_discovery=True)
-            else:
-                await app.state.spec_runtime_client.reload()
+            if not await app.state.spec_runtime_client.replay_if_ready(fresh_discovery=fresh_discovery):
+                LOGGER.warning("SPEC listener unavailable; registration replay pending a dependency event")
+                return False
             LOGGER.info("Reloaded running Strategy SPEC risk registrations from dependency source")
+            return True
 
         if monitor is not None:
             app.state.risk_monitor = monitor

@@ -12,6 +12,41 @@ from tests.orders.test_options_journal_push import Signals, until
 
 
 @pytest.mark.asyncio
+async def test_early_registration_defers_post_until_listener_accepts_connections():
+    from src.risk_service.spec_runtime_client import SpecRuntimeClient
+    from src.risk_service.spec_runtime import SpecRiskRuntimeRegistry
+
+    signals, calls = Signals(), []
+    listening = False
+
+    def handler(req):
+        calls.append((req.method, req.url.path))
+        if not listening:
+            raise httpx.ConnectError("not bound")
+        return httpx.Response(200, json={"service":"strategy-spec-service"})
+
+    resolver = SimpleNamespace(resolve=AsyncMock(return_value=SimpleNamespace(base_url="http://spec")))
+    client = SpecRuntimeClient(resolver, SpecRiskRuntimeRegistry(),
+        client_factory=lambda **kw: httpx.AsyncClient(transport=httpx.MockTransport(handler), **kw))
+    async def replay(_, **kwargs):
+        return await client.replay_if_ready(**kwargs)
+
+    task = asyncio.create_task(run_spec_replay(signals, replay))
+    try:
+        await until(lambda: len(calls) == 1)
+        signals.queue.put_nowait([("service.registry","strategy-spec")])
+        await until(lambda: len(calls) == 2)
+        assert calls == [("GET","/service-info")] * 2
+        listening = True
+        signals.queue.put_nowait([("service.ready","strategy-spec")])
+        await until(lambda: len(calls) == 4)
+        assert calls[-1] == ("POST","/internal/runtime/risk-spec/reload")
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_registration_failure_waits_for_its_actual_dependency_recovery():
     signals = Signals()
     replay = AsyncMock(side_effect=RuntimeError('dependency unavailable'))

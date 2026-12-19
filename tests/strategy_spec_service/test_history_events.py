@@ -64,7 +64,9 @@ async def test_startup_history_status_is_read_only_after_actual_cache_completion
     async def inputs(**kwargs):
         return {}
     service._build_workflow_runtime_inputs = inputs
-    service._workflow_market_input_issues = lambda **kwargs: []
+    # A complete native cache bypasses status reads. Model incomplete input
+    # until the warmer has actually returned the second status response.
+    service._workflow_market_input_issues = lambda **kwargs: [] if len(reads) == 2 else [{"reason":"missing_required_market_bars"}]
     task = asyncio.create_task(service._wait_for_startup_history_ready({}, object()))
     for _ in range(10):
         await asyncio.sleep(0)

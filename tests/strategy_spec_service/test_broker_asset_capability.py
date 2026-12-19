@@ -48,18 +48,21 @@ def test_collect_declared_asset_classes_reads_normalized_nested_contracts() -> N
 @pytest.mark.parametrize('native_metadata', [None, {'environment':'LIVE'}, {'asset_classes':['STK']}])
 async def test_startup_does_not_gate_strategy_on_native_connection_metadata(monkeypatch,native_metadata):
     from unittest.mock import AsyncMock
-    repository=SimpleNamespace(get_deployment=AsyncMock(return_value={'version_id':7,'status':'running'}))
+    repository=SimpleNamespace(get_deployment=AsyncMock(return_value={'deployment_id':1,'version_id':7,'status':'running'}),
+                               update_deployment_runtime=AsyncMock())
     provider=AsyncMock(side_effect=ConnectionError('Native metadata unavailable')) if native_metadata is None else AsyncMock(return_value=('native',native_metadata))
     service=StrategySpecService(repository=repository,broker_capability_provider=provider)
     service._require_trading_execution_capabilities=lambda *_:None
     service._build_subscription_bindings=lambda *_:[]
     for name in ('_get_version_bundle_or_raise','_require_agent_provider_ready','_validate_ml_runtime_readiness',
         '_register_risk_spec_runtime','_notify_risk_spec_runtime_reload','_sync_history_cache_targets',
-        '_ensure_runtime_task','_wait_for_startup_history_ready','_run_deployment_once','_publish_runtime_update'):
+        '_ensure_workflow_history_coverage','_ensure_runtime_task','_wait_for_startup_history_ready',
+        '_run_deployment_once','_signal_deployment_for_bar_wakeup','_publish_runtime_update'):
         monkeypatch.setattr(service,name,AsyncMock())
     service._start_market_data_subscriptions=AsyncMock(return_value=repository.get_deployment.return_value)
     await service._run_deployment_startup_bootstrap(1)
-    service._run_deployment_once.assert_awaited_once_with(1)
+    service._signal_deployment_for_bar_wakeup.assert_awaited_once_with(1)
+    service._run_deployment_once.assert_not_awaited()
     provider.assert_not_awaited()
 
 

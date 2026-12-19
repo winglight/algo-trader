@@ -2305,6 +2305,56 @@ class StrategySpecService:
         )
         return False
 
+    async def _startup_waits_for_next_session(self, deployment, bundle, now: datetime) -> bool:
+        """Recognize a warmed cache at the exact close without dispatching a stale bar."""
+        bindings = [b for b in deployment.get("subscription_bindings") or [] if b.get("stream") == "bars"]
+        if not bindings:
+            return False
+        owner = self._deployment_owner_id(int(deployment["deployment_id"]))
+        snapshots = await self._load_market_data_subscription_snapshots_for_bindings(
+            bindings, owner_id=owner, cache_ttl_seconds=0,
+        )
+        clocks = {}
+        for binding in bindings:
+            sid = self._canonical_market_data_subscription_id(binding)
+            snapshot = (snapshots or {}).get(sid)
+            if (not sid or not snapshot or snapshot.get("subscription_id") != sid
+                    or str(snapshot.get("sec_type") or "").upper() not in {"STK", "ETF"}
+                    or not snapshot.get("exchange")):
+                return False
+            # Validate this owner's exact bar stream against the current adapter
+            # identity. A persisted binding may be missing or carry an older one.
+            qualified = self._binding_with_recovery_calendar(
+                {"symbol": binding.get("symbol"), "timeframe": binding.get("timeframe"), "stream": "bars"},
+                snapshot, owner_id=owner,
+            )
+            if not qualified.get("contractIdentity"):
+                return False
+            opened, next_open = self._bar_binding_market_window(qualified, now=now)
+            if opened or next_open is None or next_open <= now:
+                return False
+            clocks[sid] = (qualified, next_open)
+        workflow = self._build_workflow_definition(bundle, dict(deployment))
+        inputs = await self._build_workflow_runtime_inputs(
+            workflow=workflow, deployment=deployment, end_at=now, history_coverage_only=True,
+        )
+        issues = self._workflow_market_input_issues(
+            workflow=workflow, deployment=deployment, workflow_inputs=inputs, evaluation_at=now,
+        )
+        if not issues:
+            return False
+        for issue in issues:
+            sid = issue.get("subscriptionId")
+            if not sid or sid not in clocks or issue.get("reason") != "stale_required_market_bars":
+                return False
+            binding, next_open = clocks[sid]
+            last = datetime.fromisoformat(issue["latestBarEndAt"])
+            before, _ = self._bar_binding_market_window(binding, now=last - timedelta(microseconds=1))
+            after, following = self._bar_binding_market_window(binding, now=last)
+            if not before or after or following != next_open:
+                return False
+        return True
+
     async def _wait_for_startup_history_ready(
         self,
         deployment: Mapping[str, Any],
@@ -3665,7 +3715,11 @@ class StrategySpecService:
                 subscription_bindings=subscription_bindings,
             )
             await self._ensure_runtime_task(deployment_id)
-            await self._wait_for_startup_history_ready(deployment, bundle)
+            wait_for_bar = cache_covered and await self._startup_waits_for_next_session(
+                deployment, bundle, datetime.now(timezone.utc),
+            )
+            if not wait_for_bar:
+                await self._wait_for_startup_history_ready(deployment, bundle)
             # Remove a fulfilled startup error only after native cache
             # admission succeeds. Keep unrelated runtime failures observable.
             admitted = await self.repository.get_deployment(deployment_id)
@@ -3678,8 +3732,10 @@ class StrategySpecService:
                     admitted_state.pop("lastRuntimeRecoverableError", None)
                 admitted_state["startupHistoryReadyAt"] = datetime.now(timezone.utc).isoformat()
                 await self.repository.update_deployment_runtime(deployment_id, runtime_state=admitted_state)
-            # Startup and bar pushes share the same serialized execution path.
-            await self._signal_deployment_for_bar_wakeup(deployment_id)
+            # A closed session has no new bar. The existing live listener wakes
+            # the serialized execution path on the next actual market event.
+            if not wait_for_bar:
+                await self._signal_deployment_for_bar_wakeup(deployment_id)
             current = await self.repository.get_deployment(deployment_id)
             if current is not None and str(current.get("status") or "") == "running":
                 await self._publish_runtime_update(current, reason="deployment_started")

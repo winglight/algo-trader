@@ -13,6 +13,10 @@ from .spec_runtime import build_spec_runtime_record
 _MARKET_SNAPSHOT_MAX_AGE_SECONDS = 5.0
 
 
+class SpecEndpointMissing(RuntimeError):
+    """No SPEC instance has been discovered yet."""
+
+
 class SpecRuntimeClient:
     def __init__(self, resolver, registry, *, client_factory=httpx.AsyncClient, failure_retry_seconds=2.0, clock=time.monotonic,
                  isolate_invalid_deployments=False):
@@ -35,7 +39,7 @@ class SpecRuntimeClient:
         config = await self.resolver.resolve(force=True) if fresh_discovery else await self.resolver.resolve()
         base_url = config.base_url
         if not base_url:
-            raise RuntimeError('Strategy SPEC service endpoint is unavailable')
+            raise SpecEndpointMissing('Strategy SPEC service endpoint is unavailable')
         async with self.client_factory(timeout=5.0) as client:
             try:
                 response = await client.request(method, base_url.rstrip('/') + path, **kwargs)
@@ -139,6 +143,21 @@ class SpecRuntimeClient:
         symbol = symbol.upper()
         self._market_snapshots.pop(symbol, None)
         self._loads.pop((self._generation, symbol), None)
+
+    async def replay_if_ready(self, *, fresh_discovery=False) -> bool:
+        """Registration precedes HTTP bind. Probe once per source event, never on a timer."""
+        # Fence old reads before awaiting discovery, including rejected probes.
+        self._generation += 1
+        self._market_snapshots.clear()
+        try:
+            # Unlike /readyz this does not publish another service.ready event.
+            response = await self._request("GET", "/service-info", fresh_discovery=fresh_discovery)
+        except (SpecEndpointMissing, httpx.ConnectError, httpx.ConnectTimeout):
+            return False
+        if response.json().get("service") != "strategy-spec-service":
+            raise ValueError("Unexpected service at the Strategy SPEC endpoint")
+        await self.reload()
+        return True
 
     async def reload(self, *, fresh_discovery: bool = False) -> None:
         # An older in-flight read may not overwrite registrations after reload.

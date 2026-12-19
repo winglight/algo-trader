@@ -16,6 +16,39 @@ from tests.orders.test_options_journal_push import until
 
 
 @pytest.mark.asyncio
+async def test_flat_spec_uses_qualified_calendar_on_runner_recovery_before_first_position():
+    item = record(windows=None)
+    item.metadata["sessionCalendarSources"] = [{"symbol":"MNQ", "session":"ETH",
+                                                 "contractIdentity":{"contractId":123}}]
+    service = RiskService(RiskServiceSettings())
+    registry = SpecRiskRuntimeRegistry()
+    registry.register(item)
+    service._spec_runtime_registry = registry
+    service.enforce_no_overnight_positions = AsyncMock()
+    now = datetime.now(timezone.utc)
+    window = {"symbol":"MNQ", "sessionOpen":now.isoformat(),
+              "sessionClose":(now + timedelta(hours=1)).isoformat()}
+    loader = AsyncMock(side_effect=[ConnectionError("offline"), [window]])
+    loader.invalidate = Mock()
+    service.set_session_calendar_loader(loader)
+    signals = Signals()
+    actor = SessionRiskRuntime(service, signals)
+    task = asyncio.create_task(actor.run())
+    try:
+        await until(lambda: loader.await_count == 1)
+        assert not actor.timers and not item.metadata.get("sessionWindows")
+        signals.notify("runner.connection")
+        await until(lambda: bool(actor.timers))
+        assert item.metadata["sessionWindows"] == [window]
+        signals.notify("risk.strategy.positions")
+        await until(lambda: service.enforce_no_overnight_positions.await_count == 3)
+        assert loader.await_count == 2
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_session_worker_blocks_between_financial_policy_and_connection_events_and_ignores_own_outputs():
     service = N(enforce_no_overnight_positions=AsyncMock(), _spec_runtime_registry=SpecRiskRuntimeRegistry())
     signals = Signals()

@@ -82,7 +82,8 @@ def test_recovery_cannot_erase_an_entry_cooldown():
     "old_error", ["startup_history_cache_status_unavailable:", "order_runtime_rejected",
                   "strategy_spec_runtime_reload_failed (status=503)"]
 )
-async def test_bootstrap_queues_the_shared_runtime_instead_of_computing_in_parallel(old_error):
+@pytest.mark.parametrize("closed", [True, False])
+async def test_bootstrap_queues_the_shared_runtime_instead_of_computing_in_parallel(old_error, closed):
     from src.strategy_spec_service.service import StrategySpecService
 
     deployment = {
@@ -108,13 +109,18 @@ async def test_bootstrap_queues_the_shared_runtime_instead_of_computing_in_paral
     service._start_market_data_subscriptions = AsyncMock(return_value=deployment)
     service._ensure_runtime_task = AsyncMock()
     service._wait_for_startup_history_ready = AsyncMock()
+    service._startup_waits_for_next_session = AsyncMock(return_value=closed)
     service._signal_deployment_for_bar_wakeup = AsyncMock()
     service._run_deployment_once = AsyncMock(
         side_effect=AssertionError("must use serialized queue")
     )
     service._publish_runtime_update = AsyncMock()
     await service._run_deployment_startup_bootstrap(7)
-    service._signal_deployment_for_bar_wakeup.assert_awaited_once_with(7)
+    if closed:
+        service._wait_for_startup_history_ready.assert_not_awaited()
+        service._signal_deployment_for_bar_wakeup.assert_not_awaited()
+    else:
+        service._signal_deployment_for_bar_wakeup.assert_awaited_once_with(7)
     service._run_deployment_once.assert_not_awaited()
 
     if old_error.startswith(("startup_history_cache_", "strategy_spec_runtime_reload_failed")):

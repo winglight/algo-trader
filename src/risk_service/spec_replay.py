@@ -52,15 +52,15 @@ async def run_spec_replay(signals, replay):
                 return
             try:
                 if subjects == {"strategy-spec"}:
-                    await replay(None, fresh_discovery=True)
+                    accepted = await replay(None, fresh_discovery=True)
                 else:
-                    await replay(None)
+                    accepted = await replay(None)
             except Exception:
                 # Registrations can call Runner to qualify calendar identities.
                 # A reconnect can finish a failed replay while SPEC stays up.
                 pending = True
                 raise
-            pending = False
+            pending = accepted is False
 
         await run_change_worker(_SpecReplaySignals(signals), process,
                                 topics={_COMMITTED_REGISTRY, _RUNNER_CONNECTION, "service.ready"}, logger=LOGGER)
