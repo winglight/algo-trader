@@ -17,56 +17,77 @@ from src.orders.performance_service import PerformanceScopeError, PerformanceSer
 LOGGER = logging.getLogger(__name__)
 
 
-def project_order_pnl(
-    snapshot: Mapping[str, Any], order_ids: set[str]
-) -> dict[str, Any]:
-    """Select this order's events, never a complete round shared by other orders."""
-    events = [e for e in snapshot["events"] if str(e["orderId"]) in order_ids]
-    policy = snapshot.get("reportingScope", {}).get("policy", "strict")
-    result = {
-        "pnl": None,
-        "realized_pnl": None,
-        "unrealized_pnl": None,
-        "pnl_estimated": False,
-        "pnl_source": "canonical_ledger",
-        "pnl_quality": "UNAVAILABLE",
-        "pnl_reporting_policy": policy,
-        "pnl_ledger_revision": snapshot.get("ledgerRevision"),
-        "pnl_calculation_version": snapshot.get("calculationVersion"),
-    }
-    if not events:
-        return result
-    # An account-wide issue must not hide unrelated, fully matched orders.
-    # Keep errors on this execution and its opening execution authoritative,
-    # including an invalid remainder when another portion matched successfully.
-    dependencies = {str(e["id"]) for e in events} | {
-        str(e["entryId"]) for e in events if e.get("entryId")
-    }
-    if any(
-        issue.get("orderId") in (None, '', 'None')
-        or not issue.get("fillId")
-        or not issue.get("instrument")
-        or str(issue.get("orderId")) in order_ids
-        or str(issue.get("fillId")) in dependencies
-        for issue in snapshot["quality"].get("issues", [])
-    ):
-        return result
-    if any(e.get("net") is None for e in events):
-        return result
-    if len({e.get("currency") for e in events}) > 1:
-        return result
-    # Snapshot already applies the active reporting policy's fee allocation.
-    # Strict books entry expense on entry; paper matched-only allocates entry
-    # fees to each matched closing portion. Do not allocate them a second time.
-    net = sum((e["net"] for e in events), Decimal(0))
-    result.update(pnl=float(net), realized_pnl=float(net), pnl_quality="AVAILABLE")
-    return result
+class OrderPnlProjection:
+    """Index one ledger snapshot for repeated per-order projections."""
+
+    def __init__(self, snapshot: Mapping[str, Any]) -> None:
+        self.snapshot = snapshot
+        self.events: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+        for event in snapshot["events"]:
+            self.events[str(event["orderId"])].append(event)
+        issues = snapshot["quality"].get("issues", [])
+        self.global_issue = any(
+            issue.get("orderId") in (None, "", "None")
+            or not issue.get("fillId")
+            or not issue.get("instrument")
+            for issue in issues
+        )
+        self.invalid_orders = {str(issue.get("orderId")) for issue in issues}
+        self.invalid_fills = {str(issue.get("fillId")) for issue in issues}
+
+    def available_events(self, order_ids: set[str]) -> list[Mapping[str, Any]]:
+        events = [event for order_id in order_ids for event in self.events.get(order_id, ())]
+        dependencies = {str(e["id"]) for e in events} | {
+            str(e["entryId"]) for e in events if e.get("entryId")
+        }
+        if (
+            self.global_issue
+            or not order_ids.isdisjoint(self.invalid_orders)
+            or not dependencies.isdisjoint(self.invalid_fills)
+            or any(e.get("net") is None for e in events)
+            or len({e.get("currency") for e in events}) > 1
+        ):
+            return []
+        return events
+
+    def order_amounts(self, order_ids: set[str]) -> dict[str, Any]:
+        events = self.available_events(order_ids)
+        policy = self.snapshot.get("reportingScope", {}).get("policy", "strict")
+        # Paper allocates entry fees at closing time. Strict books the entry expense
+        # on entry. Both policies already include their fees in the event's net.
+        net = float(sum((e["net"] for e in events), Decimal(0))) if events else None
+        return {
+            "pnl": net,
+            "realized_pnl": net,
+            "unrealized_pnl": None,
+            "pnl_estimated": False,
+            "pnl_source": "canonical_ledger",
+            "pnl_quality": "AVAILABLE" if net is not None else "UNAVAILABLE",
+            "pnl_reporting_policy": policy,
+            "pnl_ledger_revision": self.snapshot.get("ledgerRevision"),
+            "pnl_calculation_version": self.snapshot.get("calculationVersion"),
+        }
+
+    def proves_opening(self, order_ids: set[str], filled: Any) -> bool:
+        events = self.available_events(order_ids)
+        return bool(
+            filled and events
+            and all(not event.get("entryId") and event.get("gross") == 0 for event in events)
+            and sum((event["qty"] for event in events), Decimal(0)) == Decimal(str(filled))
+        )
+
+
+def project_order_pnl(snapshot: Mapping[str, Any], order_ids: set[str]) -> dict[str, Any]:
+    """Select this order's events, including its synthetic fill orders."""
+    return OrderPnlProjection(snapshot).order_amounts(order_ids)
 
 
 async def enrich_order_payloads(
     repository: Any,
     records: Sequence[Any],
     payloads: Sequence[dict[str, Any]],
+    *,
+    include_opening_pnl: bool = False,
 ) -> None:
     """One ledger per explicit account/adapter scope, independent of page dates."""
     groups: dict[tuple[str, str], list[tuple[Any, dict[str, Any]]]] = defaultdict(list)
@@ -110,18 +131,13 @@ async def enrich_order_payloads(
     except Exception:
         LOGGER.exception("orders.canonical_pnl_projection_unavailable")
         return
+    children: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for child in source.rows:
+        if child.get("source") == "child_fill":
+            children[str(child.get("adapter_id") or ""), str(child.get("parent_order_id"))].add(str(child["id"]))
     for (adapter, account), items in groups.items():
-        # Events inherit opener metadata; derive actual child relationships
-        # from the same order/fill JOIN, never a separate earlier orders read.
-        children = source.rows
         order_ids_by_record = {
-            str(record.id): {str(record.id)} | {
-                str(child["id"])
-                for child in children
-                if str(child.get("parent_order_id")) == str(record.id)
-                and child.get("source") == "child_fill"
-                and str(child.get("adapter_id") or "") == adapter
-            }
+            str(record.id): {str(record.id)} | children.get((adapter, str(record.id)), set())
             for record, _ in items
         }
         batches: dict[str, list[tuple[Any, dict[str, Any]]]] = defaultdict(list)
@@ -168,10 +184,17 @@ async def enrich_order_payloads(
                     _source=source,
                 )
                 snapshot = ledger.snapshot()
-                projections = [
-                    (payload, project_order_pnl(snapshot, order_ids_by_record[str(record.id)]))
-                    for record, payload in batch
-                ]
+                projection = OrderPnlProjection(snapshot)
+                opening = None
+                if include_opening_pnl and snapshot.get("reportingScope", {}).get("policy") == "paper_matched_only":
+                    opening = OrderPnlProjection({"events": ledger.events, "quality": {"issues": ledger.issues}})
+                projections = []
+                for record, payload in batch:
+                    order_ids = order_ids_by_record[str(record.id)]
+                    amounts = projection.order_amounts(order_ids)
+                    if amounts["pnl"] is None and opening and opening.proves_opening(order_ids, payload.get("filled_quantity")):
+                        amounts.update(pnl=0.0, realized_pnl=0.0, pnl_quality="AVAILABLE")
+                    projections.append((payload, amounts))
                 recovered = {key[-1] for key in getattr(ledger, "recovered_manual_open_orders", ())
                              if key[:2] == (adapter, scope_account)}
                 for payload, projection in projections:

@@ -7,6 +7,7 @@ import pytest
 from pydantic import ValidationError
 
 from src.server.orders_stream import OrdersSnapshotBroadcaster
+from src.orders.order_list_contract import OrderListSubtotal
 
 
 def setup():
@@ -132,3 +133,21 @@ async def test_current_strategy_query_keeps_exact_deployment_scope_on_push():
     assert any(call.args[0].get('deployment_id') == 25 for call in client.list_orders.await_args_list)
     event = hub.send_direct.call_args.args[1]
     assert event['payload']['metadata']['client_query'] == 'strategy-25'
+
+
+@pytest.mark.asyncio
+async def test_sorted_query_stream_keeps_sort_and_subtotal():
+    broadcaster, client, hub = setup()
+    fixture_read = client.list_orders.side_effect
+
+    async def read(params):
+        result = await fixture_read(params)
+        result.subtotal = OrderListSubtotal(pnl=0, commission=-6.10)
+        return result
+
+    client.list_orders.side_effect = read
+    broadcaster.set_client_query('history', {'sort_by': 'pnl', 'sort_direction': 'asc', 'query_id': 'pnl-asc'})
+    await broadcaster.publish_snapshot_to_client('history')
+    params = client.list_orders.call_args.args[0]
+    assert (params['sort_by'], params['sort_direction']) == ('pnl', 'asc')
+    assert hub.send_direct.call_args.args[1]['payload']['subtotal'] == {'pnl': 0, 'commission': -6.10}

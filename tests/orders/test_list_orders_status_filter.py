@@ -12,6 +12,7 @@ from ati_shared_sdk.common.http_security import AuthenticatedUser, get_current_u
 from ati_shared_sdk.common.orders_api import OrderServiceClient
 from src.orders.models import OrderQuery, OrderRecord, OrderStatus
 from src.orders.routes import orders as orders_routes
+from src.server.order_history_client import GatewayOrderServiceClient
 from src.server.routes import orders as proxy_routes
 
 
@@ -147,6 +148,62 @@ def test_gateway_and_real_service_client_accept_uppercase_filter(orders_app, mon
     assert repository.queries[0].symbol == 'QQQ'
     assert repository.queries[0].strategy == 'strategy43'
     assert response.json()["items"][0]["status"] == "Filled"
+
+
+def test_gateway_sorted_orders_total_the_filtered_set_across_pages(orders_app, monkeypatch):
+    downstream, repository = orders_app
+    gateway = FastAPI()
+    gateway.include_router(proxy_routes.router)
+    now = datetime.now(timezone.utc)
+    gateway.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(
+        username="tester", roles=(), issued_at=now, expires_at=now + timedelta(minutes=5)
+    )
+    timestamps = {1: "2026-12-19 01:20:00", 2: "2026-12-19 01:10:00", 4: "2026-12-19 01:20:00"}
+    rows = [
+        OrderRecord(id=i, symbol="MNQ", status=OrderStatus.FILLED if i != 5 else OrderStatus.SUBMITTED,
+                    executed_at=timestamps.get(i), commission=0.61 if i != 5 else 1000)
+        for i in (1, 2, 3, 4, 5)
+    ]
+
+    async def list_for_api(query, *, paginate):
+        assert not paginate
+        assert query.symbol == "MNQ"
+        return rows
+
+    async def enrich(_repository, _records, payloads, *, include_opening_pnl):
+        assert include_opening_pnl
+        values = {1: 0, 2: 4.5, 3: None, 4: -2, 5: 999}
+        for payload in payloads:
+            payload["pnl"] = values[payload["id"]]
+
+    monkeypatch.setattr(repository, "list_for_api", list_for_api, raising=False)
+    monkeypatch.setattr(orders_routes, "enrich_order_payloads", enrich)
+
+    async def scenario():
+        service_client = GatewayOrderServiceClient(
+            "http://orders-test", transport=httpx.ASGITransport(app=downstream), retry_attempts=0
+        )
+        gateway.state.orders_client = service_client
+        try:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=gateway), base_url="http://gateway-test"
+            ) as client:
+                params = {"view": "workspace", "symbol": "MNQ", "status": "Filled", "page_size": 2}
+                cases = [("executed_at", "desc", 1), ("executed_at", "desc", 2),
+                         ("executed_at", "asc", 2), ("pnl", "desc", 1), ("pnl", "asc", 1)]
+                return [await client.get("/orders", params={
+                    **params, "sort_by": field, "sort_direction": direction, "page": page,
+                }) for field, direction, page in cases]
+        finally:
+            await service_client.aclose()
+
+    responses = asyncio.run(scenario())
+    for response, expected in zip(responses, ([4, 1], [2, 3], [1, 3], [2, 1], [4, 1]), strict=True):
+        assert response.status_code == 200, response.text
+        payload = response.json()
+        assert [row["id"] for row in payload["items"]] == expected
+        assert payload["total"] == 4
+        assert payload["subtotal"] == {"pnl": 2.5, "commission": -2.44}
 
 
 @pytest.mark.parametrize('requested,expected', [('Submitted', [2]), ('Filled', [1])])

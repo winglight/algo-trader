@@ -34,6 +34,8 @@ from src.orders.account_identity import (
     ACCOUNT_IDENTITY_READ_TIMEOUT_SECONDS, account_from_summary,
 )
 from src.orders.order_performance import enrich_order_payloads
+from src.orders.order_list_contract import OrderListSortDirection, OrderListSortField
+from src.orders.order_list_query import order_list_subtotal, sort_order_list
 from src.orders.service import (
     BrokerExitCleanupResult,
     BrokerPreflightUnavailable,
@@ -353,6 +355,7 @@ def _record_list_payload(record: OrderRecord) -> dict[str, Any]:
             "parent_order_id",
             "strategy",
             "strategy_name",
+            "deployment_id",
             "rule_id",
             "position_effect",
             "entry_order_links",
@@ -1045,6 +1048,8 @@ async def list_orders(
     exclude_options: bool = Query(False, description="Exclude option records before pagination and counting for Trading System views"),
     include_spec_exit_capability: bool = Query(False, description="Include durable spec exit admission capability"),
     view: Literal["full", "workspace"] = Query("full", description="Filter workspace statuses after the authoritative read projection"),
+    sort_by: OrderListSortField | None = Query(None, description="Sort the projected order list before pagination"),
+    sort_direction: OrderListSortDirection = Query("desc"),
     command_id: str | None = Query(None, description="Filter by command id"),
     symbol: str | None = Query(None, description="Filter by symbol"),
     adapter_id: str | None = Query(None, description="Filter by broker adapter"),
@@ -1134,18 +1139,25 @@ async def list_orders(
         offset=(page - 1) * page_size,
     )
     list_for_api = getattr(repository, "list_for_api", None)
-    if scope == "pnl" or (view == "workspace" and statuses):
+    subtotal = None
+    if sort_by is not None or scope == "pnl" or (view == "workspace" and statuses):
         # Canonical PnL is a ledger projection, not the legacy broker pnl
         # column. Determine membership once before slicing the requested page.
         records = await list_for_api(query, paginate=False)
         payloads = [_record_list_payload(record) for record in records]
-        await enrich_order_payloads(repository, records, payloads)
+        if sort_by is not None:
+            await enrich_order_payloads(repository, records, payloads, include_opening_pnl=True)
+        else:
+            await enrich_order_payloads(repository, records, payloads)
         if scope == "pnl":
             payloads = [payload for payload in payloads if payload.get("pnl") is not None]
         if view == "workspace" and statuses:
             allowed = {item.value for item in statuses}
             payloads = [payload for payload in payloads if payload.get("status") in allowed]
         total = len(payloads)
+        if sort_by is not None:
+            subtotal = order_list_subtotal(payloads)
+            payloads = sort_order_list(payloads, sort_by, sort_direction)
         payloads = payloads[query.offset:query.offset + page_size]
     else:
         records = await list_for_api(query) if callable(list_for_api) else await repository.list(query)
@@ -1161,6 +1173,8 @@ async def list_orders(
     }
     if account_scope is not None:
         response["account_scope"] = account_scope
+    if subtotal is not None:
+        response["subtotal"] = subtotal
     if include_spec_exit_capability:
         response["specExitAdmission"] = await _spec_exit_admission_capability(repository)
     return response

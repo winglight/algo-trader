@@ -23,6 +23,7 @@ from ati_shared_sdk.common.orders_api import (
     OrderServiceUnavailable,
 )
 from src.server.order_views import order_list_view
+from src.orders.order_list_contract import OrderHistoryResponse, OrderListSortDirection, OrderListSortField
 from src.server.trading_views import is_option_record
 from src.server.license import require_runtime_entitlement, require_service_license
 from ati_shared_sdk.common.http_security import AuthenticatedUser, get_current_user
@@ -469,7 +470,7 @@ def _build_order_from_position(
 
 @router.get(
     "",
-    response_model=OrderListResponse,
+    response_model=OrderHistoryResponse,
     response_model_exclude={"items": {"__all__": {"notes"}}},
     response_model_exclude_none=True,
     summary="List orders",
@@ -478,6 +479,8 @@ async def list_orders(
     request: Request,
     view: Literal["full", "workspace"] = Query("full", description="Lightweight visible-list response projection"),
     scope: Literal["all", "active", "pnl"] = Query("all", description="Order panel scope before pagination"),
+    sort_by: OrderListSortField | None = Query(None),
+    sort_direction: OrderListSortDirection = Query("desc"),
     user: AuthenticatedUser = Depends(get_current_user),
     symbol: str | None = Query(None, description="Filter by symbol"),
     decision_trace_id: str
@@ -520,6 +523,8 @@ async def list_orders(
         params["view"] = "workspace"
     if scope != "all":
         params["scope"] = scope
+    if sort_by is not None:
+        params.update(sort_by=sort_by, sort_direction=sort_direction)
     if symbol:
         params["symbol"] = symbol
     if decision_trace_id:

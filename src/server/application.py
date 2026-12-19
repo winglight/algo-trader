@@ -36,7 +36,7 @@ if find_spec("ati_shared_sdk.shared.metrics") is not None:
 from ati_shared_sdk.shared.metrics import ObservabilityMetrics, get_metrics
 
 from .account import AccountServiceClient
-from .orders import OrderServiceClient
+from .order_history_client import GatewayOrderServiceClient as OrderServiceClient
 from .risk import RiskServiceClient
 from .discovery import build_service_url, normalize_service_url
 from .config import (

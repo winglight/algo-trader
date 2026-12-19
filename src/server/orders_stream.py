@@ -21,6 +21,7 @@ from redis.exceptions import (
     TimeoutError as RedisTimeoutError,
 )
 from ati_shared_sdk.common.orders import OrderStatus
+from src.orders.order_list_contract import OrderListSortDirection, OrderListSortField
 
 from .orders import OrderServiceClient, OrderListResponse
 from .websocket import WebSocketHub
@@ -46,6 +47,8 @@ class OrderStreamQuery(BaseModel):
     source: str | None = Field(None, max_length=100)
     strategy: str | None = Field(None, max_length=200)
     deployment_id: int | None = Field(None, ge=1)
+    sort_by: OrderListSortField | None = None
+    sort_direction: OrderListSortDirection | None = None
     include_deleted: bool = False
     query_id: str = Field('', max_length=4096)
 
@@ -379,6 +382,7 @@ class OrdersSnapshotBroadcaster:
             "page": response.page,
             "page_size": response.page_size,
             "has_next": response.has_next,
+            **({"subtotal": response.subtotal.model_dump()} if getattr(response, "subtotal", None) is not None else {}),
             "metadata": metadata,
         }
 
