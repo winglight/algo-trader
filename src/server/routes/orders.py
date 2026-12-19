@@ -541,7 +541,7 @@ async def list_orders(
     if strategy:
         params["strategy"] = strategy
     if order_source:
-        params["order_source"] = order_source
+        params["source"] = order_source
     if rule_id:
         params["rule_id"] = rule_id
     if start:

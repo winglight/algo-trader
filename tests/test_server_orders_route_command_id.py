@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from src.server.middleware import RequestIdMiddleware
-from src.server.orders import OrderRecordPayload
+from src.server.orders import OrderListResponse, OrderRecordPayload
 from src.server.routes import orders as orders_routes
 from src.server.security import AuthenticatedUser, get_current_user
 
@@ -102,6 +103,24 @@ def test_get_order_detail_proxies_single_order() -> None:
     assert response.status_code == 200
     assert capture.requested_order_id == 101
     assert response.json()["order"]["raw_payload"]["metadata"]["detail"] is True
+
+
+def test_list_orders_forwards_source_using_orders_service_query_alias() -> None:
+    app = FastAPI()
+    app.include_router(orders_routes.router)
+    app.dependency_overrides[get_current_user] = _user
+    capture = _CaptureClient()
+    capture.list_orders = AsyncMock(
+        return_value=OrderListResponse(items=[], total=0, page=1, page_size=50, has_next=False)
+    )
+    app.state.orders_client = capture
+
+    response = TestClient(app).get("/orders", params={"source": "copilot", "symbol": "MNQ"})
+
+    assert response.status_code == 200
+    query = capture.list_orders.await_args.args[0]
+    assert query["source"] == "copilot"
+    assert query["symbol"] == "MNQ"
 
 
 def test_order_detail_projection_requires_explicit_raw_read() -> None:

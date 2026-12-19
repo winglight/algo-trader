@@ -11304,6 +11304,7 @@ class StrategySpecService:
                 )
                 if claimed:
                     response = claimed[0]
+        await self._publish_catalog_change(deploymentId=response.deployment_id)
         return response
 
     async def deliver_one_shot_candidate(
