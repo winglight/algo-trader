@@ -1201,7 +1201,12 @@ def create_app(
             # starting it earlier can exhaust peer readiness while this
             # lifespan still prevents the Risk API from serving requests.
             from .spec_replay import run_spec_replay
-            background_tasks.append(asyncio.create_task(run_spec_replay(option_signals,
+            spec_signals = (
+                ChangeSignals(resources.redis_manager,
+                              listen_keys=(f"{settings.service_discovery_registry_key}:changes",))
+                if resources.redis_manager is not None else None
+            )
+            background_tasks.append(asyncio.create_task(run_spec_replay(spec_signals,
                 _reload_spec_runtime_after_start), name="risk-spec-runtime-source-replay"))
             yield
         except asyncio.CancelledError:

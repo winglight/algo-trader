@@ -262,6 +262,7 @@ def create_app(
         app.state.redis_publisher = None
         app.state.strategy_spec_service = None
         app.state.strategy_spec_repository = None
+        app.state.readiness_signals = None
         app.state.strategy_spec_runtime_evaluation_service = None
         app.state.combination_refresh_service = None
         app.state.screener_execution = None
@@ -343,10 +344,12 @@ def create_app(
                     )
                     app.state.redis_manager = redis_manager
         deployment_changes = None
+        report_changes = None
         if redis_manager is not None and repository is not None:
             from ati_shared_sdk.common.change_signals import ChangeSignals
             deployment_changes = ChangeSignals(redis_manager)
             repository.signals = deployment_changes
+            app.state.readiness_signals = deployment_changes
         if redis_manager is not None and settings.service_registry_enabled:
             registrar = ServiceRegistrar(
                 redis_manager,
@@ -634,9 +637,13 @@ def create_app(
                     app.state.strategy_spec_service.publish_report_update,
                     combo_id, kind)
 
+            if redis_manager is not None:
+                report_changes = ChangeSignals(
+                    redis_manager, listen_keys=(f"{settings.service_discovery_registry_key}:changes",)
+                )
             report_refresh = CombinationRefreshService(
                 repository, screeners_client=app.state.screeners_client, engine=engine,
-                on_updated=publish_combination_update,
+                on_updated=publish_combination_update, signals=report_changes,
             )
             from .combination_instruments import ReplayInstrumentReferences
             report_refresh.instrument_references = ReplayInstrumentReferences(broker_capability_client)
@@ -769,6 +776,8 @@ def create_app(
         report_refresh = getattr(app.state, "combination_refresh_service", None)
         if report_refresh is not None:
             await report_refresh.stop()
+        if report_changes is not None:
+            await report_changes.close()
         warm_task = getattr(app.state, "strategy_spec_package_cache_warm_task", None)
         if isinstance(warm_task, asyncio.Task):
             if not warm_task.done():

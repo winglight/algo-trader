@@ -128,13 +128,24 @@ def _cloud_base_url_from_request(request: Request) -> str | None:
     return None
 
 
+def _announce_runtime_ready(request: Request) -> None:
+    signals = getattr(request.app.state, "readiness_signals", None)
+    if signals is not None:
+        # The first HTTP probe arrives after lifespan startup. Registry
+        # registration may already have woken Risk before this API could serve.
+        signals.notify("service.ready", "strategy-spec")
+        request.app.state.readiness_signals = None
+
+
 @router.get("/healthz")
-async def healthz() -> dict[str, str]:
+async def healthz(request: Request) -> dict[str, str]:
+    _announce_runtime_ready(request)
     return {"status": "ok"}
 
 
 @router.get("/readyz")
-async def readyz() -> dict[str, str]:
+async def readyz(request: Request) -> dict[str, str]:
+    _announce_runtime_ready(request)
     return {"status": "ready"}
 
 

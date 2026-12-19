@@ -1827,7 +1827,10 @@ def create_app(
 
     async def _service_status_cache_worker() -> None:
         from .service_status_events import run_service_status_events
-        await run_service_status_events(resources.redis_manager,_refresh_service_status_cache)
+        await run_service_status_events(
+            resources.redis_manager, _refresh_service_status_cache,
+            registry_key=settings.service_discovery_registry_key,
+        )
 
     service_controller = resources.service_controller or ServiceController(
         service_registry,
