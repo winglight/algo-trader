@@ -80,7 +80,7 @@ def test_recovery_cannot_erase_an_entry_cooldown():
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "old_error", ["startup_history_cache_status_unavailable:", "order_runtime_rejected",
-                  "strategy_spec_runtime_reload_failed (status=503)"]
+                  "strategy_spec_runtime_reload_failed (status=503)", "Risk service is not ready"]
 )
 @pytest.mark.parametrize("closed", [True, False])
 async def test_bootstrap_queues_the_shared_runtime_instead_of_computing_in_parallel(old_error, closed):
@@ -123,7 +123,7 @@ async def test_bootstrap_queues_the_shared_runtime_instead_of_computing_in_paral
         service._signal_deployment_for_bar_wakeup.assert_awaited_once_with(7)
     service._run_deployment_once.assert_not_awaited()
 
-    if old_error.startswith(("startup_history_cache_", "strategy_spec_runtime_reload_failed")):
+    if old_error.startswith(("startup_history_cache_", "strategy_spec_runtime_reload_failed", "Risk service is not ready")):
         service.repository.update_deployment_runtime.assert_awaited_once()
         assert (
             "lastRuntimeRecoverableError"
@@ -149,6 +149,7 @@ async def test_startup_risk_callback_retries_only_the_same_running_revision(monk
     current = dict(original)
     service = StrategySpecService(repository=SimpleNamespace(get_deployment=AsyncMock(return_value=current)))
     transient = RiskServiceResponseError(503, "strategy_spec_runtime_reload_failed")
+    service._register_risk_spec_runtime = AsyncMock()
     callback = AsyncMock(side_effect=[transient, None])
     if scenario == "failed":
         callback.side_effect = transient
@@ -174,10 +175,46 @@ async def test_startup_risk_callback_retries_only_the_same_running_revision(monk
     else:
         assert await service._reload_startup_risk_snapshot(original, object()) is (scenario == "ready")
         assert callback.await_count == (2 if scenario == "ready" else 1)
+    service._register_risk_spec_runtime.assert_awaited_once()
 
 
-def test_only_a_later_startup_admission_retires_a_persisted_risk_callback_failure():
-    error = {"message": "strategy_spec_runtime_reload_failed (status=503)",
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["recover", "changed", "ambiguous", "rejected", "exhausted"])
+async def test_startup_retries_only_before_risk_request_was_sent(monkeypatch, scenario):
+    from ati_shared_sdk.common.risk_api import RiskServiceResponseError, RiskServiceUnavailable
+    from src.strategy_spec_service.service import StrategySpecService
+
+    original = dict(deployment_id=43, version_id=1, deployment_version=2, run_id="a", status="running")
+    row = dict(original)
+    service = StrategySpecService(repository=SimpleNamespace(get_deployment=AsyncMock(return_value=row)))
+    not_ready = RiskServiceUnavailable("Risk service is not ready")
+    failures = {
+        "ambiguous": RiskServiceUnavailable("Risk service request failed"),
+        "rejected": RiskServiceResponseError(503, "strategy_spec_runtime_reload_failed"),
+        "exhausted": not_ready,
+    }
+    register = service._register_risk_spec_runtime = AsyncMock(side_effect=failures.get(scenario, [not_ready, None]))
+    reload = service._notify_risk_spec_runtime_reload = AsyncMock(side_effect=[not_ready, None])
+
+    async def backoff(_delay):
+        if scenario == "changed":
+            row["run_id"] = "b"
+
+    monkeypatch.setattr(asyncio, "sleep", backoff)
+    if scenario in failures:
+        with pytest.raises(type(failures[scenario])):
+            await service._reload_startup_risk_snapshot(original, object())
+        assert register.await_count == (5 if scenario == "exhausted" else 1)
+        reload.assert_not_awaited()
+    else:
+        assert await service._reload_startup_risk_snapshot(original, object()) is (scenario == "recover")
+        assert register.await_count == (2 if scenario == "recover" else 1)
+        assert reload.await_count == (2 if scenario == "recover" else 0)
+
+
+@pytest.mark.parametrize("message", ["strategy_spec_runtime_reload_failed (status=503)", "Risk service is not ready"])
+def test_only_a_later_startup_admission_retires_a_persisted_risk_callback_failure(message):
+    error = {"message": message,
              "recordedAt": "2026-12-19T13:14:38Z"}
     failed = {"lastRuntimeRecoverableError": error}
     later = {"startupHistoryReadyAt": "2026-12-19T13:23:17Z"}
