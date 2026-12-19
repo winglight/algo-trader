@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 
 from scripts.env.generate_screeners_env import generate_screeners_env
+from src.screeners.recommendations import CREATE_RECOMMENDATIONS_SQL
 from src.screeners.repository import SCREENERS_SCHEMA_TABLES
 from src.screeners.settings import load_screeners_settings
 
@@ -14,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 def test_screeners_schema_declares_every_required_table_once() -> None:
     schema = (ROOT / "data" / "algo_trader.sql").read_text(encoding="utf-8")
     declared = re.findall(
-        r"CREATE TABLE IF NOT EXISTS (screeners_[a-z0-9_]+)\s*\(", schema
+        r"CREATE TABLE IF NOT EXISTS (screeners_[a-z0-9_]+)\s*\(", schema + CREATE_RECOMMENDATIONS_SQL
     )
     assert set(declared) == SCREENERS_SCHEMA_TABLES
     assert len(declared) == len(SCREENERS_SCHEMA_TABLES)
