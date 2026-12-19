@@ -1,5 +1,6 @@
 """Real scan route/client and report SQL jobs: missing inputs never become zero."""
 import asyncio
+from datetime import timedelta
 from decimal import Decimal
 import json
 import logging
@@ -14,6 +15,7 @@ from fastapi import FastAPI
 from ati_shared_sdk.common.request_id_middleware import RequestIdMiddleware
 from ati_shared_sdk.common.screeners_api import ScreenersServiceClient
 from ati_shared_sdk.common.screener_report_replay import ARCHIVE_VERSION, ReportScanPlan
+from src.screeners.recommendations import RecommendationObservation
 from src.screeners.repository import ScreenersRepository
 from src.screeners.routes.report_scans import router
 from src.screeners.service import ScreenersService
@@ -61,15 +63,19 @@ async def route_consumer(*, selected=False):
             id INTEGER PRIMARY KEY, definition_id INTEGER, revision INTEGER, definition_json TEXT,
             compiled_plan_json TEXT, definition_hash TEXT, compiled_plan_hash TEXT
         );
-        CREATE TABLE screeners_runs (run_id TEXT, definition_id INTEGER, revision_id INTEGER, mode TEXT, session_date TEXT);
+        CREATE TABLE screeners_runs (id INTEGER PRIMARY KEY, run_id TEXT, definition_id INTEGER, revision_id INTEGER, mode TEXT, session_date TEXT);
+        CREATE TABLE screeners_recommendation_events (
+            id INTEGER PRIMARY KEY, session_run_id INTEGER, observation_key TEXT UNIQUE,
+            symbol_key TEXT, status TEXT, input_json TEXT, output_json TEXT, created_at TEXT
+        );
         CREATE TABLE screeners_run_stages (id INTEGER, run_id TEXT, stage_key TEXT);
         CREATE TABLE screeners_stage_symbol_results (
             id INTEGER PRIMARY KEY, stage_id INTEGER, symbol_key TEXT, status TEXT,
-            input_json TEXT, output_json TEXT, created_at TEXT
+            input_json TEXT, output_json TEXT, created_at TEXT, reason_code TEXT, error_json TEXT
         );
         INSERT INTO screeners_run_stages VALUES (1, 'run', 'RESULTS');
     """)
-    store.connection.execute("INSERT INTO screeners_runs VALUES ('run', 1, 1, 'SESSION', ?)", (DAY.isoformat(),))
+    store.connection.execute("INSERT INTO screeners_runs VALUES (1, 'run', 1, 1, 'SESSION', ?)", (DAY.isoformat(),))
     store.connection.execute(
         "INSERT INTO screeners_definitions VALUES (1, ?, 'Source', 'ACTIVE', 1, 'test', ?, ?, 1, NULL)",
         (row["screener_id"], SESSION.session_open.isoformat(), SESSION.session_open.isoformat()),
@@ -140,6 +146,48 @@ async def test_real_archive_route_continuation_uses_frozen_input_and_single_resu
                    for _, query, _ in requests)
         assert len({request_id for _, _, request_id in requests}) == len(requests)
         assert all(re.fullmatch(r"[a-f0-9]{32}", request_id) for _, _, request_id in requests)
+    finally:
+        store.connection.close()
+        db.conn.close()
+
+
+@pytest.mark.asyncio
+async def test_recommendations_alone_supply_a_complete_report_and_retry_safely():
+    coordinator, row, store, _ = await route_consumer(selected=False)
+    db = database()
+    try:
+        legacy = store.connection
+        legacy.executescript("""
+            DELETE FROM screeners_stage_symbol_results;
+            DELETE FROM screeners_report_scan_revisions;
+            DELETE FROM screeners_report_scan_days;
+        """)
+        repository = ScreenersRepository(store.session)
+        lifecycle = ("WATCHING", "WATCHING", "COMPLETE_EMPTY", "WATCHING")
+        for occurrence, status in enumerate(lifecycle):
+            cycle_at = SESSION.session_open + timedelta(minutes=5 * occurrence)
+            store.recorded_at = cycle_at + timedelta(seconds=1)
+            visible = status == "WATCHING"
+            observation = RecommendationObservation(
+                "conid:1" if visible else "", status,
+                {"cycleId": f"cycle-{occurrence}", "cycleAt": cycle_at.isoformat(), "rank": 1,
+                 "summaryVisible": visible},
+                {"symbol": "TEST", "contract": {"conId": 1, "secType": "STK"}} if visible else {},
+            )
+            await repository.append_recommendations("run", [observation])
+            await repository.append_recommendations("run", [observation])
+        assert legacy.execute("SELECT COUNT(*) FROM screeners_recommendation_events").fetchone()[0] == 4
+        assert legacy.execute("SELECT COUNT(*) FROM screeners_stage_symbol_results").fetchone()[0] == 0
+        coordinator.jobs = db.repo
+        del coordinator._archived_dates
+        assert await coordinator._archived_dates(row) == [DAY]
+        await coordinator.request_initial_history(
+            "c", DAY, DAY, expected_revision=1, request_id="new-recommendation-history-001",
+        )
+        await coordinator.run_claimed(await db.repo.claim())
+        await coordinator.run_claimed(await db.repo.claim())
+        assert db.one("report_combination_days")["trade_count"] == 1
+        assert coordinator.engine.runs == 1
     finally:
         store.connection.close()
         db.conn.close()

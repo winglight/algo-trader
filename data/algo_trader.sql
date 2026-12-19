@@ -3201,6 +3201,21 @@ CREATE TABLE IF NOT EXISTS option_local_research_outbox (
 );
 -- ATI_OPTIONS_V9_LOCAL_IMPORTS_END
 
+CREATE TABLE IF NOT EXISTS screeners_recommendation_events (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    session_run_id BIGINT UNSIGNED NOT NULL,
+    observation_key CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    symbol_key VARCHAR(255) NOT NULL,
+    status VARCHAR(64) NOT NULL,
+    input_json JSON NOT NULL,
+    output_json JSON NOT NULL,
+    created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    UNIQUE KEY uq_screener_recommendation_observation (observation_key),
+    KEY ix_screener_recommendation_run (session_run_id, id),
+    CONSTRAINT fk_screener_recommendation_run FOREIGN KEY (session_run_id)
+        REFERENCES screeners_runs(id) ON DELETE RESTRICT ON UPDATE CASCADE
+) ENGINE=InnoDB;
+
 -- Append-only report evidence, independent of mutable candidates and trace retention.
 -- This file provisions schema only. No historical rows or empty scans are backfilled.
 CREATE TABLE IF NOT EXISTS screeners_report_scan_days (

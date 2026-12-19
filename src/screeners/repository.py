@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
 from datetime import date, datetime, timedelta, timezone
 from functools import wraps
 import hashlib
@@ -14,6 +15,7 @@ from ati_shared_sdk.database import BaseRepository
 
 from .report_archive_repository import ReportScanArchiveRepositoryMixin
 from .report_archive_schema import REPORT_ARCHIVE_SCHEMA_CHECK_SQL, ReportArchiveSchemaUnavailable
+from .recommendations import CREATE_RECOMMENDATIONS_SQL, RECOMMENDATION_ROWS_SQL, RecommendationObservation
 from .catalog import CatalogDocument
 from .compiler import CompiledScreenerPlan, ScreenerDefinition
 
@@ -38,6 +40,7 @@ SCREENERS_SCHEMA_TABLES = frozenset(
         "screeners_stage_symbol_results",
         "screeners_report_scan_days",
         "screeners_report_scan_revisions",
+        "screeners_recommendation_events",
     }
 )
 
@@ -54,7 +57,39 @@ def retention_source(method):
 
 
 class ScreenersRepository(ReportScanArchiveRepositoryMixin, BaseRepository):
-    """Queries only the schema provisioned by ``data/algo_trader.sql``."""
+    """Queries the local Screener schema."""
+
+    async def ensure_recommendation_schema(self) -> None:
+        await self.execute(CREATE_RECOMMENDATIONS_SQL)
+
+    async def append_recommendations(self, run_id: str, observations: Sequence[RecommendationObservation]) -> None:
+        """Commit each shortlist update as one transaction."""
+        if not observations:
+            return
+        columns = "SELECT ? AS observation_key, ? AS symbol_key, ? AS status, ? AS input_json, ? AS output_json"
+        batch = " UNION ALL ".join([columns] + ["SELECT ?, ?, ?, ?, ?"] * (len(observations) - 1))
+        params = [
+            value for observation in observations for value in (
+                observation.observation_key, observation.symbol_key, observation.status,
+                _canonical_json(observation.input_payload), _canonical_json(observation.output_payload),
+            )
+        ]
+        async with self.session_factory() as session:
+            await session.execute(
+                f"""
+                INSERT INTO screeners_recommendation_events
+                    (session_run_id, observation_key, symbol_key, status, input_json, output_json, created_at)
+                SELECT run.id, batch.observation_key, batch.symbol_key, batch.status,
+                       batch.input_json, batch.output_json, UTC_TIMESTAMP(6)
+                FROM screeners_runs run CROSS JOIN ({batch}) batch
+                WHERE run.run_id=? AND run.mode='SESSION'
+                ON DUPLICATE KEY UPDATE observation_key=VALUES(observation_key)
+                """,
+                (*params, run_id),
+            )
+            signals = getattr(self, "report_signals", None)
+            if signals is not None:
+                session.after_commit(lambda: signals.notify("screeners.report.archive", "*"))
 
     @property
     def retention_changes(self):
@@ -1479,59 +1514,6 @@ class ScreenersRepository(ReportScanArchiveRepositoryMixin, BaseRepository):
             (status, _canonical_json(counts), now, now, run_id),
         )
 
-    @retention_source
-    async def upsert_runtime_candidate(
-        self,
-        screener_id: str,
-        *,
-        run_id: str,
-        symbol_key: str,
-        symbol: str,
-        lifecycle: str,
-        fields: dict[str, Any],
-        discovery: dict[str, Any],
-        last_seen_at: datetime,
-        expires_at: datetime | None,
-    ) -> None:
-        await self.execute(
-            """
-            INSERT INTO screeners_candidates
-                (definition_id, run_id, symbol_key, symbol_label, lifecycle,
-                 fields_json, discovery_json, last_seen_at, expires_at)
-            SELECT definition.id, ?, ?, ?, ?, ?, ?, ?, ?
-            FROM screeners_definitions definition
-            WHERE definition.screener_id = ? AND definition.deleted_at IS NULL
-            ON DUPLICATE KEY UPDATE
-                run_id = VALUES(run_id), symbol_label = VALUES(symbol_label),
-                lifecycle = VALUES(lifecycle), fields_json = VALUES(fields_json),
-                discovery_json = VALUES(discovery_json),
-                last_seen_at = VALUES(last_seen_at), expires_at = VALUES(expires_at)
-            """,
-            (
-                run_id,
-                symbol_key,
-                symbol,
-                lifecycle,
-                _canonical_json(fields),
-                _canonical_json(discovery),
-                _utc_sql(last_seen_at),
-                _utc_sql(expires_at) if expires_at else None,
-                screener_id,
-            ),
-        )
-
-    async def delete_runtime_candidate(self, screener_id: str, *, symbol_key: str) -> None:
-        await self.execute(
-            """
-            DELETE candidate
-            FROM screeners_candidates candidate
-            INNER JOIN screeners_definitions definition
-                ON definition.id = candidate.definition_id
-            WHERE definition.screener_id = ? AND candidate.symbol_key = ?
-            """,
-            (screener_id, symbol_key),
-        )
-
     async def create_screener_event(
         self,
         screener_id: str,
@@ -1715,91 +1697,6 @@ class ScreenersRepository(ReportScanArchiveRepositoryMixin, BaseRepository):
         )
         return [_runtime_recovery_payload(row) for row in rows]
 
-    @retention_source
-    async def append_runtime_trace(
-        self,
-        run_id: str,
-        *,
-        stage_key: str,
-        logical_order: int,
-        symbol_key: str,
-        status: str,
-        input_payload: dict[str, Any],
-        output_payload: dict[str, Any],
-        reason_code: str | None = None,
-        error_payload: dict[str, Any] | None = None,
-        occurred_at: datetime,
-    ) -> None:
-        if not stage_key or logical_order < 1 or not symbol_key:
-            raise ValueError("screener_runtime_trace_invalid")
-        timestamp = _utc_sql(occurred_at)
-        async with self.session_factory() as session:
-            await session.execute(
-                """
-                INSERT INTO screeners_run_stages
-                    (run_id, stage_key, logical_order, status, input_count,
-                     output_count, input_json, output_json, error_json,
-                     duration_ms, started_at, finished_at)
-                VALUES (?, ?, ?, 'RUNNING', 0, 0, JSON_OBJECT(), JSON_OBJECT(),
-                        NULL, NULL, ?, NULL)
-                ON DUPLICATE KEY UPDATE logical_order = VALUES(logical_order)
-                """,
-                (run_id, stage_key, logical_order, timestamp),
-            )
-            stage_result = await session.execute(
-                """
-                SELECT id FROM screeners_run_stages
-                WHERE run_id = ? AND stage_key = ?
-                """,
-                (run_id, stage_key),
-            )
-            stage = stage_result.mappings().first()
-            if stage is None:
-                raise RuntimeError("screener_runtime_trace_stage_unavailable")
-            await session.execute(
-                """
-                INSERT INTO screeners_stage_symbol_results
-                    (stage_id, symbol_key, status, input_json, output_json,
-                     reason_code, error_json, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    int(stage["id"]),
-                    symbol_key,
-                    status,
-                    _canonical_json(input_payload),
-                    _canonical_json(output_payload),
-                    reason_code,
-                    _canonical_json(error_payload) if error_payload else None,
-                    timestamp,
-                ),
-            )
-            await session.execute(
-                """
-                UPDATE screeners_run_stages
-                SET input_count = input_count + 1,
-                    output_count = output_count + ?,
-                    status = CASE WHEN ? = 'ERROR' THEN 'DEGRADED' ELSE status END,
-                    output_json = ?, error_json = ?, finished_at = ?
-                WHERE id = ?
-                """,
-                (
-                    1 if status in {"PASS", "WATCHING", "EVENT"} else 0,
-                    status,
-                    _canonical_json(output_payload),
-                    _canonical_json(error_payload) if error_payload else None,
-                    timestamp,
-                    int(stage["id"]),
-                ),
-            )
-            # Candidate history is a report input even when the optional
-            # whole-scan archive is unavailable. Wake its consumers only after
-            # these RESULTS rows commit; notification failures must not turn a
-            # successful append into a retry of the same trace.
-            signals = getattr(self, "report_signals", None)
-            if stage_key == "RESULTS" and signals is not None:
-                session.after_commit(lambda: signals.notify("screeners.report.archive", "*"))
-
     async def runtime_candidates(
         self,
         screener_id: str,
@@ -1823,9 +1720,11 @@ class ScreenersRepository(ReportScanArchiveRepositoryMixin, BaseRepository):
         )
         selected_date = session_date
         if selected_date is None:
+            source_sql = RECOMMENDATION_ROWS_SQL.format(date_filter="run.session_date IS NOT NULL")
             latest_lifecycle_clause = (
-                " AND result.status IN ('PENDING_FIELDS', 'PENDING', 'PARTIAL_DATA', 'WATCHING', 'ERROR')"
-                " AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(result.input_json, '$.summaryVisible')), 'true') = 'true'"
+                " AND ((result.status IN ('PENDING_FIELDS', 'PENDING', 'PARTIAL_DATA', 'WATCHING', 'ERROR')"
+                " AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(result.input_json, '$.summaryVisible')), 'true') = 'true')"
+                " OR result.recommendation_source=1 AND result.status='COMPLETE_EMPTY')"
                 if candidate_projection
                 else " AND result.status = ?"
                 if lifecycle
@@ -1833,16 +1732,11 @@ class ScreenersRepository(ReportScanArchiveRepositoryMixin, BaseRepository):
             )
             latest = await self.fetch_one(
                 f"""
-                SELECT MAX(run.session_date) AS session_date
-                FROM screeners_stage_symbol_results result
-                INNER JOIN screeners_run_stages stage ON stage.id = result.stage_id
-                INNER JOIN screeners_runs run ON run.run_id = stage.run_id
-                INNER JOIN screeners_definitions definition ON definition.id = run.definition_id
-                WHERE definition.screener_id = ? AND run.mode = 'SESSION'
-                  AND stage.stage_key = 'RESULTS'
+                SELECT MAX(result.session_date) AS session_date FROM ({source_sql}) result
+                WHERE 1=1
                   {latest_lifecycle_clause}
                 """,  # noqa: S608 - clause is selected from fixed strings above.
-                (screener_id, *((lifecycle,) if lifecycle and not candidate_projection else ())),
+                (screener_id, screener_id, *((lifecycle,) if lifecycle and not candidate_projection else ())),
             )
             raw_date = latest.get("session_date") if latest else None
             selected_date = (
@@ -1862,8 +1756,9 @@ class ScreenersRepository(ReportScanArchiveRepositoryMixin, BaseRepository):
                 "sessionDate": None,
             }
         selected_date_value = selected_date.isoformat()
-        scoped_results_sql = """
-            SELECT result.id, stage.run_id, result.stage_id, result.symbol_key,
+        source_sql = RECOMMENDATION_ROWS_SQL.format(date_filter="run.session_date=?")
+        scoped_results_sql = f"""
+            SELECT result.id, result.run_id, result.symbol_key,
                    result.status, result.input_json, result.output_json,
                    result.reason_code, result.error_json, result.created_at,
                    JSON_UNQUOTE(JSON_EXTRACT(result.input_json, '$.cycleId')) AS cycle_id,
@@ -1875,17 +1770,13 @@ class ScreenersRepository(ReportScanArchiveRepositoryMixin, BaseRepository):
                        'true'
                    ) AS summary_visible,
                    ROW_NUMBER() OVER (
-                       PARTITION BY result.stage_id, result.symbol_key,
+                       PARTITION BY result.run_id, result.symbol_key,
                            JSON_UNQUOTE(JSON_EXTRACT(result.input_json, '$.cycleId'))
-                       ORDER BY result.id DESC
+                       ORDER BY result.recommendation_source DESC, result.id DESC
                    ) AS result_recency
-            FROM screeners_stage_symbol_results result
-            INNER JOIN screeners_run_stages stage ON stage.id = result.stage_id
-            INNER JOIN screeners_runs run ON run.run_id = stage.run_id
-            INNER JOIN screeners_definitions definition ON definition.id = run.definition_id
-            WHERE definition.screener_id = ? AND run.mode = 'SESSION'
-              AND stage.stage_key = 'RESULTS' AND run.session_date = ?
+            FROM ({source_sql}) result
         """
+        source_params = (screener_id, selected_date_value, screener_id, selected_date_value)
         cycles = await self.fetch_all(
             f"""
             WITH scoped_results AS ({scoped_results_sql})
@@ -1895,7 +1786,7 @@ class ScreenersRepository(ReportScanArchiveRepositoryMixin, BaseRepository):
             GROUP BY result.cycle_id
             ORDER BY cycle_at DESC
             """,  # noqa: S608 - fixed query fragment defined above.
-            (screener_id, selected_date_value),
+            source_params,
         )
         available_cycles = [row for row in cycles if row.get("cycle_id")]
         selected_index: int | None = None
@@ -1937,13 +1828,12 @@ class ScreenersRepository(ReportScanArchiveRepositoryMixin, BaseRepository):
             WITH scoped_results AS ({scoped_results_sql})
             SELECT COUNT(*) AS total
             FROM scoped_results result
-            WHERE result.result_recency = 1
+            WHERE result.result_recency = 1 AND result.symbol_key<>''
               {cycle_clause}
               {lifecycle_clause}
             """,  # noqa: S608 - clauses are selected from fixed strings above.
             (
-                screener_id,
-                selected_date_value,
+                *source_params,
                 *((selected_cycle_id,) if selected_cycle_id else ()),
                 *((lifecycle,) if lifecycle and not candidate_projection else ()),
             ),
@@ -1957,7 +1847,7 @@ class ScreenersRepository(ReportScanArchiveRepositoryMixin, BaseRepository):
                    result.error_json, result.created_at,
                    COUNT(*) OVER (PARTITION BY result.symbol_key) AS duplicate_count
             FROM scoped_results result
-            WHERE result.result_recency = 1
+            WHERE result.result_recency = 1 AND result.symbol_key<>''
               {cycle_clause}
               {lifecycle_clause}
             ORDER BY result.cycle_at DESC, result.cycle_rank,
@@ -1965,8 +1855,7 @@ class ScreenersRepository(ReportScanArchiveRepositoryMixin, BaseRepository):
             LIMIT ? OFFSET ?
             """,  # noqa: S608 - clauses are selected from fixed strings above.
             (
-                screener_id,
-                selected_date_value,
+                *source_params,
                 *((selected_cycle_id,) if selected_cycle_id else ()),
                 *((lifecycle,) if lifecycle and not candidate_projection else ()),
                 limit,
@@ -2010,31 +1899,16 @@ class ScreenersRepository(ReportScanArchiveRepositoryMixin, BaseRepository):
         start_date: date,
         end_date: date,
     ) -> dict[str, Any]:
+        params = (screener_id, start_date.isoformat(), end_date.isoformat())
+        date_query = RECOMMENDATION_ROWS_SQL.format(date_filter="run.session_date>=? AND run.session_date<?")
         rows = await self.fetch_all(
-            """
-            SELECT DISTINCT run.session_date
-            FROM screeners_stage_symbol_results result
-            INNER JOIN screeners_run_stages stage ON stage.id = result.stage_id
-            INNER JOIN screeners_runs run ON run.run_id = stage.run_id
-            INNER JOIN screeners_definitions definition ON definition.id = run.definition_id
-            WHERE definition.screener_id = ? AND run.mode = 'SESSION'
-              AND stage.stage_key = 'RESULTS'
-              AND run.session_date >= ? AND run.session_date < ?
-            ORDER BY run.session_date
-            """,
-            (screener_id, start_date.isoformat(), end_date.isoformat()),
+            f"SELECT DISTINCT session_date FROM ({date_query}) result WHERE symbol_key<>'' ORDER BY session_date",
+            (*params, *params),
         )
+        latest_query = RECOMMENDATION_ROWS_SQL.format(date_filter="run.session_date IS NOT NULL")
         latest = await self.fetch_one(
-            """
-            SELECT MAX(run.session_date) AS session_date
-            FROM screeners_stage_symbol_results result
-            INNER JOIN screeners_run_stages stage ON stage.id = result.stage_id
-            INNER JOIN screeners_runs run ON run.run_id = stage.run_id
-            INNER JOIN screeners_definitions definition ON definition.id = run.definition_id
-            WHERE definition.screener_id = ? AND run.mode = 'SESSION'
-              AND stage.stage_key = 'RESULTS'
-            """,
-            (screener_id,),
+            f"SELECT MAX(session_date) AS session_date FROM ({latest_query}) result WHERE symbol_key<>''",
+            (screener_id, screener_id),
         )
         return {
             "dates": [

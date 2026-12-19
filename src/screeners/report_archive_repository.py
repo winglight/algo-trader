@@ -12,6 +12,7 @@ from .report_archive import (
     ReportScanPlan, archive_response, canonical_json, scan_event_hash,
     scan_from_payload, scan_to_payload, validate_scan_plan,
 )
+from .recommendations import RECOMMENDATION_ROWS_SQL
 
 
 def _document(value: Any) -> dict[str, Any]:
@@ -52,11 +53,13 @@ class ReportScanArchiveRepositoryMixin:
                 JOIN screeners_definitions definition ON definition.id=run.definition_id
                 JOIN screeners_definition_revisions revision ON revision.id=run.revision_id
                 WHERE definition.screener_id=? {revision_filter} AND run.mode='SESSION'
-                    AND run.session_date>? AND EXISTS (
+                    AND run.session_date>? AND (EXISTS (
                         SELECT 1 FROM screeners_run_stages stage
                         JOIN screeners_stage_symbol_results result ON result.stage_id=stage.id
                         WHERE stage.run_id=run.run_id AND stage.stage_key='RESULTS'
-                    )
+                    ) OR EXISTS (
+                        SELECT 1 FROM screeners_recommendation_events event WHERE event.session_run_id=run.id
+                    ))
                 UNION
                 SELECT day.session_date FROM screeners_report_scan_days day
                 WHERE day.screener_id=? AND day.definition_hash=? AND day.session_date>?
@@ -89,17 +92,18 @@ class ReportScanArchiveRepositoryMixin:
         # Keep every status revision so no later enrichment leaks into earlier checks.
         compatible = await self._report_compatible_revisions(screener_id, definition_hash)
         placeholders = ",".join("?" for _ in compatible)
+        observations_sql = RECOMMENDATION_ROWS_SQL.format(date_filter="run.session_date=?")
+        observation_params = (screener_id, session_date, screener_id, session_date)
         rows = await self.fetch_all(f"""
             SELECT result.id,result.symbol_key,result.status,result.input_json,result.output_json,result.created_at,
+                   result.recommendation_source,
                    revision.id AS source_revision_id,revision.definition_hash AS source_definition_hash
-            FROM screeners_stage_symbol_results result
-            JOIN screeners_run_stages stage ON stage.id=result.stage_id AND stage.stage_key='RESULTS'
-            JOIN screeners_runs run ON run.run_id=stage.run_id
-            JOIN screeners_definitions definition ON definition.id=run.definition_id
+            FROM ({observations_sql}) result
+            JOIN screeners_runs run ON run.run_id=result.run_id
             JOIN screeners_definition_revisions revision ON revision.id=run.revision_id
-            WHERE definition.screener_id=? AND revision.definition_hash IN ({placeholders}) AND run.mode='SESSION'
-                AND run.session_date=? ORDER BY result.created_at,result.id
-        """, (screener_id, *compatible, session_date))
+            WHERE revision.definition_hash IN ({placeholders})
+            ORDER BY result.created_at,result.recommendation_source,result.id
+        """, (*observation_params, *compatible))
         if not rows:
             # The independent whole-scan archive can outlive the runtime trace.
             # Serve the original, exact-definition scans with their own coverage
@@ -115,18 +119,15 @@ class ReportScanArchiveRepositoryMixin:
                     return archive
             # Distinguish a changed definition from genuinely missing history.
             # Never substitute another revision's membership into frozen PnL.
-            other = await self.fetch_all("""
-                SELECT result.id FROM screeners_stage_symbol_results result
-                JOIN screeners_run_stages stage ON stage.id=result.stage_id AND stage.stage_key='RESULTS'
-                JOIN screeners_runs run ON run.run_id=stage.run_id
-                JOIN screeners_definitions definition ON definition.id=run.definition_id
-                WHERE definition.screener_id=? AND run.mode='SESSION' AND run.session_date=? LIMIT 1
-            """, (screener_id, session_date))
+            other = await self.fetch_all(
+                f"SELECT id FROM ({observations_sql}) result LIMIT 1", observation_params)
             if other:
                 raise ValueError("screener_report_definition_changed")
             raise ValueError("screener_report_scan_plan_missing")
         events = []
         for row in rows:
+            if row["recommendation_source"] and row["status"] == "REPORT_WRITE_GAP":
+                raise ScanEvidenceError("SCAN_COVERAGE_GAP")
             inp, out = _document(row["input_json"]), _document(row["output_json"])
             if not inp.get("cycleId") or not inp.get("cycleAt"):
                 continue
@@ -145,6 +146,8 @@ class ReportScanArchiveRepositoryMixin:
             if row["source_definition_hash"] != definition_hash:
                 event["sourceRevisionId"] = row["source_revision_id"]
                 event["sourceDefinitionHash"] = row["source_definition_hash"]
+            if row["recommendation_source"]:
+                event["source"] = "recommendation"
             event["contentHash"] = payload_hash(event)
             events.append(event)
         # Instrument terms already captured in primary candidate events are

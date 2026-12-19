@@ -1,13 +1,13 @@
 """Primary candidate commits wake report consumers independently of scan archives."""
 
 import asyncio
-from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
 from ati_shared_sdk.database.engine import AsyncSession
+from src.screeners.recommendations import RecommendationObservation
 from src.screeners.repository import ScreenersRepository
 
 
@@ -54,17 +54,13 @@ def repository(driver, *, signals=True):
     return repo, session
 
 
-async def append(repo, *, stage_key="RESULTS"):
-    await repo.append_runtime_trace(
-        "session-run",
-        stage_key=stage_key,
-        logical_order=3,
-        symbol_key="conid:1",
-        status="WATCHING",
-        input_payload={"cycleId": "cycle-1", "cycleAt": "2026-10-16T20:06:00Z", "rank": 1},
-        output_payload={"symbol": "TEST", "fields": {}},
-        occurred_at=datetime(2026, 10, 16, 20, 6, tzinfo=timezone.utc),
-    )
+async def append(repo):
+    await repo.append_recommendations("session-run", [
+        RecommendationObservation(
+            "conid:1", "WATCHING", {"cycleId": "cycle-1", "rank": 1}, {"symbol": "TEST"}),
+        RecommendationObservation(
+            "conid:2", "WATCHING", {"cycleId": "cycle-1", "rank": 2}, {"symbol": "OTHER"}),
+    ])
 
 
 @pytest.mark.asyncio
@@ -76,8 +72,8 @@ async def test_results_notify_once_only_after_primary_candidate_commit():
     task = asyncio.create_task(append(repo))
     try:
         await asyncio.wait_for(driver.commit_entered.wait(), 1)
-        assert len(driver.statements) == 4
-        assert any("INSERT INTO screeners_stage_symbol_results" in sql for sql, _ in driver.statements)
+        assert len(driver.statements) == 1
+        assert any("INSERT INTO screeners_recommendation_events" in sql for sql, _ in driver.statements)
         assert not driver.committed
         repo.report_signals.notify.assert_not_called()
         driver.release_commit.set()
@@ -93,9 +89,8 @@ async def test_results_notify_once_only_after_primary_candidate_commit():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("statement", [1, 2, 3, 4])
-async def test_results_sql_failure_rolls_back_without_notification(statement):
-    driver = Driver(fail_statement=statement)
+async def test_results_sql_failure_rolls_back_without_notification():
+    driver = Driver(fail_statement=1)
     repo, session = repository(driver)
     with pytest.raises(RuntimeError, match="SQL write failed"):
         await append(repo)
@@ -110,20 +105,10 @@ async def test_results_commit_failure_discards_registered_notification():
     repo, session = repository(driver)
     with pytest.raises(RuntimeError, match="SQL commit failed"):
         await append(repo)
-    assert len(driver.statements) == 4
+    assert len(driver.statements) == 1
     assert driver.rolled_back and not driver.committed and driver.closed
     repo.report_signals.notify.assert_not_called()
     assert not session._commit_callbacks
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("stage_key", ["DISCOVERY", "FIELDS", "FILTERS", "DETECT"])
-async def test_non_results_trace_does_not_wake_reports(stage_key):
-    driver = Driver()
-    repo, _ = repository(driver)
-    await append(repo, stage_key=stage_key)
-    assert driver.committed and len(driver.statements) == 4
-    repo.report_signals.notify.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -133,15 +118,15 @@ async def test_notification_failure_does_not_fail_or_repeat_committed_trace(capl
     repo.report_signals.notify.side_effect = RuntimeError("change publisher unavailable")
     await append(repo)
     assert driver.committed and not driver.rolled_back and driver.closed
-    assert len(driver.statements) == 4
+    assert len(driver.statements) == 1
     repo.report_signals.notify.assert_called_once_with("screeners.report.archive", "*")
     assert not session._commit_callbacks
     assert "Committed transaction notification failed" in caplog.text
 
 
 @pytest.mark.asyncio
-async def test_trace_without_report_publisher_keeps_existing_write_behavior():
+async def test_recommendations_commit_without_report_publisher():
     driver = Driver()
     repo, _ = repository(driver, signals=False)
     await append(repo)
-    assert driver.committed and not driver.rolled_back and len(driver.statements) == 4
+    assert driver.committed and not driver.rolled_back and len(driver.statements) == 1

@@ -15,7 +15,7 @@ from algo_trader_broker_sdk.dto import (
     ScreenerSymbolRow,
 )
 from src.screeners.compiler import CompiledScreenerPlan, ScreenerDefinition
-from src.screeners.runtime_coordinator import RuntimeCoordinator, _ranked_unique_rows
+from src.screeners.runtime_coordinator import RuntimeCoordinator, _Worker, _ranked_unique_rows
 from src.screeners.settings import ScreenersSettings
 
 from .test_compiler import _definition
@@ -167,7 +167,6 @@ class MemoryRuntimeRepository:
         self.enabled = False
         self.summary: dict[str, Any] = {}
         self.transitions: list[str] = []
-        self.candidates: dict[str, dict[str, Any]] = {}
         self.traces: list[dict[str, Any]] = []
         self.events: list[dict[str, Any]] = []
         self.event_created = asyncio.Event()
@@ -219,14 +218,11 @@ class MemoryRuntimeRepository:
     async def finish_session_run(self, run_id: str, *, status: str, counts: dict[str, Any]) -> None:
         self.finished_runs.append(f"{run_id}:{status}")
 
-    async def upsert_runtime_candidate(self, _screener_id: str, **kwargs: Any) -> None:
-        self.candidates[kwargs["symbol_key"]] = dict(kwargs)
-
-    async def delete_runtime_candidate(self, _screener_id: str, *, symbol_key: str) -> None:
-        self.candidates.pop(symbol_key, None)
-
-    async def append_runtime_trace(self, _run_id: str, **kwargs: Any) -> None:
-        self.traces.append(dict(kwargs))
+    async def append_recommendations(self, _run_id: str, observations) -> None:
+        self.traces.extend({
+            "stage_key": "RESULTS", "symbol_key": row.symbol_key, "status": row.status,
+            "input_payload": row.input_payload, "output_payload": row.output_payload,
+        } for row in observations)
 
     async def create_screener_event(self, _screener_id: str, **kwargs: Any) -> bool:
         if any(item["event_id"] == kwargs["event_id"] for item in self.events):
@@ -237,6 +233,17 @@ class MemoryRuntimeRepository:
 
     async def recoverable_runtimes(self) -> list[dict[str, Any]]:
         return list(self.recovery_records)
+
+
+@pytest.fixture(autouse=True)
+def observe_transient_diagnostics(monkeypatch):
+    publish = _Worker._trace
+
+    async def capture(worker, stage_key, **details):
+        worker.repository.traces.append({"stage_key": stage_key, **details})
+        await publish(worker, stage_key, **details)
+
+    monkeypatch.setattr(_Worker, "_trace", capture)
 
 
 class MemoryRedis:
@@ -515,8 +522,8 @@ async def test_runtime_runs_full_pipeline_emits_hod_and_closes_streams() -> None
 
     assert repository.state == "RUNNING"
     assert repository.events[0]["event_type"] == "NEW_HIGH_OF_DAY"
-    assert repository.candidates["conid:101"]["lifecycle"] == "WATCHING"
-    assert repository.candidates["conid:101"]["fields"]["sector"] == "Technology"
+    assert coordinator._workers[definition.id].membership.candidates["conid:101"].result_status == "WATCHING"
+    assert coordinator._workers[definition.id].membership.candidates["conid:101"].fields["sector"] == "Technology"
     assert broker.contract_details_requests == 1
     assert broker.snapshot_requests == [{
         "conId": 101,
@@ -526,7 +533,7 @@ async def test_runtime_runs_full_pipeline_emits_hod_and_closes_streams() -> None
         "primaryExchange": "NASDAQ",
         "currency": "USD",
     }]
-    assert repository.events[0]["payload"]["fields"]["subIndustry"] == "Software"
+    assert "fields" not in repository.events[0]["payload"]
     assert len(broker.discovery_requests) == 1
     assert broker.discovery_requests[0].source_key == "TOP_PERC_GAIN"
     assert broker.discovery_requests[0].parameters == {
@@ -537,8 +544,6 @@ async def test_runtime_runs_full_pipeline_emits_hod_and_closes_streams() -> None
         "DISCOVERY",
         "RESULTS",
         "FIELDS",
-        "FILTERS",
-        "DETECT",
         "EVENT",
     }
     discovery_trace = next(
@@ -558,7 +563,8 @@ async def test_runtime_runs_full_pipeline_emits_hod_and_closes_streams() -> None
     )
     assert result_trace["input_payload"]["rank"] == 1
     assert result_trace["output_payload"]["symbol"] == "TEST"
-    assert result_trace["output_payload"]["fields"]["price"] == 10.0
+    assert set(result_trace["output_payload"]["fields"]) <= {"reportInstrumentSpec"}
+    assert coordinator._workers[definition.id].membership.candidates["conid:101"].fields["subIndustry"] == "Software"
     assert any(channel.endswith(":events") for channel, _message in redis.events)
 
     paused = await coordinator.pause(definition.id)
@@ -594,7 +600,7 @@ async def test_supplemental_snapshot_failure_keeps_candidate_streaming() -> None
         await asyncio.sleep(0.01)
 
     assert repository.state == "RUNNING"
-    assert repository.candidates["conid:101"]["lifecycle"] == "WATCHING"
+    assert coordinator._workers[definition.id].membership.candidates["conid:101"].result_status == "WATCHING"
     result = next(trace for trace in reversed(repository.traces) if trace["stage_key"] == "RESULTS")
     assert result["status"] == "WATCHING"
     fields_trace = next(trace for trace in repository.traces if trace["stage_key"] == "FIELDS")
@@ -619,7 +625,7 @@ async def test_candidate_field_stream_retries_three_times_then_stays_partial() -
 
     await coordinator.start(definition=definition, plan=_plan(definition))
     for _attempt in range(200):
-        if repository.candidates.get("conid:101", {}).get("lifecycle") == "PARTIAL_DATA":
+        if repository.summary.get("lastCycleResult", {}).get("symbols", [{}])[0].get("status") == "PARTIAL_DATA":
             break
         await asyncio.sleep(0.01)
 
@@ -627,7 +633,7 @@ async def test_candidate_field_stream_retries_three_times_then_stays_partial() -
     assert len(watch_traces) == 3
     assert [trace["input_payload"]["attempt"] for trace in watch_traces] == [1, 2, 3]
     assert watch_traces[-1]["reason_code"] == "screener_runtime_field_retry_exhausted"
-    assert repository.candidates["conid:101"]["lifecycle"] == "PARTIAL_DATA"
+    assert coordinator._workers[definition.id].membership.candidates["conid:101"].result_status == "PARTIAL_DATA"
     assert repository.summary["lastCycleResult"]["symbols"][0]["status"] == "PARTIAL_DATA"
     assert not any(trace["status"] == "ERROR" for trace in watch_traces)
     await coordinator.stop(definition.id)
@@ -650,11 +656,11 @@ async def test_news_failure_preserves_candidate_quote_and_history_fields() -> No
 
     await coordinator.start(definition=definition, plan=_plan(definition))
     for _attempt in range(100):
-        if repository.candidates.get("conid:101", {}).get("lifecycle") == "WATCHING":
+        if repository.summary.get("lastCycleResult", {}).get("symbols", [{}])[0].get("status") == "WATCHING":
             break
         await asyncio.sleep(0.01)
 
-    fields = repository.candidates["conid:101"]["fields"]
+    fields = coordinator._workers[definition.id].membership.candidates["conid:101"].fields
     assert fields["price"] is not None
     assert fields["bid"] is not None
     assert fields["ask"] is not None
@@ -726,14 +732,14 @@ async def test_runtime_requires_actual_snapshot_change_for_next_cycle() -> None:
         and trace["status"] == "WATCHING"
     )
     assert first_result["output_payload"]["fields"] is not latest_results[-1]["output_payload"]["fields"]
-    assert first_result["output_payload"]["fields"]["price"] is not None
-    assert latest_results[-1]["output_payload"]["fields"]["price"] is not None
+    assert "price" not in first_result["output_payload"]["fields"]
+    assert "price" not in latest_results[-1]["output_payload"]["fields"]
     await coordinator.stop(definition.id)
     await coordinator.close()
 
 
 @pytest.mark.asyncio
-async def test_runtime_persists_full_cycle_but_summarizes_configured_top_n() -> None:
+async def test_runtime_persists_only_the_configured_shortlist() -> None:
     repository = MemoryRuntimeRepository()
     broker = FullSnapshotRuntimeBroker()
     definition = ScreenerDefinition.model_validate(_definition())
@@ -748,14 +754,14 @@ async def test_runtime_persists_full_cycle_but_summarizes_configured_top_n() -> 
     await coordinator.start(definition=definition, plan=_plan(definition))
     for _attempt in range(100):
         cycle_results = [trace for trace in repository.traces if trace["stage_key"] == "RESULTS"]
-        if len(cycle_results) >= 5:
+        if len({row["symbol_key"] for row in cycle_results}) >= definition.runtime.resultLimit:
             break
         await asyncio.sleep(0.01)
 
     first_cycle = {}
     for result in cycle_results:
         first_cycle.setdefault(result["symbol_key"], result)
-    assert len(first_cycle) == 5
+    assert len(first_cycle) == definition.runtime.resultLimit
     assert (
         sum(bool(result["input_payload"]["summaryVisible"]) for result in first_cycle.values())
         == definition.runtime.resultLimit
@@ -794,7 +800,7 @@ async def test_runtime_limits_primary_rows_then_applies_secondary_sort_after_fie
 
     await coordinator.start(definition=definition, plan=_plan(definition))
     for _attempt in range(200):
-        if repository.summary.get("lastCycleResult", {}).get("status") == "SUCCESS":
+        if (coordinator.latest_cycle(definition.id) or {}).get("status") == "SUCCESS":
             break
         await asyncio.sleep(0.01)
 
@@ -815,12 +821,12 @@ async def test_runtime_limits_primary_rows_then_applies_secondary_sort_after_fie
         "TEST3",
         "TEST1",
     ]
-    assert [item["input_payload"]["primaryRank"] for item in ordered] == [2, 3, 1]
-    assert repository.summary["lastCycleResult"]["secondarySort"] == {
+    assert [item["primaryRank"] for item in coordinator.latest_cycle(definition.id)["symbols"]] == [2, 3, 1]
+    assert coordinator.latest_cycle(definition.id)["secondarySort"] == {
         "fieldKey": "volume",
         "direction": "DESC",
     }
-    assert len(repository.candidates) == 3
+    assert len(coordinator._workers[definition.id].membership.candidates) == 3
     await coordinator.stop(definition.id)
     await coordinator.close()
 
@@ -859,12 +865,9 @@ async def test_session_close_finalizes_secondary_sort_when_enrichment_is_incompl
     cycle_results = [trace for trace in repository.traces if trace["stage_key"] == "RESULTS"]
     latest_by_symbol = {item["symbol_key"]: item for item in cycle_results}
     assert len(latest_by_symbol) == 3
-    assert {item["status"] for item in latest_by_symbol.values()} == {"PARTIAL_DATA"}
-    assert all(
-        item["error_payload"]["code"]
-        == "screener_session_closed_before_enrichment_completed"
-        for item in latest_by_symbol.values()
-    )
+    assert {item["status"] for item in latest_by_symbol.values()} == {"PENDING_FIELDS"}
+    assert len(cycle_results) == 3
+    assert all("error_payload" not in item for item in latest_by_symbol.values())
     await coordinator.close()
 
 

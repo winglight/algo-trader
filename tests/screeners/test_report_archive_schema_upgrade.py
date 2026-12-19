@@ -165,6 +165,8 @@ docker() {
             assert sql(REPORT_ARCHIVE_SCHEMA_CHECK_SQL) == ""
             assert (await client.get(url, params=params)).json() == archived
             assert sql("SELECT screener_id,name,adapter_binding_json,created_by FROM screeners_definitions;") == before
+            await repository.ensure_recommendation_schema()
+            await repository.ensure_recommendation_schema()
             assert await repository.ping() is True
             started = perf_counter()
             for _ in range(10):

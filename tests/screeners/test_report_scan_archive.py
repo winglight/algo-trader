@@ -11,7 +11,6 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
-from algo_trader_broker_sdk.dto import ScreenerSnapshot, ScreenerSymbolRow
 from ati_shared_sdk.common.screener_report_replay import ScanEvidenceError, ScanRow, archive_scan_revision
 from src.screeners.compiler import ScreenerDefinition
 from src.screeners.report_archive import (
@@ -20,10 +19,9 @@ from src.screeners.report_archive import (
 )
 from src.screeners.repository import ScreenersRepository
 from src.screeners.routes.report_scans import router
-from src.screeners.runtime_coordinator import RuntimeCoordinator, _DiscoveryMessage
 from src.screeners.service import ScreenersService
 from .test_compiler import _definition
-from .test_runtime_coordinator import FakeRuntimeBroker, MemoryRuntimeRepository, _plan, _settings
+from .test_runtime_coordinator import _settings
 
 UTC = timezone.utc
 DAY = date(2026, 8, 11)
@@ -65,6 +63,8 @@ class SqliteArchiveStore:
     def __init__(self):
         self.connection = sqlite3.connect(":memory:")
         self.connection.row_factory = sqlite3.Row
+        self.recorded_at = START
+        self.connection.create_function("recommendation_now", 0, lambda: self.recorded_at.isoformat())
         self.lock = asyncio.Lock()
         self.statements = []
         self.fail_scan_insert = False
@@ -108,6 +108,9 @@ class SqliteArchiveStore:
                 if store.fail_scan_insert and "INSERT INTO screeners_report_scan_revisions" in sql:
                     raise RuntimeError("offline injected insert failure")
                 query = sql.replace("INSERT IGNORE", "INSERT OR IGNORE").replace("FOR UPDATE", "")
+                query = query.replace("UTC_TIMESTAMP(6)", "recommendation_now()")
+                query = query.replace("ON DUPLICATE KEY UPDATE observation_key=VALUES(observation_key)",
+                                      "ON CONFLICT(observation_key) DO NOTHING")
                 parameters = tuple(value.isoformat() if isinstance(value, (date, datetime)) else value
                                    for value in parameters)
                 result = store.connection.execute(query, parameters)
@@ -262,142 +265,6 @@ async def test_http_returns_frozen_evidence_missing_is_404_and_corruption_is_409
         assert (await client.get(url, params=query)).status_code == 409
 
 
-class RuntimeArchiveRepository(MemoryRuntimeRepository, ScreenersRepository):
-    def __init__(self, store):
-        MemoryRuntimeRepository.__init__(self)
-        ScreenersRepository.__init__(self, store.session)
-
-
-class AdvancingClock:
-    def __init__(self, now):
-        self.now = now
-
-    def __call__(self):
-        self.now += timedelta(microseconds=1)
-        return self.now
-
-
-async def wait_for(predicate):
-    for _ in range(200):
-        value = await predicate()
-        if value:
-            return value
-        await asyncio.sleep(0.01)
-    pytest.fail("offline runtime condition did not complete")
-
-
-@pytest.mark.asyncio
-async def test_real_runtime_archives_enrichment_without_periodically_replaying_stale_cache():
-    store = SqliteArchiveStore()
-    repo = RuntimeArchiveRepository(store)
-    gate = asyncio.Event()
-
-    class DelayedBroker(FakeRuntimeBroker):
-        async def market_snapshot(self, *args, **kwargs):
-            await gate.wait()
-            return await super().market_snapshot(*args, **kwargs)
-
-    broker = DelayedBroker()
-    definition = ScreenerDefinition.model_validate(_definition())
-    definition.detector = None
-    physical = _plan(definition)
-    physical.definitionHash = payload_hash(definition.model_dump(mode="json"))
-    clock = AdvancingClock(datetime(2026, 8, 11, 14, 0, 2, tzinfo=UTC))
-    coordinator = RuntimeCoordinator(settings=_settings(), repository=repo, broker_runner=broker,
-                                     redis=None, clock=clock)
-
-    async def archive():
-        try:
-            return (await repo.report_scan_archive(definition.id, definition_hash=physical.definitionHash,
-                                                   session_date=DAY))["scans"]
-        except ValueError:
-            return []
-
-    async def pending():
-        return next((item for item in await archive() if item["status"] == "PARTIAL"), None)
-
-    async def complete():
-        return next((item for item in await archive() if item["status"] == "COMPLETE"), None)
-
-    async def stale():
-        return next((item for item in await archive() if item["reason"] == "SCAN_SOURCE_STALE"), None)
-
-    await coordinator.start(definition=definition, plan=physical)
-    try:
-        original = await wait_for(pending)
-        assert original["expectedRowCount"] == 1
-        assert original["rows"][0]["eligible"] is None
-        clock.now += timedelta(seconds=20)
-        gate.set()
-        enriched = await wait_for(complete)
-        assert enriched["logicalScanId"] == original["logicalScanId"]
-        assert enriched["revision"] > original["revision"]
-        assert enriched["availableAt"] > original["availableAt"]
-        assert enriched["observedAt"] == original["observedAt"]
-        assert enriched["sourceObservedAt"] == "2026-08-11T14:00:00+00:00"
-        assert enriched["sourceValidUntil"] == "2026-08-11T14:05:00+00:00"
-        assert (await archive())[0] == original
-        before_idle = await archive()
-        clock.now += timedelta(minutes=10)
-        await asyncio.sleep(.05)
-        assert await archive() == before_idle
-        assert broker.discovery_calls == {"TOP_PERC_GAIN": 1}
-        assert repo.state == "RUNNING"
-        all_scans = await archive()
-        assert all(item["scheduledAt"].endswith("00:00") for item in all_scans)
-    finally:
-        await coordinator.stop(definition.id)
-        await coordinator.close()
-        store.connection.close()
-
-
-@pytest.mark.asyncio
-async def test_runtime_empty_replace_and_discovery_error_are_explicit_and_no_broker_work_added():
-    store = SqliteArchiveStore()
-    repo = RuntimeArchiveRepository(store)
-
-    class EmptyBroker(FakeRuntimeBroker):
-        async def stream_discovery(self, request):
-            self.discovery_calls[request.source_key] = 1
-            async def stream():
-                yield ScreenerSnapshot(source_key=request.source_key, rows=(),
-                    received_at=datetime(2026, 8, 11, 14, tzinfo=UTC))
-                await asyncio.Event().wait()
-            return stream()
-
-    broker = EmptyBroker()
-    definition = ScreenerDefinition.model_validate(_definition())
-    physical = _plan(definition)
-    physical.definitionHash = payload_hash(definition.model_dump(mode="json"))
-    clock = AdvancingClock(datetime(2026, 8, 11, 14, 0, 2, tzinfo=UTC))
-    coordinator = RuntimeCoordinator(settings=_settings(), repository=repo, broker_runner=broker,
-                                     redis=None, clock=clock)
-    async def first_scan():
-        try:
-            result = await repo.report_scan_archive(definition.id, definition_hash=physical.definitionHash,
-                                                     session_date=DAY)
-            return result["scans"]
-        except ValueError:
-            return []
-    await coordinator.start(definition=definition, plan=physical)
-    try:
-        result = await wait_for(first_scan)
-        assert result[0]["status"] == "COMPLETE_EMPTY"
-        assert result[0]["expectedRowCount"] == 0
-        assert broker.snapshot_requests == []
-        await coordinator._workers[definition.id]._handle_discovery_message(
-            _DiscoveryMessage(kind="error", source_id="gainers", error=RuntimeError("offline failure")))
-        result = await first_scan()
-        assert result[-1]["status"] == "FAILED"
-        assert result[-1]["reason"] == "SCAN_DISCOVERY_FAILED"
-        assert result[0]["status"] == "COMPLETE_EMPTY"
-        assert result[-1]["logicalScanId"] == result[0]["logicalScanId"]
-    finally:
-        await coordinator.stop(definition.id)
-        await coordinator.close()
-        store.connection.close()
-
-
 @pytest.mark.asyncio
 async def test_late_old_cycle_cannot_supersede_new_membership_in_same_slot(archive_repo):
     repo, _store = archive_repo
@@ -414,120 +281,6 @@ async def test_late_old_cycle_cannot_supersede_new_membership_in_same_slot(archi
     response = await repo.report_scan_archive(plan.screener_id, definition_hash=plan.definition_hash,
                                                session_date=DAY)
     assert scan_from_payload(response["scans"][-1]) == newer
-
-
-@pytest.mark.asyncio
-async def test_runtime_secondary_sort_archives_unique_full_ranks_beyond_visible_limit():
-    from .test_runtime_coordinator import SecondarySortRuntimeBroker
-    store = SqliteArchiveStore()
-    repo = RuntimeArchiveRepository(store)
-    payload = _definition()
-    payload["discoverySources"][0]["maxRows"] = 3
-    payload["fields"] = [{"key": "price"}, {"key": "volume"}]
-    payload["customFields"] = []
-    payload["detector"] = None
-    payload["filters"] = [{"fieldKey": "volume", "operator": "LTE", "value": 500}]
-    payload["secondarySort"] = {"fieldKey": "volume", "direction": "DESC"}
-    payload["runtime"]["resultLimit"] = 1
-    definition = ScreenerDefinition.model_validate(payload)
-    physical = _plan(definition)
-    physical.definitionHash = payload_hash(definition.model_dump(mode="json"))
-    coordinator = RuntimeCoordinator(settings=_settings(), repository=repo,
-                                     broker_runner=SecondarySortRuntimeBroker(), redis=None,
-                                     clock=AdvancingClock(datetime(2026, 8, 11, 14, 0, 2, tzinfo=UTC)))
-    async def completed():
-        try:
-            result = await repo.report_scan_archive(definition.id, definition_hash=physical.definitionHash,
-                                                     session_date=DAY)
-            return next((item for item in result["scans"] if item["status"] == "COMPLETE"), None)
-        except ValueError:
-            return None
-    await coordinator.start(definition=definition, plan=physical)
-    try:
-        result = await wait_for(completed)
-        assert result["expectedRowCount"] == 3
-        assert [item["symbol"] for item in result["rows"]] == ["TEST2", "TEST3", "TEST1"]
-        assert [item["rank"] for item in result["rows"]] == [1, 2, 3]
-        assert [item["eligible"] for item in result["rows"]] == [False, True, True]
-        assert len(coordinator._workers[definition.id].last_cycle_result["symbols"]) == 1
-        assert coordinator._workers[definition.id].report_archive_error_count == 0
-    finally:
-        await coordinator.stop(definition.id)
-        await coordinator.close()
-        store.connection.close()
-
-
-@pytest.mark.asyncio
-async def test_runtime_restart_same_slot_preserves_plan_membership_and_revision_history():
-    store = SqliteArchiveStore()
-    repo = RuntimeArchiveRepository(store)
-    definition = ScreenerDefinition.model_validate(_definition())
-    physical = _plan(definition)
-    physical.definitionHash = payload_hash(definition.model_dump(mode="json"))
-    clock = AdvancingClock(datetime(2026, 8, 11, 14, 0, 2, tzinfo=UTC))
-
-    class EmptyBroker(FakeRuntimeBroker):
-        async def stream_discovery(self, request):
-            async def stream():
-                yield ScreenerSnapshot(source_key=request.source_key, rows=(),
-                    received_at=datetime(2026, 8, 11, 14, tzinfo=UTC))
-                await asyncio.Event().wait()
-            return stream()
-
-    async def archive():
-        try:
-            return await repo.report_scan_archive(definition.id, definition_hash=physical.definitionHash,
-                                                   session_date=DAY)
-        except ValueError:
-            return {}
-    previous = None
-    for index in range(2):
-        coordinator = RuntimeCoordinator(settings=_settings(), repository=repo, broker_runner=EmptyBroker(),
-                                         redis=None, clock=clock)
-        async def wait_new():
-            result = await archive()
-            return result if len(result.get("scans", [])) == index+1 else None
-        await coordinator.start(definition=definition, plan=physical)
-        try:
-            current = await wait_for(wait_new)
-            if previous is not None:
-                assert current["plan"] == previous["plan"]
-                assert current["scans"][0] == previous["scans"][0]
-                assert current["scans"][-1]["revision"] == 2
-                assert len({item["logicalScanId"] for item in current["scans"]}) == 1
-                assert current["coverage"]["archivedSlots"] == 1
-            previous = current
-        finally:
-            await coordinator.stop(definition.id)
-            await coordinator.close()
-        clock.now += timedelta(seconds=10)
-    store.connection.close()
-
-
-@pytest.mark.asyncio
-async def test_archive_database_failure_does_not_disable_live_runtime():
-    store = SqliteArchiveStore()
-    repo = RuntimeArchiveRepository(store)
-    store.fail_scan_insert = True
-    definition = ScreenerDefinition.model_validate(_definition())
-    physical = _plan(definition)
-    physical.definitionHash = payload_hash(definition.model_dump(mode="json"))
-    coordinator = RuntimeCoordinator(settings=_settings(), repository=repo, broker_runner=FakeRuntimeBroker(),
-                                     redis=None, clock=AdvancingClock(datetime(2026, 8, 11, 14, 0, 2, tzinfo=UTC)))
-    await coordinator.start(definition=definition, plan=physical)
-    try:
-        await asyncio.wait_for(repo.event_created.wait(), timeout=2)
-        assert repo.state == "RUNNING"
-        assert repo.candidates["conid:101"]["lifecycle"] == "WATCHING"
-        assert coordinator._workers[definition.id].report_archive_error_count > 0
-        result = await repo.report_scan_archive(definition.id, definition_hash=physical.definitionHash,
-                                                 session_date=DAY)
-        assert result["scans"] == []
-        assert result["coverage"]["archivedSlots"] == 0
-    finally:
-        await coordinator.stop(definition.id)
-        await coordinator.close()
-        store.connection.close()
 
 
 def test_missing_secondary_value_cannot_be_a_complete_scan_and_late_values_rerank():
@@ -549,51 +302,6 @@ def test_missing_secondary_value_cannot_be_a_complete_scan_and_late_values_reran
     cycle.update(symbol_key="one", status="WATCHING", fields={"volume": 30})
     assert [item.symbol for item in cycle.seal(START+timedelta(seconds=2)).rows] == ["ONE", "TWO"]
     assert [item.symbol for item in completed.rows] == ["TWO", "ONE"]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("source_kind", ["naive", "future"])
-async def test_unreliable_provider_clock_is_partial_or_a_gap_never_complete(source_kind):
-    store = SqliteArchiveStore()
-    repo = RuntimeArchiveRepository(store)
-    source_time = datetime(2026, 8, 11, 14)
-    if source_kind == "future":
-        source_time = source_time.replace(tzinfo=UTC) + timedelta(minutes=1)
-
-    class UnreliableClockBroker(FakeRuntimeBroker):
-        async def stream_discovery(self, request):
-            async def stream():
-                yield ScreenerSnapshot(source_key=request.source_key, rows=(), received_at=source_time)
-                await asyncio.Event().wait()
-            return stream()
-
-    definition = ScreenerDefinition.model_validate(_definition())
-    physical = _plan(definition)
-    physical.definitionHash = payload_hash(definition.model_dump(mode="json"))
-    coordinator = RuntimeCoordinator(settings=_settings(), repository=repo,
-        broker_runner=UnreliableClockBroker(), redis=None,
-        clock=AdvancingClock(datetime(2026, 8, 11, 14, 0, 2, tzinfo=UTC)))
-    async def handled():
-        worker = coordinator._workers.get(definition.id)
-        return worker if worker and worker.last_cycle_result is not None else None
-    await coordinator.start(definition=definition, plan=physical)
-    try:
-        worker = await wait_for(handled)
-        result = await repo.report_scan_archive(definition.id, definition_hash=physical.definitionHash,
-                                                 session_date=DAY)
-        assert not any(item["status"] in {"COMPLETE", "COMPLETE_EMPTY"} for item in result["scans"])
-        if source_kind == "naive":
-            assert result["scans"][0]["reason"] == "SCAN_SOURCE_TIMESTAMP_UNPROVEN"
-            assert result["scans"][0]["sourceValidUntil"] is None
-        else:
-            assert result["scans"] == []
-            assert result["coverage"]["archivedSlots"] == 0
-            assert worker.report_archive_error_count > 0
-        assert repo.state == "RUNNING"
-    finally:
-        await coordinator.stop(definition.id)
-        await coordinator.close()
-        store.connection.close()
 
 
 @pytest.mark.parametrize("native", [False, True])
@@ -633,55 +341,6 @@ def test_instrument_spec_never_uses_unmatched_conid_or_guesses_futures_multiplie
     assert matched["primaryExchange"] is None
     conflicting = {**detail, "minTick": 0.5}
     assert report_instrument_spec([detail, conflicting], contract={"conId": 102}, observed_at=START) is None
-
-
-@pytest.mark.asyncio
-async def test_existing_enrichment_request_supplies_archive_spec_without_changing_live_contract_or_fields():
-    store = SqliteArchiveStore()
-    repo = RuntimeArchiveRepository(store)
-    class InstrumentBroker(FakeRuntimeBroker):
-        async def contract_details(self, contract):
-            self.contract_details_requests += 1
-            return [
-                {"contract": {"conId": 999, "symbol": "WRONG", "secType": "STK"}, "minTick": 0.01},
-                {"contract": {"conId": 101, "symbol": "TEST", "secType": "STK", "currency": "USD",
-                              "primaryExchange": "NASDAQ"}, "minTick": 0.005,
-                 "industry": "Technology", "category": "Computers", "subcategory": "Software"},
-            ]
-    broker = InstrumentBroker()
-    definition = ScreenerDefinition.model_validate(_definition())
-    definition.detector = None
-    physical = _plan(definition)
-    physical.definitionHash = payload_hash(definition.model_dump(mode="json"))
-    coordinator = RuntimeCoordinator(settings=_settings(), repository=repo, broker_runner=broker,
-        redis=None, clock=AdvancingClock(datetime(2026, 8, 11, 14, 0, 2, tzinfo=UTC)))
-    async def completed():
-        try:
-            result = await repo.report_scan_archive(definition.id, definition_hash=physical.definitionHash,
-                                                     session_date=DAY)
-            return next((item for item in result["scans"] if item["status"] == "COMPLETE"), None)
-        except ValueError:
-            return None
-    await coordinator.start(definition=definition, plan=physical)
-    try:
-        result = await wait_for(completed)
-        instrument = result["rows"][0]["fields"]["reportInstrumentSpec"]
-        assert instrument["instrumentId"] == "conid:101"
-        assert instrument["tickSize"] == 0.005
-        assert instrument["pointValue"] == 1
-        assert instrument["source"] == "broker-contract-details"
-        assert instrument["observedAt"] <= result["availableAt"]
-        candidate = coordinator._workers[definition.id].membership.candidates["conid:101"]
-        assert "reportInstrumentSpec" not in candidate.fields
-        assert "tickSize" not in candidate.contract
-        assert candidate.fields["sector"] == "Technology"
-        assert broker.contract_details_requests == 1
-        assert broker.discovery_calls == {"TOP_PERC_GAIN": 1}
-        assert result["rows"][0]["contract"] == candidate.contract
-    finally:
-        await coordinator.stop(definition.id)
-        await coordinator.close()
-        store.connection.close()
 
 @pytest.mark.asyncio
 async def test_discovery_paginates_exact_frozen_definition_without_claiming_completeness(archive_repo):

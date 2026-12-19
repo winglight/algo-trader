@@ -12,6 +12,7 @@ from ati_shared_sdk.database.engine import create_async_engine
 from ati_shared_sdk.database.settings import DatabaseSettings
 from src.screeners.capabilities import project_screener_capability
 from src.screeners.presets import SmallCapHodPresetRequest, build_small_cap_hod_preset
+from src.screeners.recommendations import RecommendationObservation
 from src.screeners.repository import ScreenersRepository
 
 
@@ -87,37 +88,14 @@ async def test_phase5_runtime_state_candidate_and_event_persistence() -> None:
         )
         run_id = str(run["run_id"])
         now = datetime.now(timezone.utc)
-        await repository.upsert_runtime_candidate(
-            screener_id,
-            run_id=run_id,
-            symbol_key="conid:1",
-            symbol="TEST",
-            lifecycle="WATCHING",
-            fields={"price": 10, "relative_volume": 5},
-            discovery={"gainers": 1, "volume": 2},
-            last_seen_at=now,
-            expires_at=None,
+        await repository.ensure_recommendation_schema()
+        observation = RecommendationObservation(
+            "conid:1", "WATCHING",
+            {"cycleId": f"{run_id}:cycle-1", "cycleAt": now.isoformat(), "rank": 1, "summaryVisible": True},
+            {"symbol": "TEST", "contract": {"conId": 1}},
         )
-        await repository.append_runtime_trace(
-            run_id,
-            stage_key="RESULTS",
-            logical_order=3,
-            symbol_key="conid:1",
-            status="WATCHING",
-            input_payload={
-                "cycleId": f"{run_id}:cycle-1",
-                "cycleAt": now.isoformat(),
-                "rank": 1,
-            },
-            output_payload={
-                "symbol": "TEST",
-                "fields": {"price": 10, "relative_volume": 5},
-                "contract": {"conId": 1},
-                "supplementalFieldsReady": True,
-            },
-            reason_code=None,
-            occurred_at=now,
-        )
+        await repository.append_recommendations(run_id, [observation])
+        await repository.append_recommendations(run_id, [observation])
         candidate_page = await repository.runtime_candidates(
             screener_id,
             lifecycle="WATCHING",
@@ -128,7 +106,7 @@ async def test_phase5_runtime_state_candidate_and_event_persistence() -> None:
         )
         assert candidate_page["total"] == 1
         assert candidate_page["items"][0]["symbol"] == "TEST"
-        assert candidate_page["items"][0]["fields"]["relative_volume"] == 5
+        assert candidate_page["items"][0]["discovery"]["contract"] == {"conId": 1}
         inserted_event_id = f"hod-{uuid4().hex}"
         inserted = await repository.create_screener_event(
             screener_id,

@@ -6,9 +6,10 @@ import asyncio
 import hashlib
 import json
 import logging
+from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import suppress
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Protocol
 from uuid import uuid4
@@ -21,7 +22,6 @@ from algo_trader_broker_sdk.dto import (
     ScreenerSymbolRow,
 )
 from ati_shared_sdk.common.broker.dto import BrokerHistoricalNewsRequest
-from ati_shared_sdk.common.screener_report_replay import ScanEvidenceError, ScanRevision
 from ati_shared_sdk.common.workflow_runtime import (
     FormulaSessionContext,
     evaluate_formula_features,
@@ -37,10 +37,8 @@ from .enrichment_fields import (
     float_shares_from_snapshot,
 )
 from .repository import ScreenersRepository
-from .report_archive import (
-    ReportScanCycle, ReportScanPlan, canonical_json as _archive_json,
-    payload_hash as _archive_hash, report_instrument_spec, scan_event_hash,
-)
+from .recommendations import RECOMMENDATION_STATUSES, RecommendationObservation
+from .report_archive import report_instrument_spec
 from .runtime import (
     CandidateMembership,
     EvaluationStatus,
@@ -59,13 +57,11 @@ if False:  # pragma: no cover - type-only cycle guard
 
 LOGGER = logging.getLogger(__name__)
 CANDIDATE_FIELD_RETRY_ATTEMPTS = 3
-REPORT_ARCHIVE_PLAN_RETRY_INITIAL_SECONDS = 1.0
-REPORT_ARCHIVE_PLAN_RETRY_MAX_SECONDS = 30.0
-REPORT_ARCHIVE_REVISION_RETRY_INITIAL_SECONDS = 1.0
-REPORT_ARCHIVE_REVISION_RETRY_MAX_SECONDS = 30.0
-REPORT_ARCHIVE_REVISION_QUEUE_LIMIT = 1024
-REPORT_ARCHIVE_REVISION_BATCH_LIMIT = 16
-REPORT_ARCHIVE_REVISION_FLUSH_TIMEOUT_SECONDS = 1.0
+RECOMMENDATION_WRITE_RETRY_INITIAL_SECONDS = 1.0
+RECOMMENDATION_WRITE_RETRY_MAX_SECONDS = 30.0
+RECOMMENDATION_WRITE_QUEUE_LIMIT = 1024
+RECOMMENDATION_WRITE_BATCH_LIMIT = 16
+RECOMMENDATION_WRITE_FLUSH_TIMEOUT_SECONDS = 1.0
 
 
 def _stream_transport_failure(error):
@@ -113,11 +109,6 @@ class _DiscoveryMessage:
     snapshot: ScreenerSnapshot | None = None
     error: BaseException | None = None
     attempt: int = 0
-    # Original provider observation survives the scheduled received_at refresh.
-    source_observed_at: datetime | None = None
-    source_snapshot_id: str | None = None
-    source_timestamp_reliable: bool = True
-    source_valid_until: datetime | None = None
 
 
 @dataclass(slots=True)
@@ -162,21 +153,18 @@ class _Worker:
     last_cycle_result: dict[str, Any] | None = None
     pending_result_cycles: dict[str, dict[str, tuple[int, datetime]]] = field(default_factory=dict)
     pending_sort_cycles: dict[str, _PendingSortCycle] = field(default_factory=dict)
-    active_result_cycle: dict[str, tuple[str, datetime, int]] = field(default_factory=dict)
+    active_result_cycle: dict[str, tuple[str, datetime, int, bool]] = field(default_factory=dict)
     projected_result_statuses: dict[tuple[str, str], str] = field(default_factory=dict)
     supplemental_error_count: int = 0
     latest_snapshots: dict[str, _DiscoveryMessage] = field(default_factory=dict)
     pending_discovery: dict[str, _DiscoveryMessage] = field(default_factory=dict)
-    report_scan_plan: ReportScanPlan | None = None
-    report_pending_scan_plan: ReportScanPlan | None = None
-    report_archive_retry_at: datetime | None = None
-    report_archive_retry_delay_seconds: float = REPORT_ARCHIVE_PLAN_RETRY_INITIAL_SECONDS
-    report_scan_cycles: dict[str, ReportScanCycle] = field(default_factory=dict)
-    report_pending_revisions: dict[str, tuple[ReportScanPlan, ScanRevision]] = field(default_factory=dict)
-    report_revision_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    report_revision_changed: asyncio.Event = field(default_factory=asyncio.Event)
-    report_revision_retry_at: datetime | None = None
-    report_revision_retry_delay_seconds: float = REPORT_ARCHIVE_REVISION_RETRY_INITIAL_SECONDS
+    recommendation_facts: dict[tuple[str, str], RecommendationObservation] = field(default_factory=dict)
+    pending_recommendations: deque[tuple[str, list[RecommendationObservation]]] = field(default_factory=deque)
+    recommendation_gap_run: str | None = None
+    recommendation_write_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    recommendation_write_changed: asyncio.Event = field(default_factory=asyncio.Event)
+    recommendation_write_retry_at: datetime | None = None
+    recommendation_write_retry_delay_seconds: float = RECOMMENDATION_WRITE_RETRY_INITIAL_SECONDS
     report_archive_error_count: int = 0
     report_instrument_specs: dict[str, dict[str, Any] | None] = field(default_factory=dict)
 
@@ -225,12 +213,16 @@ class _Worker:
 
                 session_date = window.session_date(self.now())
                 if session_date is None:
+                    await self._flush_recommendations()
                     await self._close_session(status="COMPLETED")
                     await self._transition(
                         ScreenerRuntimeState.PAUSED,
                         summary={**self._summary(), "reason": "outside_session"},
                     )
-                    await self._wait_for_runtime_event(deadline=window.next_open(self.now()))
+                    next_open = window.next_open(self.now())
+                    if self.pending_recommendations:
+                        next_open = min(next_open, self.recommendation_write_retry_at or self.now())
+                    await self._wait_for_runtime_event(deadline=next_open)
                     continue
 
                 if self.current_session != session_date:
@@ -264,7 +256,6 @@ class _Worker:
             with suppress(Exception):
                 await self._trace(
                     "DISCOVERY",
-                    logical_order=1,
                     symbol_key="runtime",
                     status="ERROR",
                     input_payload={"cycleId": cycle_id, "cycleAt": cycle_at.isoformat()},
@@ -321,7 +312,6 @@ class _Worker:
             session_date=session_date,
         )
         self.run_id = str(run["run_id"])
-        await self._open_report_archive(session_date)
         self.membership = CandidateMembership(
             tuple(source.id for source in self.definition.discoverySources),
             ttl_seconds=self.definition.runtime.candidateTtlSeconds,
@@ -377,177 +367,54 @@ class _Worker:
             "screener_id": self.definition.id, "run_id": self.run_id,
         })
 
-    async def _open_report_archive(self, session_date: date) -> None:
-        if self.report_scan_plan is not None or self.report_pending_scan_plan is not None:
+    async def _queue_recommendations(self, observations: list[RecommendationObservation]) -> None:
+        if not observations or self.run_id is None:
             return
-        if not callable(getattr(self.repository, "save_report_scan_plan", None)):
+        if len(self.pending_recommendations) >= RECOMMENDATION_WRITE_QUEUE_LIMIT:
+            self.report_archive_error_count += 1
+            if self.recommendation_gap_run != self.run_id:
+                self.recommendation_gap_run = self.run_id
+                marker = RecommendationObservation("", "REPORT_WRITE_GAP", {}, {})
+                self.pending_recommendations.append((self.run_id, [marker]))
+                LOGGER.error("Screener recommendation write queue is full",
+                             extra={"screener_id": self.definition.id, "run_id": self.run_id})
             return
-        try:
-            # Freeze once for this session. Storage recovery must never move the
-            # original scan window forward or change its definition identity.
-            self.report_pending_scan_plan = ReportScanPlan.freeze(
-                self.definition.model_dump(mode="json"),
-                definition_hash=self.plan.definitionHash, session_date=session_date,
-            )
-        except Exception:
-            self._report_archive_failed()
-            return
-        await self._retry_report_archive_plan()
+        self.pending_recommendations.append((self.run_id, observations))
+        await self._flush_recommendations()
 
-    async def _retry_report_archive_plan(self) -> None:
-        plan = self.report_pending_scan_plan
-        if self.report_scan_plan is not None or plan is None:
+    async def _flush_recommendations(self) -> None:
+        if self.recommendation_write_lock.locked() or not self.pending_recommendations:
             return
-        now = self.now()
-        if (plan.session_date != self.current_session
-                or not plan.schedule.scan_start <= now < plan.schedule.covered_until
-                or (self.report_archive_retry_at is not None and now < self.report_archive_retry_at)):
+        if self.recommendation_write_retry_at is not None and self.now() < self.recommendation_write_retry_at:
             return
-        try:
-            # The repository's immutable insert/read-back also handles an
-            # uncertain commit. Only persist the plan, never replay old cycles.
-            await self.repository.save_report_scan_plan(plan)
-            self.report_scan_plan = plan
-            self.report_pending_scan_plan = None
-            self.report_archive_retry_at = None
-            self.report_archive_retry_delay_seconds = REPORT_ARCHIVE_PLAN_RETRY_INITIAL_SECONDS
-        except Exception:
-            self._report_archive_failed()
-            self.report_archive_retry_at = self.now() + timedelta(
-                seconds=self.report_archive_retry_delay_seconds)
-            self.report_archive_retry_delay_seconds = min(
-                self.report_archive_retry_delay_seconds * 2, REPORT_ARCHIVE_PLAN_RETRY_MAX_SECONDS)
-
-    def _begin_report_scan(self, cycle_id: str, message: _DiscoveryMessage,
-                           rows: Sequence[dict[str, Any]]) -> None:
-        plan = self.report_scan_plan
-        if plan is None or message.snapshot is None:
-            return
-        try:
-            observed_at = self.now()
-            source_time = message.source_observed_at
-            if source_time is None or source_time > observed_at:
-                # Do not fabricate a usable observation clock from a future or
-                # unknown provider clock. This slot stays a detectable gap.
-                raise ValueError("screener_report_source_clock_invalid")
-            valid_until = source_time + timedelta(seconds=plan.schedule.cadence_seconds)
-            if message.source_valid_until is not None:
-                valid_until = min(valid_until, _as_utc(message.source_valid_until))
-            reason = None
-            if not message.source_timestamp_reliable:
-                reason = "SCAN_SOURCE_TIMESTAMP_UNPROVEN"
-                valid_until = None
-            if len(self.definition.discoverySources) != 1:
-                reason = "SCAN_SOURCE_COMBINATION_UNPROVEN"
-            self.report_scan_cycles[cycle_id] = ReportScanCycle(
-                plan=plan, scheduled_at=plan.slot_at(observed_at), observed_at=observed_at,
-                source_snapshot_id=message.source_snapshot_id or "source-unavailable",
-                source_observed_at=source_time, source_valid_until=valid_until,
-                primary_rows=tuple(json.loads(_archive_json(rows))),
-                complete_replace=message.snapshot.replace, reason=reason,
-                secondary_sort_pending=self.definition.secondarySort is not None,
-            )
-        except Exception:
-            self._report_archive_failed()
-
-    async def _publish_report_scan(self, cycle_id: str) -> None:
-        archive = self.report_scan_cycles.get(cycle_id)
-        if archive is None:
-            return
-        archive.ready = True
-        try:
-            scan = archive.seal(self.now())
-            await self._queue_report_scan_revision(archive.plan, scan)
-        except Exception:
-            self._report_archive_failed()
-
-    async def _queue_report_scan_revision(self, plan: ReportScanPlan, scan: ScanRevision) -> None:
-        # Seal before any await. A retry must preserve the actual observation,
-        # original availability clock and exact event hash, including after an
-        # uncertain commit. Never re-seal a mutable cycle from newer live fields.
-        event_hash = scan_event_hash(scan)
-        # Queue insertion has no await and is atomic on this worker's event loop.
-        # Enrichment must not wait behind another slow storage write.
-        if event_hash not in self.report_pending_revisions:
-            if len(self.report_pending_revisions) >= REPORT_ARCHIVE_REVISION_QUEUE_LIMIT:
-                raise RuntimeError("screener_report_revision_queue_full")
-            self.report_pending_revisions[event_hash] = (plan, scan)
-        await self._retry_report_scan_revisions()
-
-    async def _retry_report_scan_revisions(self) -> None:
-        if self.report_revision_lock.locked():
-            return
-        async with self.report_revision_lock:
+        async with self.recommendation_write_lock:
             try:
-                await self._flush_report_scan_revisions()
+                deadline = asyncio.get_running_loop().time() + RECOMMENDATION_WRITE_FLUSH_TIMEOUT_SECONDS
+                for _ in range(RECOMMENDATION_WRITE_BATCH_LIMIT):
+                    remaining = deadline - asyncio.get_running_loop().time()
+                    if not self.pending_recommendations or remaining <= 0:
+                        return
+                    run_id, observations = self.pending_recommendations[0]
+                    try:
+                        await asyncio.wait_for(
+                            self.repository.append_recommendations(run_id, observations), timeout=remaining)
+                    except Exception:
+                        self._report_archive_failed()
+                        self.recommendation_write_retry_at = self.now() + timedelta(
+                            seconds=self.recommendation_write_retry_delay_seconds)
+                        self.recommendation_write_retry_delay_seconds = min(
+                            self.recommendation_write_retry_delay_seconds * 2, RECOMMENDATION_WRITE_RETRY_MAX_SECONDS)
+                        return
+                    self.pending_recommendations.popleft()
+                    self.recommendation_write_retry_at = None
+                    self.recommendation_write_retry_delay_seconds = RECOMMENDATION_WRITE_RETRY_INITIAL_SECONDS
             finally:
-                # Candidate enrichment can finish while the session loop waits
-                # for discovery. Wake it to recompute pending-write deadlines.
-                self.report_revision_changed.set()
-
-    async def _flush_report_scan_revisions(self) -> None:
-        # All callers hold the lock. Preserve FIFO across concurrent enrichment
-        # and deadline retries so newer revisions cannot strand an older event.
-        if self.report_revision_retry_at is not None and self.now() < self.report_revision_retry_at:
-            return
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + REPORT_ARCHIVE_REVISION_FLUSH_TIMEOUT_SECONDS
-        for _ in range(REPORT_ARCHIVE_REVISION_BATCH_LIMIT):
-            remaining = deadline - loop.time()
-            if not self.report_pending_revisions or remaining <= 0:
-                return
-            event_hash = next(iter(self.report_pending_revisions))
-            plan, scan = self.report_pending_revisions[event_hash]
-            try:
-                await asyncio.wait_for(
-                    self.repository.append_report_scan_revision(plan, scan), timeout=remaining)
-            except ScanEvidenceError as exc:
-                if exc.code == "SCAN_OBSERVATION_SUPERSEDED":
-                    # A newer observation for this slot is already persisted.
-                    # Discard late enrichment without rolling membership back;
-                    # this expected causal rejection is not an archive failure.
-                    LOGGER.info("Screener report archive skipped superseded observation", extra={
-                        "screener_id": self.definition.id, "run_id": self.run_id,
-                        "logical_scan_id": scan.logical_scan_id, "error_code": exc.code,
-                    })
-                else:
-                    # Other immutable/causal failures are real evidence gaps.
-                    # Keep them visible without blocking unrelated later events.
-                    self._report_archive_failed()
-            except Exception:
-                self._report_archive_failed()
-                self.report_revision_retry_at = self.now() + timedelta(
-                    seconds=self.report_revision_retry_delay_seconds)
-                self.report_revision_retry_delay_seconds = min(
-                    self.report_revision_retry_delay_seconds * 2,
-                    REPORT_ARCHIVE_REVISION_RETRY_MAX_SECONDS)
-                return
-            self.report_pending_revisions.pop(event_hash)
-            self.report_revision_retry_at = None
-            self.report_revision_retry_delay_seconds = REPORT_ARCHIVE_REVISION_RETRY_INITIAL_SECONDS
-
-    async def _archive_discovery_failure(self, source_id: str) -> None:
-        plan = self.report_scan_plan
-        if plan is None:
-            return
-        try:
-            now = self.now()
-            archive = ReportScanCycle(
-                plan=plan, scheduled_at=plan.slot_at(now), observed_at=now,
-                source_snapshot_id="unavailable:" + source_id,
-                source_observed_at=now, source_valid_until=None, primary_rows=(),
-                complete_replace=False,
-            )
-            await self._queue_report_scan_revision(
-                plan, archive.seal(now, failure_code="SCAN_DISCOVERY_FAILED"),
-            )
-        except Exception:
-            self._report_archive_failed()
+                self.recommendation_write_changed.set()
 
     async def _wait_for_runtime_event(self, *, queue=None, deadline=None):
-        self.report_revision_changed.clear()
+        self.recommendation_write_changed.clear()
         tasks = {
-            asyncio.create_task(self.report_revision_changed.wait()),
+            asyncio.create_task(self.recommendation_write_changed.wait()),
             asyncio.create_task(self.stop_requested.wait()),
             asyncio.create_task(self.pause_requested.wait()),
             asyncio.create_task(self.coordinator.wait_for_source(self.source_version)),
@@ -567,18 +434,15 @@ class _Worker:
             await asyncio.gather(*tasks, return_exceptions=True)
 
     async def _run_session_tick(self, window: SessionWindow) -> None:
-        await self._retry_report_archive_plan()
-        await self._retry_report_scan_revisions()
+        await self._flush_recommendations()
         deadlines = [window.close_at(self.now())]
-        if self.report_pending_revisions:
-            if self.report_revision_lock.locked():
+        if self.pending_recommendations:
+            if self.recommendation_write_lock.locked():
                 # The owner will signal completion; avoid spinning while its
                 # bounded storage operation is still in flight.
-                deadlines.append(self.now() + timedelta(seconds=REPORT_ARCHIVE_REVISION_FLUSH_TIMEOUT_SECONDS))
+                deadlines.append(self.now() + timedelta(seconds=RECOMMENDATION_WRITE_FLUSH_TIMEOUT_SECONDS))
             else:
-                deadlines.append(self.report_revision_retry_at or self.now())
-        if self.report_pending_scan_plan is not None and self.report_archive_retry_at is not None:
-            deadlines.append(self.report_archive_retry_at)
+                deadlines.append(self.recommendation_write_retry_at or self.now())
         if self.membership is not None:
             deadlines.extend(item.expires_at for item in self.membership.candidates.values()
                              if item.expires_at is not None)
@@ -673,7 +537,6 @@ class _Worker:
             "nativeFilterOptions": source.parameters,
         }
         if message.kind == "error":
-            await self._archive_discovery_failure(message.source_id)
             self.error_count += 1
             self.last_cycle_result = {
                 "cycleAt": self.now().isoformat(),
@@ -693,7 +556,6 @@ class _Worker:
             )
             await self._trace(
                 "DISCOVERY",
-                logical_order=1,
                 symbol_key=f"source:{message.source_id}",
                 status="ERROR",
                 input_payload=discovery_input,
@@ -715,26 +577,6 @@ class _Worker:
             return
         if message.snapshot is None or self.membership is None:
             return
-        if message.source_observed_at is None:
-            try:
-                raw_time = message.snapshot.received_at
-                source_time = _as_utc(raw_time)
-                # The hash covers the original replace, never a refreshed cache.
-                source_payload = asdict(message.snapshot)
-                source_payload["received_at"] = source_time.isoformat()
-                message = replace(
-                    message, source_observed_at=source_time,
-                    source_snapshot_id=_archive_hash(source_payload),
-                    source_valid_until=(message.source_valid_until
-                                        or getattr(message.snapshot, "source_valid_until", None)),
-                    source_timestamp_reliable=(raw_time.tzinfo is not None and raw_time.utcoffset() is not None),
-                )
-            except Exception:
-                # Archive serialization must not break the existing live flow.
-                self._report_archive_failed()
-                message = replace(message, source_observed_at=_as_utc(message.snapshot.received_at),
-                                  source_snapshot_id="source-unavailable",
-                                  source_timestamp_reliable=False)
         self.latest_snapshots[message.source_id] = message
         cycle_at = _as_utc(message.snapshot.received_at)
         if (
@@ -747,9 +589,15 @@ class _Worker:
         self.pending_discovery.pop(message.source_id, None)
         self.last_cycle_at = cycle_at
         cycle_id = _cycle_id(self.run_id, cycle_at)
+        open_cycles = {cycle_id, *self.pending_sort_cycles}
+        for pending in self.pending_result_cycles.values():
+            open_cycles.update(pending)
+        self.recommendation_facts = {
+            key: observation for key, observation in self.recommendation_facts.items()
+            if key[0] in open_cycles
+        }
         self.processing_cycle_id = cycle_id
         rows = _ranked_unique_rows(message.snapshot.rows, max_rows=source.maxRows)
-        self._begin_report_scan(cycle_id, message, rows)
         duplicate_count = len(message.snapshot.rows) - len(
             {_symbol_identity(row) for row in message.snapshot.rows}
         )
@@ -766,13 +614,12 @@ class _Worker:
             message.source_id, rows, received_at=message.snapshot.received_at
         )
         self.active_result_cycle = {
-            str(row["symbolKey"]): (cycle_id, cycle_at, rank)
+            str(row["symbolKey"]): (cycle_id, cycle_at, rank, rank <= self.definition.runtime.resultLimit)
             for rank, row in enumerate(rows, start=1)
         }
         self.projected_result_statuses = {}
         await self._trace(
             "DISCOVERY",
-            logical_order=1,
             symbol_key=f"source:{message.source_id}",
             status="PASS",
             input_payload={
@@ -815,6 +662,7 @@ class _Worker:
                 "secondarySort": secondary_sort.model_dump(mode="json"),
             }
         cycle_symbols: list[dict[str, Any]] = []
+        observations: list[RecommendationObservation] = []
         for rank, row in enumerate(rows, start=1):
             symbol_key = str(row["symbolKey"])
             candidate = self.membership.candidates[symbol_key]
@@ -824,18 +672,16 @@ class _Worker:
                     rank,
                     cycle_at,
                 )
-            # Persist the Primary Scan result immediately. Supplemental enrichment and
-            # secondary sorting may append a newer projection for the same symbol/cycle,
-            # but must never determine whether the screening cycle itself is retained.
-            await self._record_cycle_result(
+            observation = self._recommendation_observation(
                 candidate,
                 cycle_id=cycle_id,
                 cycle_at=cycle_at,
                 rank=rank,
-                primary_rank=rank,
                 status=status,
                 summary_visible=rank <= self.definition.runtime.resultLimit,
             )
+            if observation is not None:
+                observations.append(observation)
             if secondary_sort is None and rank <= self.definition.runtime.resultLimit:
                 cycle_symbols.append(
                     {
@@ -846,15 +692,17 @@ class _Worker:
                         "fields": dict(candidate.fields),
                     }
                 )
-        # Retain the whole primary replace, including empty/pending scans, before
-        # asynchronously completing any supplemental fields.
-        await self._publish_report_scan(cycle_id)
+        if not observations:
+            # An observed empty shortlist must replace the previous cycle.
+            observations.append(RecommendationObservation(
+                "", "COMPLETE_EMPTY",
+                {"cycleId": cycle_id, "cycleAt": cycle_at.isoformat(), "rank": 1, "summaryVisible": False}, {}))
+        await self._queue_recommendations(observations)
         # Register every cycle projection before enrichment tasks can complete. This
         # prevents a fast async result from missing its pending cycle update.
         for symbol_key in (*delta.entered, *delta.reentered, *delta.retained):
             candidate = self.membership.candidates[symbol_key]
             if symbol_key not in self.candidate_tasks:
-                await self._persist_candidate(candidate, lifecycle="ENRICHING")
                 task = asyncio.create_task(
                     self._watch_candidate(candidate),
                     name=f"screener-candidate:{self.definition.id}:{symbol_key}",
@@ -873,10 +721,6 @@ class _Worker:
         else:
             await self._finalize_secondary_sort_cycle(cycle_id)
         await self._publish_summary()
-        for symbol_key in delta.pending_exit:
-            await self._persist_candidate(
-                self.membership.candidates[symbol_key], lifecycle="EXIT_PENDING"
-            )
         if self.state in {
             ScreenerRuntimeState.DEGRADED,
             ScreenerRuntimeState.RECOVERING,
@@ -909,11 +753,10 @@ class _Worker:
                 historical_high = _historical_high(bars, snapshot)
                 if self.detector is not None and historical_high is not None:
                     self.detector.seed(candidate.symbol_key, historical_high)
-                lifecycle = await self._evaluate_and_persist(
+                lifecycle = await self._evaluate_candidate(
                     candidate,
                     source_sequence=0,
                     occurred_at=self.now(),
-                    formula_rows=formula_rows,
                 )
                 await self._complete_pending_results(candidate, status=lifecycle)
                 if self.price_pool is None:
@@ -935,11 +778,10 @@ class _Worker:
                                     self.definition, formula_rows, candidate.fields
                                 )
                             )
-                            await self._evaluate_and_persist(
+                            await self._evaluate_candidate(
                                 candidate,
                                 source_sequence=sequence,
                                 occurred_at=price.timestamp,
-                                formula_rows=formula_rows,
                             )
                             if candidate.expires_at is not None:
                                 break
@@ -961,10 +803,8 @@ class _Worker:
                         if lifecycle == "ERROR":
                             lifecycle = "PENDING"
                         candidate.result_status = lifecycle
-                        await self._persist_candidate(candidate, lifecycle=lifecycle)
                         await self._trace(
                             "WATCH",
-                            logical_order=5,
                             symbol_key=candidate.symbol_key,
                             status=lifecycle if exhausted else "PENDING",
                             input_payload={
@@ -1005,7 +845,6 @@ class _Worker:
             except Exception as exc:
                 self.supplemental_error_count += 1
                 candidate.result_status = "PARTIAL_DATA"
-                await self._persist_candidate(candidate, lifecycle="PARTIAL_DATA")
                 await self._complete_pending_results(
                     candidate,
                     status="PARTIAL_DATA",
@@ -1018,7 +857,6 @@ class _Worker:
                 )
                 await self._trace(
                     "FIELDS",
-                    logical_order=2,
                     symbol_key=candidate.symbol_key,
                     status="PARTIAL_DATA",
                     input_payload={"contract": candidate.contract},
@@ -1027,51 +865,38 @@ class _Worker:
                     error_payload=_error_payload(exc),
                 )
 
-    async def _record_cycle_result(
+    def _recommendation_observation(
         self,
         candidate: RuntimeCandidate,
         *,
         cycle_id: str,
         cycle_at: datetime,
         rank: int,
-        primary_rank: int | None = None,
         status: str,
-        summary_visible: bool = True,
-        error: dict[str, Any] | None = None,
-    ) -> None:
-        await self._trace(
-            "RESULTS",
-            logical_order=3,
-            symbol_key=candidate.symbol_key,
-            status=status,
-            input_payload={
-                "cycleId": cycle_id,
-                "cycleAt": cycle_at.isoformat(),
-                "rank": rank,
-                "primaryRank": primary_rank if primary_rank is not None else rank,
-                "summaryVisible": summary_visible,
-            },
-            output_payload={
-                "symbol": candidate.symbol,
-                "fields": {**candidate.fields, "reportInstrumentSpec": self.report_instrument_specs.get(candidate.symbol_key)},
-                "contract": dict(candidate.contract),
-                "supplementalFieldsReady": status not in {"PENDING_FIELDS", "PARTIAL_DATA"},
-            },
-            reason_code=("screener_result_supplemental_fields_unavailable" if error else None),
-            error_payload=error,
+        summary_visible: bool,
+    ) -> RecommendationObservation | None:
+        key = (cycle_id, candidate.symbol_key)
+        self.projected_result_statuses[key] = status
+        previous = self.recommendation_facts.get(key)
+        visible = summary_visible and status in RECOMMENDATION_STATUSES
+        if not visible and (previous is None or not previous.input_payload["summaryVisible"]):
+            return None
+        persisted_status = "FILTERED"
+        output = {}
+        if visible:
+            instrument_spec = self.report_instrument_specs.get(candidate.symbol_key)
+            persisted_status = "WATCHING" if status == "WATCHING" else "PENDING_FIELDS"
+            output = {"symbol": candidate.symbol, "contract": dict(candidate.contract),
+                      "fields": {"reportInstrumentSpec": instrument_spec} if instrument_spec else {}}
+        observation = RecommendationObservation(
+            candidate.symbol_key, persisted_status,
+            {"cycleId": cycle_id, "cycleAt": cycle_at.isoformat(), "rank": rank, "summaryVisible": visible},
+            output,
         )
-        self.projected_result_statuses[(cycle_id, candidate.symbol_key)] = status
-        archive = self.report_scan_cycles.get(cycle_id)
-        if archive is not None:
-            try:
-                archive.update(symbol_key=candidate.symbol_key, status=status, fields={
-                    **candidate.fields,
-                    "reportInstrumentSpec": self.report_instrument_specs.get(candidate.symbol_key),
-                })
-                if archive.ready and not archive.secondary_sort_pending:
-                    await self._publish_report_scan(cycle_id)
-            except Exception:
-                self._report_archive_failed()
+        if observation == previous:
+            return None
+        self.recommendation_facts[key] = observation
+        return observation
 
     async def _project_active_result(
         self,
@@ -1083,23 +908,19 @@ class _Worker:
         active = self.active_result_cycle.get(candidate.symbol_key)
         if active is None:
             return
-        cycle_id, cycle_at, rank = active
+        cycle_id, cycle_at, rank, shortlisted = active
         if cycle_id in self.pending_result_cycles.get(candidate.symbol_key, {}):
             return
         if cycle_id in self.pending_sort_cycles:
             return
         if self.projected_result_statuses.get((cycle_id, candidate.symbol_key)) == status:
             return
-        await self._record_cycle_result(
-            candidate,
-            cycle_id=cycle_id,
-            cycle_at=cycle_at,
-            rank=rank,
-            primary_rank=rank,
-            status=status,
-            summary_visible=rank <= self.definition.runtime.resultLimit,
-            error=error,
+        observation = self._recommendation_observation(
+            candidate, cycle_id=cycle_id, cycle_at=cycle_at, rank=rank,
+            status=status, summary_visible=shortlisted,
         )
+        if observation is not None:
+            await self._queue_recommendations([observation])
         if self.last_cycle_result and self.last_cycle_result.get("cycleId") == cycle_id:
             for item in self.last_cycle_result.get("symbols", []):
                 if item.get("symbolKey") != candidate.symbol_key:
@@ -1123,21 +944,19 @@ class _Worker:
         pending = self.pending_result_cycles.pop(candidate.symbol_key, {})
         summary_changed = False
         sort_cycles: set[str] = set()
+        observations: list[RecommendationObservation] = []
         for cycle_id, (rank, cycle_at) in pending.items():
             sort_cycle = self.pending_sort_cycles.get(cycle_id)
             if sort_cycle is not None:
                 sort_cycle.resolved[candidate.symbol_key] = (status, error)
                 sort_cycles.add(cycle_id)
                 continue
-            await self._record_cycle_result(
-                candidate,
-                cycle_id=cycle_id,
-                cycle_at=cycle_at,
-                rank=rank,
-                status=status,
-                summary_visible=rank <= self.definition.runtime.resultLimit,
-                error=error,
+            observation = self._recommendation_observation(
+                candidate, cycle_id=cycle_id, cycle_at=cycle_at, rank=rank,
+                status=status, summary_visible=rank <= self.definition.runtime.resultLimit,
             )
+            if observation is not None:
+                observations.append(observation)
             if self.last_cycle_result and self.last_cycle_result.get("cycleId") == cycle_id:
                 for item in self.last_cycle_result.get("symbols", []):
                     if item.get("symbolKey") != candidate.symbol_key:
@@ -1148,6 +967,7 @@ class _Worker:
                         item["error"] = error
                     summary_changed = True
                     break
+        await self._queue_recommendations(observations)
         for cycle_id in sort_cycles:
             await self._finalize_secondary_sort_cycle(cycle_id)
         if summary_changed:
@@ -1176,37 +996,28 @@ class _Worker:
 
         ordered = sorted(candidates, key=sort_key)
         symbols: list[dict[str, Any]] = []
+        observations: list[RecommendationObservation] = []
         visible_rank = 0
         for rank, candidate in enumerate(ordered, start=1):
             status, error = cycle.resolved[candidate.symbol_key]
-            candidate_visible = status in {
-                "PENDING_FIELDS",
-                "PENDING",
-                "PARTIAL_DATA",
-                "WATCHING",
-                "ERROR",
-            }
+            candidate_visible = status in RECOMMENDATION_STATUSES
             if candidate_visible:
                 visible_rank += 1
             projected_rank = visible_rank if candidate_visible else rank
             summary_visible = (
                 candidate_visible and visible_rank <= self.definition.runtime.resultLimit
             )
-            self.active_result_cycle[candidate.symbol_key] = (
-                cycle_id,
-                cycle.cycle_at,
-                projected_rank,
+            active = self.active_result_cycle.get(candidate.symbol_key)
+            if active and active[0] == cycle_id:
+                self.active_result_cycle[candidate.symbol_key] = (
+                    cycle_id, cycle.cycle_at, projected_rank, summary_visible,
+                )
+            observation = self._recommendation_observation(
+                candidate, cycle_id=cycle_id, cycle_at=cycle.cycle_at, rank=projected_rank,
+                status=status, summary_visible=summary_visible,
             )
-            await self._record_cycle_result(
-                candidate,
-                cycle_id=cycle_id,
-                cycle_at=cycle.cycle_at,
-                rank=projected_rank,
-                primary_rank=cycle.primary_ranks[candidate.symbol_key],
-                status=status,
-                summary_visible=summary_visible,
-                error=error,
-            )
+            if observation is not None:
+                observations.append(observation)
             if summary_visible:
                 symbols.append(
                     {
@@ -1228,13 +1039,7 @@ class _Worker:
                 "secondarySort": secondary_sort.model_dump(mode="json"),
             }
         self.pending_sort_cycles.pop(cycle_id, None)
-        archive = self.report_scan_cycles.get(cycle_id)
-        if archive is not None:
-            # Use full, unique ranks for archive rows. The live UI's visible rank
-            # may repeat for filtered candidates and is not a complete ordering.
-            archive.order = tuple(candidate.symbol_key for candidate in ordered)
-            archive.secondary_sort_pending = False
-            await self._publish_report_scan(cycle_id)
+        await self._queue_recommendations(observations)
         await self._publish_summary()
 
     async def _enrich(
@@ -1422,7 +1227,6 @@ class _Worker:
             snapshot = {**snapshot, "float_shares": fetched_float}
         await self._trace(
             "FIELDS",
-            logical_order=2,
             symbol_key=candidate.symbol_key,
             status="PASS",
             input_payload={"contract": candidate.contract},
@@ -1434,13 +1238,12 @@ class _Worker:
         )
         return list(bars), dict(snapshot), has_news
 
-    async def _evaluate_and_persist(
+    async def _evaluate_candidate(
         self,
         candidate: RuntimeCandidate,
         *,
         source_sequence: int,
         occurred_at: datetime,
-        formula_rows: list[dict[str, Any]],
     ) -> str:
         evaluation = evaluate_filters(
             candidate.fields,
@@ -1453,16 +1256,6 @@ class _Worker:
             EvaluationStatus.ERROR: "ERROR",
         }[evaluation.status]
         candidate.result_status = lifecycle
-        await self._persist_candidate(candidate, lifecycle=lifecycle)
-        await self._trace(
-            "FILTERS",
-            logical_order=4,
-            symbol_key=candidate.symbol_key,
-            status=evaluation.status.value,
-            input_payload={"fields": candidate.fields},
-            output_payload={"conditions": list(evaluation.conditions)},
-            reason_code=evaluation.code,
-        )
         await self._project_active_result(candidate, status=lifecycle)
         if evaluation.status is not EvaluationStatus.PASS:
             return lifecycle
@@ -1474,18 +1267,6 @@ class _Worker:
             price=_numeric(candidate.fields.get("price")),
             occurred_at=occurred_at,
             source_sequence=source_sequence,
-        )
-        await self._trace(
-            "DETECT",
-            logical_order=6,
-            symbol_key=candidate.symbol_key,
-            status=update.status.value,
-            input_payload={
-                "price": candidate.fields.get("price"),
-                "sourceSequence": source_sequence,
-            },
-            output_payload={"eventId": update.event.event_id if update.event else None},
-            reason_code=update.code,
         )
         if update.event is None or self.run_id is None:
             return lifecycle
@@ -1512,7 +1293,7 @@ class _Worker:
             event_id=event.event_id,
             symbol_key=candidate.symbol_key,
             event_type="NEW_HIGH_OF_DAY",
-            payload=_bounded_payload(payload, self.settings.runtime_trace_payload_bytes),
+            payload={key: value for key, value in payload.items() if key != "fields"},
             occurred_at=event.occurred_at,
         )
         if inserted:
@@ -1520,7 +1301,6 @@ class _Worker:
             self.last_event = payload
             await self._trace(
                 "EVENT",
-                logical_order=7,
                 symbol_key=candidate.symbol_key,
                 status="EVENT",
                 input_payload={"detector": self.plan.detector},
@@ -1534,7 +1314,6 @@ class _Worker:
                     )
                     await self._trace(
                         "ACT",
-                        logical_order=8,
                         symbol_key=candidate.symbol_key,
                         status="PASS",
                         input_payload={"eventId": event.event_id},
@@ -1560,7 +1339,6 @@ class _Worker:
                     )
                     await self._trace(
                         "ACT",
-                        logical_order=8,
                         symbol_key=candidate.symbol_key,
                         status="ERROR",
                         input_payload={"eventId": event.event_id},
@@ -1587,38 +1365,14 @@ class _Worker:
             if self.detector is not None:
                 self.detector.remove(candidate.symbol_key)
             self.candidate_contracts.pop(_contract_key(candidate.contract), None)
-            await self.repository.delete_runtime_candidate(
-                self.definition.id, symbol_key=candidate.symbol_key
-            )
             await self._trace(
                 "LIFECYCLE",
-                logical_order=8,
                 symbol_key=candidate.symbol_key,
                 status="EXITED",
                 input_payload={"expiresAt": _iso(candidate.expires_at)},
                 output_payload={},
                 reason_code="screener_candidate_ttl_expired",
             )
-
-    async def _persist_candidate(self, candidate: RuntimeCandidate, *, lifecycle: str) -> None:
-        if self.run_id is None:
-            return
-        await self.repository.upsert_runtime_candidate(
-            self.definition.id,
-            run_id=self.run_id,
-            symbol_key=candidate.symbol_key,
-            symbol=candidate.symbol,
-            lifecycle=lifecycle,
-            fields=_bounded_payload(candidate.fields, self.settings.runtime_trace_payload_bytes),
-            discovery={
-                "sourceRanks": candidate.source_ranks,
-                # Preserve the contract used for the candidate-time enrichment
-                # so fields remain attributable to this screening cycle.
-                "contract": candidate.contract,
-            },
-            last_seen_at=candidate.last_seen_at,
-            expires_at=candidate.expires_at,
-        )
 
     async def _publish_qualified_candidate(
         self, candidate: RuntimeCandidate, *, occurred_at: datetime
@@ -1675,6 +1429,7 @@ class _Worker:
             await self.repository.finish_session_run(
                 self.run_id, status=status, counts=self._summary()
             )
+        await self._flush_recommendations()
         self.current_session = None
         self.run_id = None
         self.membership = None
@@ -1688,16 +1443,8 @@ class _Worker:
         self.processing_cycle_id = None
         self.latest_snapshots.clear()
         self.pending_discovery.clear()
-        self.report_scan_cycles.clear()
-        self.report_pending_revisions.clear()
-        self.report_revision_changed.clear()
-        self.report_revision_retry_at = None
-        self.report_revision_retry_delay_seconds = REPORT_ARCHIVE_REVISION_RETRY_INITIAL_SECONDS
+        self.recommendation_facts.clear()
         self.report_instrument_specs.clear()
-        self.report_scan_plan = None
-        self.report_pending_scan_plan = None
-        self.report_archive_retry_at = None
-        self.report_archive_retry_delay_seconds = REPORT_ARCHIVE_PLAN_RETRY_INITIAL_SECONDS
         self.coordinator.clear_discovery_queue(self.definition.id)
 
     async def _transition(
@@ -1737,7 +1484,6 @@ class _Worker:
         self,
         stage_key: str,
         *,
-        logical_order: int,
         symbol_key: str,
         status: str,
         input_payload: dict[str, Any],
@@ -1747,25 +1493,12 @@ class _Worker:
     ) -> None:
         if self.run_id is None:
             return
-        occurred_at = self.now()
         bounded_input = _bounded_payload(input_payload, self.settings.runtime_trace_payload_bytes)
         bounded_output = _bounded_payload(output_payload, self.settings.runtime_trace_payload_bytes)
         bounded_error = (
             _bounded_payload(error_payload, self.settings.runtime_trace_payload_bytes)
             if error_payload
             else None
-        )
-        await self.repository.append_runtime_trace(
-            self.run_id,
-            stage_key=stage_key,
-            logical_order=logical_order,
-            symbol_key=symbol_key,
-            status=status,
-            input_payload=bounded_input,
-            output_payload=bounded_output,
-            reason_code=reason_code,
-            error_payload=bounded_error,
-            occurred_at=occurred_at,
         )
         await self._publish(
             "screener.runtime.trace",
@@ -1925,6 +1658,9 @@ class RuntimeCoordinator:
         # Configured by ScreenersService with the canonical persisted loader.
         self.dashboard_snapshots = None
 
+    def latest_cycle(self, screener_id: str) -> dict[str, Any] | None:
+        worker = self._workers.get(screener_id)
+        return worker.last_cycle_result if worker is not None else None
 
     def notify_source_change(self) -> None:
         self._source_revision += 1

@@ -74,6 +74,7 @@ async def test_dashboard_candidate_read_never_waits_for_broker_manifest(monkeypa
 
     service = service_fixture()
     del service.runtime_candidates
+    service.runtime_coordinator = None
     service.repository = SimpleNamespace(
         get_definition=service.definition,
         runtime_candidates=AsyncMock(return_value={'items': [{'symbol_key': 'saved', 'cycle_id': 'latest'}]}),

@@ -189,6 +189,7 @@ def create_app(
             try:
                 database_engine = resources.database_factory()
                 repository = ScreenersRepository(database_engine.session_factory())
+                await repository.ensure_recommendation_schema()
             except Exception:
                 LOGGER.exception("Screeners database dependency initialization failed")
 

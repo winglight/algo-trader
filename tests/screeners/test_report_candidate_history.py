@@ -8,22 +8,26 @@ class Store(ReportScanArchiveRepositoryMixin):
     def __init__(self):
         self.db=sqlite3.connect(':memory:'); self.db.row_factory=sqlite3.Row
         self.db.executescript('''
-        CREATE TABLE screeners_runs(run_id TEXT, definition_id INTEGER, revision_id INTEGER, mode TEXT,session_date TEXT);
+        CREATE TABLE screeners_runs(id INTEGER PRIMARY KEY, run_id TEXT, definition_id INTEGER, revision_id INTEGER, mode TEXT,session_date TEXT);
         CREATE TABLE screeners_definitions(id INTEGER,screener_id TEXT);
         CREATE TABLE screeners_definition_revisions(id INTEGER,definition_hash TEXT,definition_id INTEGER,definition_json TEXT);
+        CREATE TABLE screeners_recommendation_events (
+            id INTEGER PRIMARY KEY, session_run_id INTEGER, observation_key TEXT UNIQUE,
+            symbol_key TEXT, status TEXT, input_json TEXT, output_json TEXT, created_at TEXT
+        );
         CREATE TABLE screeners_run_stages(id INTEGER,run_id TEXT,stage_key TEXT);
-        CREATE TABLE screeners_stage_symbol_results(id INTEGER,stage_id INTEGER,symbol_key TEXT,status TEXT,input_json TEXT,output_json TEXT,created_at TEXT);
+        CREATE TABLE screeners_stage_symbol_results(id INTEGER,stage_id INTEGER,symbol_key TEXT,status TEXT,input_json TEXT,output_json TEXT,created_at TEXT,reason_code TEXT,error_json TEXT);
         CREATE TABLE screeners_report_scan_days(day_key TEXT,screener_id TEXT,definition_hash TEXT,session_date TEXT,plan_hash TEXT,plan_json TEXT);
         CREATE TABLE screeners_report_scan_revisions(day_key TEXT,scan_json TEXT,available_at TEXT);
         INSERT INTO screeners_definitions VALUES(1,'s');
         INSERT INTO screeners_definition_revisions VALUES(1,'frozen',1,'{"id":"s","filters":[1]}'),(2,'changed',1,'{"id":"s","filters":[2]}');
-        INSERT INTO screeners_runs VALUES('run',1,1,'SESSION','2026-10-23'),('other',1,2,'SESSION','2026-10-22');
+        INSERT INTO screeners_runs VALUES(1,'run',1,1,'SESSION','2026-10-23'),(2,'other',1,2,'SESSION','2026-10-22');
         INSERT INTO screeners_run_stages VALUES(1,'run','RESULTS'),(2,'other','RESULTS');
         ''')
         for eid,stage,status,at in [(1,1,'PENDING_FIELDS','2026-10-23T13:30:00'),(2,1,'FILTERED','2026-10-23T13:31:00'),(3,2,'WATCHING','2026-10-22T13:30:00')]:
             inp=dict(cycleId='cycle',cycleAt=at+'+00:00',rank=1,summaryVisible=True)
             out=dict(symbol='A',contract={'conId':1},fields={})
-            self.db.execute('INSERT INTO screeners_stage_symbol_results VALUES(?,?,?,?,?,?,?)',(eid,stage,'conid:1',status,json.dumps(inp),json.dumps(out),at))
+            self.db.execute('INSERT INTO screeners_stage_symbol_results(id,stage_id,symbol_key,status,input_json,output_json,created_at) VALUES(?,?,?,?,?,?,?)',(eid,stage,'conid:1',status,json.dumps(inp),json.dumps(out),at))
     async def fetch_all(self,sql,params=()):
         return [dict(r) for r in self.db.execute(sql,params).fetchall()]
 
@@ -86,7 +90,7 @@ async def test_recent_revision_pending_enrichment_still_selects_primary_candidat
     for i, minute in enumerate([30, 35, 40], 10):
         stamp = f'2026-10-22T13:{minute}:00'
         inp = dict(cycleId=f'cycle-{i}', cycleAt=stamp+'+00:00', rank=1, summaryVisible=True)
-        store.db.execute('INSERT INTO screeners_stage_symbol_results VALUES(?,?,?,?,?,?,?)',
+        store.db.execute('INSERT INTO screeners_stage_symbol_results(id,stage_id,symbol_key,status,input_json,output_json,created_at) VALUES(?,?,?,?,?,?,?)',
             (i, 2, 'conid:1', 'PENDING_FIELDS', json.dumps(inp),
              json.dumps(dict(symbol='A', fields={}, contract={'conId': 1})), stamp))
     archive = await store.report_candidate_history('s', definition_hash='changed',

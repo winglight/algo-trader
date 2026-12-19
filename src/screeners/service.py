@@ -610,7 +610,12 @@ class ScreenersService:
     async def runtime_state(self, screener_id: str) -> dict[str, Any]:
         if self.repository is None:
             raise RuntimeError("screeners_database_unavailable")
-        return await self.repository.runtime_state(screener_id)
+        runtime = await self.repository.runtime_state(screener_id)
+        latest_cycle = getattr(self.runtime_coordinator, "latest_cycle", None)
+        live = latest_cycle(screener_id) if latest_cycle is not None else None
+        if live is not None:
+            runtime = {**runtime, "summary": {**(runtime.get("summary") or {}), "lastCycleResult": live}}
+        return runtime
 
     async def report_scan_days(self, screener_id: str, *, definition_hash: str,
                                after: date | None = None, limit: int = 200) -> dict[str, Any]:
@@ -661,6 +666,18 @@ class ScreenersService:
             offset=offset,
             limit=limit,
         )
+        # Historical recommendations carry only replay evidence. In the current
+        # cycle the worker still owns the full live values for the same symbols.
+        latest_cycle = getattr(self.runtime_coordinator, "latest_cycle", None)
+        live = latest_cycle(screener_id) if latest_cycle is not None else None
+        if live is not None:
+            live_symbols = {item["symbolKey"]: item for item in live.get("symbols", [])}
+            for candidate in page.get("items", []):
+                if candidate.get("cycle_id") != live.get("cycleId"):
+                    continue
+                live_item = live_symbols.get(candidate["symbol_key"])
+                if live_item is not None:
+                    candidate["fields"] = dict(live_item["fields"])
         selected_date_value = page.get("sessionDate")
         if selected_date_value:
             selected_date = date.fromisoformat(str(selected_date_value))
