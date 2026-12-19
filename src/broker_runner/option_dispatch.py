@@ -19,6 +19,7 @@ from ati_shared_sdk.common.options.option_dispatch import (
 )
 from ati_shared_sdk.common.options.order_events import client_order_reference
 from ati_shared_sdk.common.options.residual import execution_structure
+from ati_shared_sdk.common.options.schedule import entry_deadline
 from ati_shared_sdk.common.options.semantics import execution_status_available
 from .option_open_quote import direct_open_quote_deadline, ibkr_order_cutoff
 from .options_context import RunnerOptionContext
@@ -336,11 +337,13 @@ class GuardedOptionDispatch:
         started, not_sent = False, False
         open_quote_deadline = None
         native_preparation = getattr(active, "option_native_preparation_version", None) == 1
+        confirmed_open = not closing and group.reservation_id is None
+        capabilities_expiry = utc_datetime(caps.expires_at)
 
-        def check():
+        def check_authority(now):
             require(approval is not None, 'DISPATCH_AUTHORITY_UNAVAILABLE',
                     'Contract preparation is not permission to send an order.')
-            approval.check(command, datetime.now(timezone.utc))
+            approval.check(command, now)
             approved_legs = {leg.leg_id: leg for leg in approval.spec.legs}
             # A residual single-leg reduction normalizes its ratio to one;
             # the full approval checks its permitted original quantities.
@@ -352,11 +355,15 @@ class GuardedOptionDispatch:
             if not closing and approval.market is not None:
                 require(caps.revision == approval.market.capability_revision and approval.market.feed in caps.feeds,
                         'CAPABILITY_CHANGED', 'Native capabilities differ from the authorized market source.')
-            require(datetime.now(timezone.utc) < utc_datetime(caps.expires_at), "CAPABILITY_EXPIRED", "Native capabilities expired before send.")
+            require(now < capabilities_expiry, "CAPABILITY_EXPIRED", "Native capabilities expired before send.")
+            require(session_cutoff is None or now < session_cutoff,
+                'EXIT_SESSION_CLOSED' if closing else 'ENTRY_SESSION_CLOSED', '原生发送前交易时段已结束。')
+
+        def check():
+            check_authority(datetime.now(timezone.utc))
             require(open_quote_deadline is None or datetime.now(timezone.utc) < open_quote_deadline,
                 'ENTRY_QUOTE_UNAVAILABLE', '开仓盘口在原生发送前已过期，请重新核对。')
-            require(session_cutoff is None or datetime.now(timezone.utc) < session_cutoff,
-                'EXIT_SESSION_CLOSED' if closing else 'ENTRY_SESSION_CLOSED', '原生发送前交易时段已结束。')
+
         async def authorize():
             nonlocal approval, started, open_quote_deadline
             # Only this final boundary grants authority. The preceding work
@@ -365,13 +372,35 @@ class GuardedOptionDispatch:
             check()
             if group.action == 'OPEN' and self.trading_gate is not None:
                 await self.trading_gate(group.execution_target.profile_id, active.adapter_id)
-            if group.action == 'OPEN' and group.reservation_id is None:
+            if confirmed_open:
                 # The fresh book validates protection. The original native
                 # limit remains the price bound on any broker execution.
                 open_quote_deadline = await direct_open_quote_deadline(active, scope, caps, approval.spec, bindings.values())
                 check()
             await self.repository.begin(command, approval, native)
             started = True
+
+        async def refresh_expired_open_quote():
+            nonlocal open_quote_deadline
+            now = datetime.now(timezone.utc)
+            if open_quote_deadline is None or now < open_quote_deadline:
+                return False
+            # The durable begin and account read can outlast the first book.
+            # Renew only its protection evidence within the existing authority.
+            check_authority(now)
+            deadline = min(entry_deadline(approval.spec, now), utc_datetime(approval.valid_until),
+                           utc_datetime(native.valid_until), capabilities_expiry)
+            if session_cutoff is not None:
+                deadline = min(deadline, session_cutoff)
+            remaining = (deadline - datetime.now(timezone.utc)).total_seconds()
+            require(remaining > 0, 'ENTRY_QUOTE_UNAVAILABLE', '开仓盘口刷新窗口已结束，请重新核对。')
+            try:
+                async with asyncio.timeout(remaining):
+                    open_quote_deadline = await direct_open_quote_deadline(active, scope, caps, approval.spec, bindings.values())
+            except TimeoutError as exc:
+                raise OptionDomainError('ENTRY_QUOTE_UNAVAILABLE', '开仓盘口刷新窗口已结束，请重新核对。') from exc
+            return True
+
         attempt_id = order_attempt(group.order_group_id)
         trace_id = exit_trace(group.intent_id) if closing else attempt_id
         timing = {'attempt_id': attempt_id, 'lane': 'EXIT' if closing else 'OPEN',
@@ -383,6 +412,8 @@ class GuardedOptionDispatch:
                     nonlocal not_sent
                     not_sent = await self.repository.no_effect(command, 'RUNNER_UNCONSUMED_GATE_V1', {'gate_consumed':False})
                 native_options['on_unconsumed'] = unconsumed
+                if confirmed_open:
+                    native_options['refresh_expired_open_quote'] = refresh_expired_open_quote
                 def send_boundary(monotonic_ns, observed_at):
                     record(LOGGER, trace_id, 'NATIVE_SEND_GATE_CONSUMED',
                            {'clock_id': CLOCK_ID, 'monotonic_ns': monotonic_ns, 'observed_at': utc_string(observed_at)}, **timing)

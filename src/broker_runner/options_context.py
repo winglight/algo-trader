@@ -410,7 +410,8 @@ class RunnerOptionContext:
             await self.repository.invalidate(self._bound[0].connection_id)
 
     async def guarded_option_order(self, scope, request, *, authorize, check_authority, cancel_original=None,
-                                   retain_native=None, option_shape=None, on_unconsumed=None, on_send_boundary=None):
+                                   retain_native=None, option_shape=None, on_unconsumed=None, on_send_boundary=None,
+                                   refresh_expired_open_quote=None):
         active, verified = await self.current_account(scope)
         require(scope == self.scope(self._bound[1]) or cancel_original is not None
             or bool(request.legs) and all(leg.position_effect == 'CLOSE' for leg in request.legs),
@@ -426,17 +427,28 @@ class RunnerOptionContext:
             require(retain_native is not None, "NATIVE_PREPARATION_UNAVAILABLE",
                     "Native cancellation identity must be durably retained before send.")
         original, nonce, fingerprint = self._bound, self._nonce, order_fingerprint(request)
-        def current():
+
+        def check_binding():
             require(self._bound == original and self._nonce == nonce and self.active_adapter() is active
                     and self.active_profile() == scope.profile_id and order_fingerprint(request) == fingerprint,
                     "EXECUTION_TARGET_CHANGED", "Connection or exact native command changed before send.")
+
+        def current():
+            check_binding()
             check_authority()
+
         async def validate():
             checked, account = await self.current_account(scope)
             require(checked is active and account == verified, "EXECUTION_TARGET_CHANGED", "Native option account changed.")
             await authorize()
             checked, account = await self.current_account(scope)
             require(checked is active and account == verified, "EXECUTION_TARGET_CHANGED", "Native option account changed during authorization.")
+            if refresh_expired_open_quote is not None:
+                check_binding()
+                if await refresh_expired_open_quote():
+                    checked, account = await self.current_account(scope)
+                    require(checked is active and account == verified, "EXECUTION_TARGET_CHANGED",
+                            "Native option account changed during the opening quote refresh.")
             current()
         gate = SubmissionGate(validate, current, retain_native=retain_native, option_shape=option_shape)
         try:
