@@ -80,3 +80,32 @@ async def test_report_planning_failure_retains_next_close_without_idle_polling()
         task.cancel()
         await asyncio.gather(task,return_exceptions=True)
 
+
+@pytest.mark.asyncio
+async def test_report_command_wakes_workers_without_claiming_input_recovery():
+    subscribers = []
+
+    async def open_stream():
+        queue = asyncio.Queue()
+        subscribers.append(queue)
+        return SimpleNamespace(wait=queue.get)
+
+    value = service()
+    value.signals = SimpleNamespace(open=open_stream, notify=lambda *args: None)
+    value.start()
+    try:
+        await until(lambda: value._resumed_input_generation > 0
+                    and value.jobs.resume_portfolio_dependencies.await_count > 0)
+        await until(lambda: not value._wake.is_set())
+        baseline = value.schedule_once.await_count
+        for queue in subscribers:
+            queue.put_nowait([('reports.combination.command', '*')])
+        await until(lambda: value.schedule_once.await_count > baseline)
+        value.jobs.resume_waiting_inputs.assert_awaited_once()
+
+        for queue in subscribers:
+            queue.put_nowait([('screeners.report.archive', 'fixture')])
+        await until(lambda: value.jobs.resume_waiting_inputs.await_count == 2)
+    finally:
+        await value.stop()
+
