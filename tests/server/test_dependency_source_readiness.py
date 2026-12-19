@@ -8,14 +8,15 @@ from tests.orders.test_options_journal_push import Signals, until
 
 
 @pytest.mark.asyncio
-async def test_gateway_observes_readiness_only_on_its_actual_dependency_changes():
+@pytest.mark.parametrize('topic', ['service.registry', 'service.ready'])
+async def test_gateway_observes_readiness_only_on_its_actual_dependency_changes(topic):
     signals,read = Signals(),AsyncMock(side_effect=[{'ready':False},{'ready':True}])
     task = asyncio.create_task(wait_for_dependency(read,lambda row:row['ready'],signals=signals,services={'orders'},timeout=.5))
     await until(lambda: read.await_count == 1)
     signals.queue.put_nowait([('service.registry','market-data'),('options.account','account')])
     await asyncio.sleep(.05)
     assert read.await_count == 1
-    signals.queue.put_nowait([('service.registry','orders')])
+    signals.queue.put_nowait([(topic,'orders')])
     assert await task == {'ready':True}
     assert read.await_count == 2 and signals.opens == 1
 

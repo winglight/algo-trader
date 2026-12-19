@@ -32,7 +32,7 @@ async def wait_for_dependency(read, ready, *, signals=None, services=(), timeout
                 while True:
                     hints = await cursor.wait()
                     if any(topic == 'runtime.resync'
-                           or topic == 'service.registry' and subject in services
+                           or topic in {'service.registry', 'service.ready'} and subject in services
                            or 'broker-runner' in services and topic in {'runner.options.context','runner.connection'}
                            for topic,subject in hints):
                         break

@@ -31,6 +31,10 @@ class _SpecReplaySignals:
                 return [(_COMMITTED_REGISTRY, "strategy-spec")]
             if any(topic == RESYNC_TOPIC for topic, _ in hints):
                 return [(RESYNC_TOPIC, "*")]
+            if ("service.ready", "risk") in hints:
+                # SPEC calls back into Risk during reload. Its listener may
+                # not have been bound when the initial replay ran.
+                return [("service.ready", "risk")]
             if any(topic == _RUNNER_CONNECTION for topic, _ in hints):
                 return [(_RUNNER_CONNECTION, "broker-runner")]
             return []
@@ -44,7 +48,7 @@ async def run_spec_replay(signals, replay):
 
         async def process(subjects):
             nonlocal pending
-            if subjects == {"broker-runner"} and not pending:
+            if subjects in ({"broker-runner"}, {"risk"}) and not pending:
                 return
             try:
                 if subjects == {"strategy-spec"}:
@@ -59,7 +63,7 @@ async def run_spec_replay(signals, replay):
             pending = False
 
         await run_change_worker(_SpecReplaySignals(signals), process,
-                                topics={_COMMITTED_REGISTRY, _RUNNER_CONNECTION}, logger=LOGGER)
+                                topics={_COMMITTED_REGISTRY, _RUNNER_CONNECTION, "service.ready"}, logger=LOGGER)
     else:
         try:
             await replay(None)

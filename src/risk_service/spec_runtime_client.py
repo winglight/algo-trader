@@ -30,11 +30,9 @@ class SpecRuntimeClient:
         self._reloads_inflight = 0
 
     async def _request(self, method, path, *, fresh_discovery=False, **kwargs):
-        config = await self.resolver.resolve()
-        refreshed_missing = fresh_discovery and not config.base_url
-        if refreshed_missing:
-            # A registry commit is new evidence even inside the negative TTL.
-            config = await self.resolver.resolve(force=True)
+        # A draining peer can still acknowledge POST. Resolve the committed
+        # destination before sending a reload, even with a positive cache.
+        config = await self.resolver.resolve(force=True) if fresh_discovery else await self.resolver.resolve()
         base_url = config.base_url
         if not base_url:
             raise RuntimeError('Strategy SPEC service endpoint is unavailable')
@@ -50,7 +48,7 @@ class SpecRuntimeClient:
                     raise
                 response = await client.request(method, refreshed.rstrip('/') + path, **kwargs)
             else:
-                if fresh_discovery and not refreshed_missing and response.status_code in {502, 503}:
+                if fresh_discovery and response.status_code in {502, 503}:
                     # A committed registration may replace a draining peer that
                     # still answers requests. Retry only at the newly advertised URL.
                     refreshed = (await self.resolver.resolve(force=True)).base_url

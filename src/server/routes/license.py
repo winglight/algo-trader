@@ -238,7 +238,9 @@ async def _wait_for_runtime_service_ready(
     signals = None
     if redis is not None:
         from ati_shared_sdk.common.change_signals import ChangeSignals
-        signals = ChangeSignals(redis)
+        settings = getattr(request.app.state, 'settings', None)
+        registry_key = getattr(settings, 'service_discovery_registry_key', 'services:registry')
+        signals = ChangeSignals(redis, listen_keys=(f"{registry_key}:changes",))
     last_detail = 'service readiness check has not completed'
     async def read():
         nonlocal last_detail

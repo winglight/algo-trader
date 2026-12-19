@@ -24,7 +24,7 @@ def test_account_client_discovery_is_lazy_and_lifetime_ownership_is_explicit(mon
             cash_estimator_certification="PAPER_CERTIFIED", baseline_open_risk_cash="0",
             max_open_risk_cash="100", bp_limit_cash="100", as_of="2026-10-01T00:00:00Z", expires_at="2026-10-09T00:00:00Z")]))
     monkeypatch.setattr(application, "build_audit_reporter_from_env", lambda *args, **kwargs: None)
-    legacy = MagicMock(startup=AsyncMock(), shutdown=AsyncMock())
+    legacy = MagicMock(stop_live_position_orders=AsyncMock(), startup=AsyncMock(), shutdown=AsyncMock())
     monkeypatch.setattr(application, "RiskService", lambda *args, **kwargs: legacy)
     hydrate = AsyncMock()
     monkeypatch.setattr(application, "_hydrate_positions_from_account", hydrate)
@@ -113,7 +113,7 @@ async def test_spec_replay_waits_for_completed_lifespan_initialization(monkeypat
 
     monkeypatch.setattr(spec_replay, 'run_spec_replay', replay)
     monkeypatch.setattr(application, 'build_audit_reporter_from_env', lambda *args, **kwargs: None)
-    legacy = MagicMock(startup=AsyncMock(side_effect=initialize if blocked_phase == 'risk-startup' else None),
+    legacy = MagicMock(stop_live_position_orders=AsyncMock(), startup=AsyncMock(side_effect=initialize if blocked_phase == 'risk-startup' else None),
                        shutdown=AsyncMock(), recover_market_data_subscriptions=AsyncMock())
     monkeypatch.setattr(application, 'RiskService', lambda *args, **kwargs: legacy)
     monkeypatch.setattr(application, '_hydrate_positions_from_account', AsyncMock())

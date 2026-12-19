@@ -591,6 +591,12 @@ def create_app(
             )
 
         await account_service.startup()
+        if resources.redis_manager is not None:
+            from ati_shared_sdk.common.change_signals import ChangeSignals
+            background_tasks.append(asyncio.create_task(
+                account_service.recover_failed_market_sources(ChangeSignals(resources.redis_manager)),
+                name="account-market-ready",
+            ))
         if option_signals is not None:
             background_tasks.append(asyncio.create_task(app.state.option_account_service.run_source_updates(option_signals),
                 name='account.option-native-financial-sources'))

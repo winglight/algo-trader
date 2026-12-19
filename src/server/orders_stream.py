@@ -107,7 +107,15 @@ class OrdersSnapshotBroadcaster:
         """Refresh existing subscriptions after a committed service discovery change."""
         async with self._snapshot_lock:
             self._order_client = client
-            self._snapshot_cache = None
+            self._invalidate_and_refresh()
+
+    async def orders_ready(self) -> None:
+        """Wake subscribed pages even if the ready endpoint did not change."""
+        async with self._snapshot_lock:
+            self._invalidate_and_refresh()
+
+    def _invalidate_and_refresh(self) -> None:
+        self._snapshot_cache = None
         if self._hub.has_subscribers("orders.snapshot"):
             self._refresh_trigger.set()
 

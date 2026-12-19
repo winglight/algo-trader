@@ -476,6 +476,7 @@ def create_app(
             market_changes = ChangeSignals(active_redis_manager)
             market_service.change_signals = market_changes
         app.state.market_data_service = market_service
+        app.state.readiness_signals = market_changes
         app.state.ib_client_supervisor = resources.ib_client_supervisor
         history_cache_manager = resources.history_cache_manager
         if history_cache_manager is None:

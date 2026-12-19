@@ -78,3 +78,28 @@ async def test_first_usable_spec_probe_recovers_after_early_registration_failure
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_risk_listener_ready_retries_only_a_failed_callback():
+    from src.risk_service.routes.system import router
+
+    signals = Signals()
+    replay = AsyncMock(side_effect=[ConnectionError("Risk callback refused"), None])
+    app = FastAPI()
+    app.include_router(router)
+    app.state.readiness_signals = SimpleNamespace(
+        notify=lambda topic, subject: signals.queue.put_nowait([(topic, subject)]))
+    task = asyncio.create_task(run_spec_replay(signals, replay))
+    try:
+        await until(lambda: replay.await_count == 1)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://risk") as client:
+            await client.get("/healthz")
+            await until(lambda: replay.await_count == 2)
+            await client.get("/healthz")
+            signals.queue.put_nowait([("service.ready", "risk")])
+            await asyncio.sleep(.03)
+            assert replay.await_count == 2
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)

@@ -1609,6 +1609,7 @@ def create_app(
         app.state.broker_switch_orchestrator = BrokerAdapterSwitchOrchestrator(
             store=BrokerSwitchStore(resources.redis_manager),
             control=HttpBrokerSwitchControl(
+                registry_key=settings.service_discovery_registry_key,
                 redis_manager=resources.redis_manager,
                 broker_runner_url=broker_runner_url,
                 watchdog_url=settings.service_watchdog_url
@@ -1827,8 +1828,10 @@ def create_app(
 
     async def _service_status_cache_worker() -> None:
         from .service_status_events import run_service_status_events
+        broadcaster = getattr(app.state, "orders_snapshot_broadcaster", None)
         await run_service_status_events(
             resources.redis_manager, _refresh_service_status_cache,
+            orders_ready=broadcaster.orders_ready if broadcaster is not None else None,
             registry_key=settings.service_discovery_registry_key,
         )
 
