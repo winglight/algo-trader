@@ -93,6 +93,8 @@ async def get_report_candidates(
     await service.definition(screener_id)
     try:
         return await service.repository.report_candidate_history(screener_id, definition_hash=definition_hash, session_date=session_date)
+    except ScanEvidenceError as exc:
+        raise HTTPException(status_code=409, detail={"code": exc.code}) from exc
     except ValueError as exc:
         if str(exc) == "screener_report_definition_changed":
             raise HTTPException(409, detail={"code": str(exc)}) from exc

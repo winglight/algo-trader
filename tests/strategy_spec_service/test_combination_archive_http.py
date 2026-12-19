@@ -13,7 +13,7 @@ from fastapi import FastAPI
 
 from ati_shared_sdk.common.request_id_middleware import RequestIdMiddleware
 from ati_shared_sdk.common.screeners_api import ScreenersServiceClient
-from ati_shared_sdk.common.screener_report_replay import ReportScanPlan
+from ati_shared_sdk.common.screener_report_replay import ARCHIVE_VERSION, ReportScanPlan
 from src.screeners.repository import ScreenersRepository
 from src.screeners.routes.report_scans import router
 from src.screeners.service import ScreenersService
@@ -146,6 +146,43 @@ async def test_real_archive_route_continuation_uses_frozen_input_and_single_resu
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("coverage_gap", [False, True])
+async def test_real_archive_recovers_missing_runtime_trace_only_with_proven_coverage(coverage_gap):
+    coordinator, row, store, _ = await route_consumer(selected=True)
+    db = database()
+    try:
+        db.conn.execute("UPDATE report_combinations SET auto_update=1")
+        coordinator.jobs = db.repo
+        del coordinator._archived_dates
+        await coordinator.schedule_once()
+        job = await db.repo.claim()
+        # The worker loses access to the same candidate rows that the planner saw.
+        store.connection.execute("DELETE FROM screeners_stage_symbol_results")
+        if coverage_gap:
+            store.connection.execute("""
+                DELETE FROM screeners_report_scan_revisions
+                WHERE scheduled_at = (SELECT MIN(scheduled_at) FROM screeners_report_scan_revisions)
+            """)
+        store.connection.commit()
+        assert await coordinator._archived_dates(row) == [DAY]
+        await coordinator.run_claimed(job)
+        if coverage_gap:
+            day = db.one("report_combination_days")
+            assert day["reason"] == "SCAN_COVERAGE_GAP" and day["net_pnl"] is None
+            assert coordinator.engine.runs == 0
+        else:
+            next_job = await db.repo.claim()
+            manifest = json.loads(next_job["input_json"])
+            assert manifest["scanCoverage"]["archiveVersion"] == ARCHIVE_VERSION
+            await coordinator.run_claimed(next_job)
+            assert db.one("report_combination_days")["state"] == "COMPLETE"
+            assert coordinator.engine.runs == 3
+    finally:
+        store.connection.close()
+        db.conn.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("failure,expected", [
     ("missing_plan", "REPORT_SCAN_ARCHIVE_UNAVAILABLE"),
     ("changed_definition", "REPORT_SCREENER_REVISION_CHANGED"),
@@ -163,8 +200,11 @@ async def test_actual_http_failure_is_persisted_and_correlated_without_zero(fail
         )
         if failure == "missing_plan":
             store.connection.execute("DELETE FROM screeners_stage_symbol_results")
+            store.connection.execute("DELETE FROM screeners_report_scan_revisions")
+            store.connection.execute("DELETE FROM screeners_report_scan_days")
         elif failure == "changed_definition":
             store.connection.execute("UPDATE screeners_definition_revisions SET definition_hash=?", ("a" * 64,))
+            store.connection.execute("UPDATE screeners_report_scan_days SET definition_hash=?", ("a" * 64,))
         else:
             snapshot = json.loads(row["snapshot_json"])
             snapshot["definitionHash"] = "invalid-frozen-hash"

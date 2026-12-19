@@ -13,7 +13,7 @@ class Store(ReportScanArchiveRepositoryMixin):
         CREATE TABLE screeners_definition_revisions(id INTEGER,definition_hash TEXT,definition_id INTEGER,definition_json TEXT);
         CREATE TABLE screeners_run_stages(id INTEGER,run_id TEXT,stage_key TEXT);
         CREATE TABLE screeners_stage_symbol_results(id INTEGER,stage_id INTEGER,symbol_key TEXT,status TEXT,input_json TEXT,output_json TEXT,created_at TEXT);
-        CREATE TABLE screeners_report_scan_days(day_key TEXT,screener_id TEXT,definition_hash TEXT,session_date TEXT);
+        CREATE TABLE screeners_report_scan_days(day_key TEXT,screener_id TEXT,definition_hash TEXT,session_date TEXT,plan_hash TEXT,plan_json TEXT);
         CREATE TABLE screeners_report_scan_revisions(day_key TEXT,scan_json TEXT,available_at TEXT);
         INSERT INTO screeners_definitions VALUES(1,'s');
         INSERT INTO screeners_definition_revisions VALUES(1,'frozen',1,'{"id":"s","filters":[1]}'),(2,'changed',1,'{"id":"s","filters":[2]}');
@@ -26,6 +26,10 @@ class Store(ReportScanArchiveRepositoryMixin):
             self.db.execute('INSERT INTO screeners_stage_symbol_results VALUES(?,?,?,?,?,?,?)',(eid,stage,'conid:1',status,json.dumps(inp),json.dumps(out),at))
     async def fetch_all(self,sql,params=()):
         return [dict(r) for r in self.db.execute(sql,params).fetchall()]
+
+    async def fetch_one(self, sql, params=()):
+        row = self.db.execute(sql, params).fetchone()
+        return dict(row) if row is not None else None
 
 @pytest.mark.asyncio
 async def test_candidate_history_keeps_as_of_statuses_and_does_not_require_complete_scan_archive():

@@ -97,6 +97,27 @@ async def test_startup_after_close_enqueues_missing_day_once_and_restart_reuses_
 
 
 @pytest.mark.asyncio
+async def test_restored_archive_reopens_a_failed_head_with_identical_inputs():
+    from tests.strategy_spec_service.test_combination_jobs import Database
+
+    value, _, _ = await service(selected=True)
+    db = Database()
+    value.jobs = db.repo
+    try:
+        await value.schedule_once()
+        first = await db.repo.claim()
+        await db.repo.fail(first, reason="REPORT_SCAN_ARCHIVE_UNAVAILABLE", retryable=False)
+        await value.schedule_once()
+        recovered = await db.repo.claim()
+        assert recovered["job_id"] != first["job_id"]
+        assert recovered["input_hash"] == first["input_hash"]
+        await value.schedule_once()
+        assert (await db.repo.current_inputs("c"))[DAY.isoformat()]["job_id"] == recovered["job_id"]
+    finally:
+        db.conn.close()
+
+
+@pytest.mark.asyncio
 async def test_scheduler_retains_elapsed_cutoff_when_planning_crosses_it():
     value = loop_service()
     now = CLOSE + timedelta(minutes=4, seconds=59)

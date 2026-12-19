@@ -727,7 +727,10 @@ class CombinationRefreshService:
                     continue
                 previous = current.get(day.isoformat())
                 prior_input = json.loads(previous["input_json"]) if previous else {}
+                archive_missing = (previous and previous["state"] == "FAILED"
+                                   and previous.get("reason") == "REPORT_SCAN_ARCHIVE_UNAVAILABLE")
                 if (previous and previous["state"] != "CANCELLED"
+                        and not archive_missing
                         and prior_input.get("engineDigest") == capability.engine_digest
                         and prior_input.get("instrumentSpecPolicy", HISTORICAL_ONLY) == instrument_policy(row)
                         and (prior_input.get("selectionPolicy") == CONFIRMED_SELECTION_VERSION
@@ -763,6 +766,12 @@ class CombinationRefreshService:
                                 continue
                         else:
                             LOGGER.exception("Combination input preparation failed", extra={"combo_id": row["combo_id"]})
+                        if archive_missing:
+                            # Reopen a terminal archive failure only after the
+                            # restored evidence has passed the same preflight.
+                            infrastructure_failed = True
+                            day += timedelta(days=1)
+                            continue
                         manifest = {"schemaVersion": "report-day-input.v1", "phase": "WAITING_INPUT",
                                     "instrumentSpecPolicy": instrument_policy(row),
                                     "comboId": row["combo_id"], "snapshotHash": row["snapshot_hash"],

@@ -313,7 +313,12 @@ class CombinationJobRepository(BaseRepository):
                     "SELECT * FROM report_combination_jobs WHERE job_id=?",
                     (head["desired_job_id"],),
                 )).mappings().first()
-                if existing and existing["input_hash"] == digest and existing["state"] != "CANCELLED":
+                recovered_archive = (existing and existing["state"] == "FAILED"
+                                     and existing["reason"] == "REPORT_SCAN_ARCHIVE_UNAVAILABLE"
+                                     and expected_head_job_id == existing["job_id"]
+                                     and manifest.get("phase") == "SCHEDULED")
+                if (existing and existing["input_hash"] == digest and existing["state"] != "CANCELLED"
+                        and not recovered_archive):
                     return {**dict(existing), "reused": True}
             if (expected_head_job_id is not _UNSET_HEAD
                     and expected_head_job_id != (head["desired_job_id"] if head else None)):
