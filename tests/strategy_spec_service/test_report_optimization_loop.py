@@ -518,3 +518,23 @@ async def test_optimization_follows_only_same_plan_replay(same,descendant,eligib
         assert scopes["retry"]["replayPlanHash"]=="original"
         assert scopes["retry"]["runId"]=="retry"
         assert info["activeReplay"]["progress"]["stageKey"]=="R05"
+
+
+@pytest.mark.asyncio
+async def test_replay_candidate_uses_actual_retry_stage_not_run_prefix(monkeypatch):
+    from src.strategy_spec_service import report_audit
+    async def scopes(client, audit):
+        return {'original':audit, 'replay':dict(runId='run',branchTitle='Replay')}
+    monkeypatch.setattr(report_audit, 'candidate_scopes', scopes)
+    calls=[]
+    async def read(path):
+        calls.append(path)
+        if path=='projects/p/candidates':
+            return dict(items=[dict(candidateId=str(i),label='Variant',status='ACTIVE',
+                    registrationKind='STAGE',sourceStageRunId=stage,branchId='replay')
+                for i,stage in enumerate(('opaque','run:R07:1','old',None))])
+        assert path=='runs/run/stages'
+        return dict(items=[dict(stageRunId='opaque',runId='run'),dict(stageRunId='old',runId='other')])
+    data=await report_audit.audit_candidates(SimpleNamespace(audit=read),dict(projectId='p',branchId='original'))
+    assert [item['candidateId'] for item in data['items']]==['0']
+    assert calls==['projects/p/candidates','runs/run/stages']

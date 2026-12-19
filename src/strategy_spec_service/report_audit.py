@@ -111,6 +111,30 @@ async def candidate_scopes(client, audit):
     return scopes
 
 
+async def audit_candidates(client, audit):
+    scopes = await candidate_scopes(client, audit)
+    data = await client.audit('projects/'+quote(audit['projectId'], safe='')+'/candidates')
+    result, stages = [], {}
+    for item in data['items']:
+        branch = item['branchId']
+        if branch not in scopes or item.get('registrationKind') != 'STAGE':
+            continue
+        scope = scopes[branch]
+        # A retry receives an opaque stage ID. Only the owner's stage list
+        # establishes membership in this particular frozen replay.
+        if branch != audit['branchId']:
+            run = scope['runId']
+            if run not in stages:
+                rows = await client.audit('runs/'+quote(run, safe='')+'/stages')
+                stages[run] = {row['stageRunId'] for row in rows['items']
+                               if row.get('runId') == run and row.get('stageRunId')}
+            if item.get('sourceStageRunId') not in stages[run]:
+                continue
+        result.append({**{k:item[k] for k in ('candidateId','label','status','branchId')},
+                       'branchTitle':scope.get('branchTitle')})
+    return {'items':result}
+
+
 async def run_command(svc, identity, name, p, headers):
     task = await svc.repo.get(identity)
     key = 'audit-'+p.requestId[:52]
