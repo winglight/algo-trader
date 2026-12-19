@@ -616,7 +616,10 @@ class CombinationJobRepository(BaseRepository):
 
     async def resume_waiting_inputs(self):
         """Source recovery releases waiting inputs and obsolete outage backoffs."""
-        codes = tuple(sorted(TRANSIENT_INPUT_ERRORS))
+        # A market.history hint can be emitted by another report's successful
+        # capture. It does not prove coverage for this failed range. Preserve
+        # its existing deadline so unrelated reports cannot drive an error loop.
+        codes = tuple(sorted(TRANSIENT_INPUT_ERRORS - {"REPORT_HISTORY_UNAVAILABLE"}))
         placeholders = ','.join('?' for _ in codes)
         await self._resume_current_jobs("""
             (j.state='WAITING_DATA' AND COALESCE(j.reason,'') NOT IN

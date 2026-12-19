@@ -540,14 +540,18 @@ async def test_source_recovery_releases_long_outage_backoff_without_new_generati
 
 
 @pytest.mark.asyncio
-async def test_source_recovery_preserves_unrelated_execution_backoff():
+@pytest.mark.parametrize("reason", ["REPORT_EXECUTION_FAILED", "REPORT_HISTORY_UNAVAILABLE"])
+async def test_source_recovery_preserves_unrelated_backoff(reason):
     db = Database()
     await enqueue(db)
     job = await db.repo.claim()
-    await db.repo.fail(job, reason='REPORT_EXECUTION_FAILED', retry_on_timer=True)
-    await db.repo.resume_waiting_inputs()
-    assert await db.repo.claim() is None
+    await db.repo.fail(job, reason=reason, retry_on_timer=True)
+    for _ in range(3):
+        await db.repo.resume_waiting_inputs()
+        assert await db.repo.claim() is None
     assert await db.repo.next_lease_deadline() == db.now + timedelta(seconds=300)
+    db.now += timedelta(seconds=301)
+    assert (await db.repo.claim())["job_id"] == job["job_id"]
 
 
 @pytest.mark.asyncio
